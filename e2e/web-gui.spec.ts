@@ -336,7 +336,12 @@ test('the Activity Log can be filtered', async () => {
   await page.fill('#activityFilter', 'no-such-entry-anywhere');
   await expect(page.locator('#full-activity-log')).toContainText('No entries match the filter');
   await page.fill('#activityFilter', '');
-  await expect(visible).toHaveCount(total);
+  // the log keeps refreshing, so compare against what is there now: nothing stays hidden
+  await expect.poll(async () =>
+    (await visible.count()) === (await page.locator('#full-activity-log .activity-item').count())
+  ).toBe(true);
+  expect(await visible.count()).toBeGreaterThanOrEqual(total);
+  await expect(page.locator('#full-activity-log .filter-empty')).toHaveCount(0);
 });
 
 test('Edit moves the running listener to a new port', async () => {
