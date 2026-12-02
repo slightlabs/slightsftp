@@ -31,6 +31,11 @@ test.beforeAll(async ({ browser }) => {
   db.createUser({ username: 'admin', password: 'Admin-Pass-1', passwordEnabled: true, guiEnabled: true });
   const id = db.createUser({ username: 'pam', password: 'Temp-Pass-1', passwordEnabled: true, guiEnabled: false, portalEnabled: true, mustChangePassword: true });
   db.addVirtualPath({ userId: id, virtualPath: '/', localPath: home, canRead: true, canWrite: true, canAppend: true, canDelete: true, canList: true, canCreateDir: true, canRename: true, applyToSubdirs: true });
+  // a user without a "/" mapping: their folder sits two levels down
+  fs.mkdirSync(path.join(workDir, 'p2024'));
+  fs.writeFileSync(path.join(workDir, 'p2024', 'beach.jpg'), 'jpg');
+  const nina = db.createUser({ username: 'nina', password: 'Nina-Pass-12', passwordEnabled: true, guiEnabled: false, portalEnabled: true });
+  db.addVirtualPath({ userId: nina, virtualPath: '/photos/2024', localPath: path.join(workDir, 'p2024'), canRead: true, canWrite: false, canAppend: false, canDelete: false, canList: true, canCreateDir: false, canRename: false, applyToSubdirs: true });
   db.close();
 
   const port = await getFreePort();
@@ -192,6 +197,38 @@ test('My links lists links and revoking one disables it', async ({ browser }) =>
   await visitor.goto(uploadUrl);
   await expect(visitor.locator('#errorTitle')).toHaveText('Link unavailable');
   await visitor.context().close();
+});
+
+test('the Size and Modified columns line up for files and folders', async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const left = async (loc: ReturnType<Page['locator']>) => (await loc.boundingBox())!.x;
+  const head = page.locator('#rows .row.head, .row.head').first();
+  const headDate = await left(head.locator('.date'));
+  const headSize = await head.locator('.size').boundingBox();
+  for (const name of ['docs', 'welcome.txt']) {
+    expect(Math.abs(await left(row(name).locator('.date')) - headDate)).toBeLessThan(2);
+    const size = await row(name).locator('.size').boundingBox();
+    expect(Math.abs(size!.x + size!.width - (headSize!.x + headSize!.width))).toBeLessThan(2);
+  }
+});
+
+test('a user whose folder is mapped deeper sees the folders leading to it', async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: page.url().replace(/\/files.*$/, '') });
+  const other = await context.newPage();
+  try {
+    await other.goto('/files');
+    await other.fill('#username', 'nina');
+    await other.fill('#password', 'Nina-Pass-12');
+    await other.click('#loginBtn');
+    const entry = (name: string) => other.locator('#rows .row .name button', { hasText: new RegExp(`^${name}$`) });
+    await entry('photos').click();
+    await entry('2024').click();
+    await expect(entry('beach.jpg')).toBeVisible();
+    // read-only: no upload into a folder that only leads to the mapping
+    expect((await other.request.put('/portal/api/upload?path=/stray.txt', { data: 'x' })).status()).toBe(403);
+  } finally {
+    await context.close();
+  }
 });
 
 test('works at phone width', async () => {

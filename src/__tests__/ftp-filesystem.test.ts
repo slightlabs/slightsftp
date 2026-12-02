@@ -244,16 +244,16 @@ describe('CustomFileSystem', () => {
       expect(logCb).toHaveBeenCalledWith('RENAME_FAILED', '/missing.txt -> /new.txt', false);
     });
 
-    test('chmod() changes file permissions', async () => {
+    test('chmod() is accepted but never changes the file mode', async () => {
       const { cfs } = makeFs();
-      (fs.chmod as unknown as jest.Mock).mockImplementation((_p: any, _m: any, cb: any) => cb(null));
-      await cfs.chmod('/file.txt', '644');
+      await expect(cfs.chmod('/file.txt', '777')).resolves.toBeUndefined();
+      expect(fs.chmod).not.toHaveBeenCalled();
     });
 
-    test('chmod() propagates error', async () => {
-      const { cfs } = makeFs();
-      (fs.chmod as unknown as jest.Mock).mockImplementation((_p: any, _m: any, cb: any) => cb(new Error('EPERM')));
-      await expect(cfs.chmod('/file.txt', '777')).rejects.toThrow('EPERM');
+    test('chmod() is refused without edit permission', async () => {
+      const { cfs, logCb } = makeFs([VP_ROOT], PERM_NONE);
+      await expect(cfs.chmod('/file.txt', '777')).rejects.toThrow('Permission denied');
+      expect(logCb).toHaveBeenCalledWith('CHMOD_DENIED', '/file.txt', false);
     });
   });
 });

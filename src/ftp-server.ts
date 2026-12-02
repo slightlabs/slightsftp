@@ -17,7 +17,7 @@ import { tlsServerOptions } from './crypto-policy';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
 import { SessionTransferStats, TransferDirection, TransferHandle, TransferTracker } from './transfers';
 import { Readable, Transform, Writable } from 'stream';
-import { escapesRoot, resolveUserPath } from './path-utils';
+import { escapesRoot, matchVirtualPath, normalizeClientPath, resolveUserPath, virtualFolderChildren, vpAllows, VpPermissionKey } from './path-utils';
 import { CloudEntry, CloudTarget, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
 
 interface ClientSession {
@@ -497,26 +497,9 @@ export class CustomFileSystem extends FileSystem {
     if (best && !isCloudPath(best.localPath)) {
       return { clientPath: joinedPath.replace(/\\/g, '/'), fsPath: this.confine(best.localPath) };
     }
-    for (const vp of this.virtualPaths) {
-      if (joinedPath.startsWith(vp.virtualPath)) {
-        const relativePath = joinedPath.substring(vp.virtualPath.length);
-        fsPath = this.confine(path.join(vp.localPath, relativePath));
-        return {
-          clientPath: joinedPath.replace(/\\/g, '/'),
-          fsPath: fsPath
-        };
-      }
-    }
-    
-    // Default: use first virtual path or root
-    fsPath = this.confine(this.virtualPaths.length > 0
-      ? path.join(this.virtualPaths[0].localPath, joinedPath)
-      : path.join(this.root as string, joinedPath));
-    
-    return {
-      clientPath: joinedPath.replace(/\\/g, '/'),
-      fsPath: fsPath
-    };
+    // outside every mapping (or out of one through a symlink): it does not exist for this user
+    this.logCallback('PATH_ESCAPE_DENIED', joinedPath, false);
+    throw new Error('Permission denied');
   }
 
   private mapPath(virtualPath: string): string {
@@ -551,17 +534,9 @@ export class CustomFileSystem extends FileSystem {
     );
     const best = resolveUserPath(this.virtualPaths, virtual);
     if (best && !isCloudPath(best.localPath)) return this.confine(best.localPath);
-    for (const vp of this.virtualPaths) {
-      if (virtual.startsWith(vp.virtualPath)) {
-        const relativePath = virtual.substring(vp.virtualPath.length);
-        return this.confine(path.join(vp.localPath, relativePath));
-      }
-    }
-    
-    // Default mapping
-    return this.confine(this.virtualPaths.length > 0
-      ? path.join(this.virtualPaths[0].localPath, virtual)
-      : path.join(this.root as string, virtual));
+    // outside every mapping (or out of one through a symlink): it does not exist for this user
+    this.logCallback('PATH_ESCAPE_DENIED', virtual, false);
+    throw new Error('Permission denied');
   }
 
   /** Throw unless fsPath lies inside one of the user's local roots. */
@@ -596,26 +571,24 @@ export class CustomFileSystem extends FileSystem {
 
   private findVirtualPath(virtualPath: string) {
     // relative names count against the folder they are in, and the most specific virtual path wins
-    const resolved = resolveUserPath(this.virtualPaths, this.toVirtual(virtualPath));
-    if (resolved) return resolved.virtualPath as any;
-    for (const vp of this.virtualPaths) {
-      if (virtualPath.startsWith(vp.virtualPath) || vp.virtualPath === '/') {
-        return vp;
-      }
-    }
-    return this.virtualPaths.length > 0 ? this.virtualPaths[0] : null;
+    return matchVirtualPath(this.virtualPaths, this.toVirtual(virtualPath));
+  }
+
+  /** Folder names under a path that only leads to mappings ("/" for a user given /docs and /photos). */
+  private virtualFolder(clientPath?: string): string[] | null {
+    return virtualFolderChildren(this.virtualPaths, this.toVirtual(clientPath));
   }
 
   private checkVpPermission(action: keyof Permission, virtualPath: string): boolean {
     // First check listener-level permissions
     if (!this.permissions[action]) return false;
-    
+
     // Then check virtual path permissions
     const vp = this.findVirtualPath(virtualPath);
     if (!vp) return false;
-    
+
     // Map Permission keys to VirtualPath permission keys
-    const vpPermMap: Record<string, string> = {
+    const vpPermMap: Record<string, VpPermissionKey> = {
       'canRead': 'canRead',
       'canCreate': 'canWrite',
       'canEdit': 'canWrite',
@@ -625,15 +598,25 @@ export class CustomFileSystem extends FileSystem {
       'canCreateDir': 'canCreateDir',
       'canRename': 'canRename'
     };
-    
+
     const vpPermKey = vpPermMap[action];
     if (!vpPermKey || !vp.hasOwnProperty(vpPermKey)) return false;
-    
-    return vp[vpPermKey] !== false;
+
+    // the flag, and whether it reaches this deep ("Apply to subdirectories")
+    return vpAllows(vp, vpPermKey, this.toVirtual(virtualPath));
+  }
+
+  /** A directory entry for a folder that only leads to mappings. */
+  private virtualFolderStat(name: string) {
+    return cloudStat({ name, isDir: true, size: 0, mtime: new Date() }, name);
   }
 
   get(fileName: string): Promise<any> {
-    if (!this.checkVpPermission('canRead', fileName)) {
+    if (this.virtualFolder(fileName)) {
+      return Promise.resolve(this.virtualFolderStat(path.posix.basename(this.toVirtual(fileName)) || '/'));
+    }
+    // details of an entry: allowed to anyone who may download it or list its folder
+    if (!this.checkVpPermission('canRead', fileName) && !this.checkVpPermission('canList', path.posix.dirname(this.toVirtual(fileName)))) {
       this.logCallback('GET_DENIED', fileName, false);
       return Promise.reject(new Error('Permission denied'));
     }
@@ -653,6 +636,11 @@ export class CustomFileSystem extends FileSystem {
   }
 
   list(dirPath: string = '.'): Promise<any> {
+    const children = this.virtualFolder(dirPath);
+    if (children) {
+      this.logCallback('LIST', dirPath, true);
+      return Promise.resolve(children.map(name => this.virtualFolderStat(name)));
+    }
     if (!this.checkVpPermission('canList', dirPath)) {
       this.logCallback('LIST_DENIED', dirPath, false);
       return Promise.reject(new Error('Permission denied'));
@@ -678,6 +666,10 @@ export class CustomFileSystem extends FileSystem {
   }
 
   chdir(dirPath: string = '.'): Promise<any> {
+    if (this.virtualFolder(dirPath)) {
+      (this as any).cwd = this.toVirtual(dirPath);
+      return Promise.resolve((this as any).cwd);
+    }
     const cloud = this.cloud(dirPath);
     if (!cloud) return super.chdir(dirPath);
     return cloud.target.backend.stat(cloud.target.key).then(entry => {
@@ -687,8 +679,20 @@ export class CustomFileSystem extends FileSystem {
     });
   }
 
+  /**
+   * May this upload go ahead? New files need Write; replacing or editing an
+   * existing file needs Write too; Append alone allows APPE and resuming at
+   * (or past) the current end, never changing bytes already there.
+   */
+  private uploadAllowed(fileName: string, existingSize: number | null, options?: any): boolean {
+    if (existingSize === null) return this.checkVpPermission('canCreate', fileName);
+    if (this.checkVpPermission('canEdit', fileName)) return true;
+    const appending = !!options?.append || (Number(options?.start) > 0 && Number(options.start) >= existingSize);
+    return appending && this.checkVpPermission('canAppend', fileName);
+  }
+
   write(fileName: string, options?: any): Promise<any> {
-    if (!this.checkVpPermission('canCreate', fileName) && !this.checkVpPermission('canEdit', fileName)) {
+    if (!this.checkVpPermission('canCreate', fileName) && !this.checkVpPermission('canEdit', fileName) && !this.checkVpPermission('canAppend', fileName)) {
       this.logCallback('WRITE_DENIED', fileName, false);
       return Promise.reject(new Error('Permission denied'));
     }
@@ -697,27 +701,33 @@ export class CustomFileSystem extends FileSystem {
     if (cloud) return this.writeCloud(fileName, cloud, options);
 
     const realPath = this.mapPath(fileName);
+    const existing = fs.existsSync(realPath) ? fs.statSync(realPath) : null;
+    if (existing?.isDirectory()) return Promise.reject(new Error('Cannot overwrite a folder'));
+    if (!this.uploadAllowed(fileName, existing ? existing.size : null, options)) {
+      this.logCallback('WRITE_DENIED', fileName, false);
+      return Promise.reject(new Error('Permission denied'));
+    }
     this.logCallback('WRITE', fileName, true);
 
     const quota = getQuotaManager(this.db);
     const hasQuota = !!this.user.quotaBytes;
     const prepare = hasQuota ? quota.usage(this.user).catch(() => undefined) : Promise.resolve();
+    // APPE adds to the end; REST + STOR continues at an offset; plain STOR replaces
+    const start = Number(options?.start) > 0 ? Number(options.start) : undefined;
+    const flags = options?.append ? 'a' : start !== undefined && existing ? 'r+' : 'w';
 
     return prepare.then(() => new Promise((resolve, reject) => {
-      // an overwrite (not append) frees the old file's space
-      if (hasQuota && !options?.append && fs.existsSync(realPath)) {
-        quota.adjust(this.user.username, -fs.statSync(realPath).size);
+      // an overwrite (not append / resume) frees the old file's space
+      if (hasQuota && flags === 'w' && existing) {
+        quota.adjust(this.user.username, -existing.size);
       }
-      const writeStream = fs.createWriteStream(realPath, options);
+      const writeStream = fs.createWriteStream(realPath, { flags, ...(flags === 'r+' ? { start } : {}) });
       countBytes(writeStream, this.track?.(fileName, 'upload'), 'write');
       if (hasQuota) enforceQuota(writeStream, this.user, quota, () => this.logCallback('WRITE_DENIED (quota exceeded)', fileName, false));
       paceStream(writeStream, getLimiter(this.db, this.user, 'upload'), 'upload');
       writeStream.on('error', (err) => {
         this.logCallback('WRITE_FAILED', fileName, false);
         reject(err);
-      });
-      writeStream.on('finish', () => {
-        resolve({ stream: writeStream });
       });
       resolve({ stream: writeStream });
     }));
@@ -748,19 +758,25 @@ export class CustomFileSystem extends FileSystem {
   }
 
   delete(fileName: string): Promise<any> {
-    getQuotaManager(this.db).invalidate(this.user.username);
     if (!this.checkVpPermission('canDelete', fileName)) {
       this.logCallback('DELETE_DENIED', fileName, false);
       return Promise.reject(new Error('Permission denied'));
     }
+    const quota = getQuotaManager(this.db);
 
     const cloud = this.cloud(fileName);
     if (cloud) {
       const { backend, key } = cloud.target;
       // cloud files are deleted directly (the recycle bin is for local folders)
       return backend.stat(key)
-        .then(entry => (entry?.isDir ? backend.rmdir(key) : backend.remove(key)))
-        .then(() => { this.logCallback('DELETE', fileName, true); })
+        .then(entry => {
+          if (!entry) throw Object.assign(new Error('No such file or directory'), { code: 'ENOENT' });
+          return entry.isDir ? backend.rmdir(key) : backend.remove(key);
+        })
+        .then(() => {
+          quota.invalidate(this.user.username);
+          this.logCallback('DELETE', fileName, true);
+        })
         .catch((err: Error) => {
           this.logCallback('DELETE_FAILED', fileName, false);
           throw err;
@@ -768,8 +784,8 @@ export class CustomFileSystem extends FileSystem {
     }
 
     const realPath = this.mapPath(fileName);
-    this.logCallback('DELETE', fileName, true);
 
+    // logged once, after it happened (webhooks, syslog and metrics count these)
     return new Promise((resolve, reject) => {
       fs.stat(realPath, (err, stats) => {
         if (err) {
@@ -783,14 +799,15 @@ export class CustomFileSystem extends FileSystem {
               this.logCallback('DELETE_FAILED', fileName, false);
               return reject(err);
             }
+            this.logCallback('DELETE', fileName, true);
             resolve(undefined);
           });
         } else {
           try {
             const virtual = toVirtualPath(this.virtualPaths, realPath);
-            if (deleteFile(this.db, this.user.username, virtual, realPath) === 'trashed') {
-              this.logCallback('DELETE (to recycle bin)', fileName, true);
-            }
+            const outcome = deleteFile(this.db, this.user.username, virtual, realPath);
+            quota.invalidate(this.user.username);
+            this.logCallback(outcome === 'trashed' ? 'DELETE (to recycle bin)' : 'DELETE', fileName, true);
             resolve(undefined);
           } catch (err) {
             this.logCallback('DELETE_FAILED', fileName, false);
@@ -819,7 +836,6 @@ export class CustomFileSystem extends FileSystem {
     }
 
     const realPath = this.mapPath(dirPath);
-    this.logCallback('MKDIR', dirPath, true);
 
     return new Promise((resolve, reject) => {
       fs.mkdir(realPath, { recursive: true }, (err) => {
@@ -827,57 +843,92 @@ export class CustomFileSystem extends FileSystem {
           this.logCallback('MKDIR_FAILED', dirPath, false);
           return reject(err);
         }
+        this.logCallback('MKDIR', dirPath, true);
         resolve(undefined);
       });
     });
   }
 
   rename(fromPath: string, toPath: string): Promise<any> {
+    const label = `${fromPath} -> ${toPath}`;
     if (!this.checkVpPermission('canRename', fromPath) || !this.checkVpPermission('canRename', toPath)) {
-      this.logCallback('RENAME_DENIED', `${fromPath} -> ${toPath}`, false);
+      this.logCallback('RENAME_DENIED', label, false);
       return Promise.reject(new Error('Permission denied'));
     }
+    // A rename never silently destroys a file: replacing an existing one needs
+    // the Delete permission on it, and the old file goes to the recycle bin
+    const refuseReplace = () => {
+      this.logCallback('RENAME_DENIED (target exists)', label, false);
+      return Promise.reject(new Error('A file with that name already exists'));
+    };
+    const quota = getQuotaManager(this.db);
 
     const cloudFrom = this.cloud(fromPath);
     const cloudTo = this.cloud(toPath);
     if (cloudFrom || cloudTo) {
       if (!cloudFrom || !cloudTo || cloudFrom.target.connectionId !== cloudTo.target.connectionId) {
-        this.logCallback('RENAME_FAILED', `${fromPath} -> ${toPath}`, false);
+        this.logCallback('RENAME_FAILED', label, false);
         return Promise.reject(new Error('Cannot move between different storage locations'));
       }
-      return cloudFrom.target.backend.rename(cloudFrom.target.key, cloudTo.target.key).then(() => {
-        this.logCallback('RENAME', `${fromPath} -> ${toPath}`, true);
-      }, (err: Error) => {
-        this.logCallback('RENAME_FAILED', `${fromPath} -> ${toPath}`, false);
+      const from = cloudFrom.target;
+      const to = cloudTo.target;
+      return (async () => {
+        const existing = from.key === to.key ? null : await to.backend.stat(to.key);
+        if (existing) {
+          if (existing.isDir || !this.checkVpPermission('canDelete', toPath)) return refuseReplace();
+          await to.backend.remove(to.key);
+          quota.invalidate(this.user.username);
+          this.logCallback('DELETE (replaced by rename)', toPath, true);
+        }
+        await from.backend.rename(from.key, to.key);
+        this.logCallback('RENAME', label, true);
+      })().catch((err: Error) => {
+        if (err?.message !== 'A file with that name already exists') this.logCallback('RENAME_FAILED', label, false);
         throw err;
       });
     }
 
     const realFromPath = this.mapPath(fromPath);
     const realToPath = this.mapPath(toPath);
-    this.logCallback('RENAME', `${fromPath} -> ${toPath}`, true);
+    const target = fs.lstatSync(realToPath, { throwIfNoEntry: false });
+    // the same file under another spelling ("a" -> "A" on Windows / macOS) is not a replacement
+    const sameFile = !!target && fs.existsSync(realFromPath) && fs.realpathSync(realFromPath) === fs.realpathSync(realToPath);
+    if (target && !sameFile) {
+      if (target.isDirectory() || !this.checkVpPermission('canDelete', toPath)) return refuseReplace();
+      try {
+        const outcome = deleteFile(this.db, this.user.username, toVirtualPath(this.virtualPaths, realToPath), realToPath);
+        quota.invalidate(this.user.username);
+        this.logCallback(outcome === 'trashed' ? 'DELETE (replaced by rename, to recycle bin)' : 'DELETE (replaced by rename)', toPath, true);
+      } catch (err) {
+        this.logCallback('RENAME_FAILED', label, false);
+        return Promise.reject(err);
+      }
+    }
 
     return new Promise((resolve, reject) => {
       fs.rename(realFromPath, realToPath, (err) => {
         if (err) {
-          this.logCallback('RENAME_FAILED', `${fromPath} -> ${toPath}`, false);
+          this.logCallback('RENAME_FAILED', label, false);
           return reject(err);
         }
+        this.logCallback('RENAME', label, true);
         resolve(undefined);
       });
     });
   }
 
-  chmod(fileName: string, mode: string): Promise<any> {
-    // For simplicity, always allow chmod (cloud objects have no permissions to change)
-    if (this.cloud(fileName)) return Promise.resolve(undefined);
-    const realPath = this.mapPath(fileName);
-    return new Promise((resolve, reject) => {
-      fs.chmod(realPath, parseInt(mode, 8), (err) => {
-        if (err) return reject(err);
-        resolve(undefined);
-      });
-    });
+  /**
+   * SITE CHMOD: accepted and ignored, as in SFTP. File modes belong to the
+   * server account, not to the user (who could otherwise make files
+   * world-writable or executable on the server).
+   */
+  chmod(fileName: string, _mode: string): Promise<any> {
+    if (!this.checkVpPermission('canEdit', fileName)) {
+      this.logCallback('CHMOD_DENIED', fileName, false);
+      return Promise.reject(new Error('Permission denied'));
+    }
+    if (!this.cloud(fileName)) this.mapPath(fileName); // refuses paths outside the user's folders
+    return Promise.resolve(undefined);
   }
 
   private async writeCloud(fileName: string, cloud: { target: CloudTarget; virtual: string; url: string }, options?: any): Promise<any> {
@@ -887,6 +938,10 @@ export class CustomFileSystem extends FileSystem {
     if (hasQuota) await quota.usage(this.user).catch(() => undefined);
     const existing = await backend.stat(key);
     if (existing?.isDir) throw new Error('Cannot overwrite a folder');
+    if (!this.uploadAllowed(fileName, existing ? existing.size : null, options)) {
+      this.logCallback('WRITE_DENIED', fileName, false);
+      throw new Error('Permission denied');
+    }
     // an overwrite (not append) frees the old file's space
     if (hasQuota && existing && !options?.append) quota.adjust(this.user.username, -existing.size);
     const keepExisting = !!existing && (options?.append || options?.start > 0);

@@ -242,12 +242,23 @@ describe('Fix 2: WRITE handler honours the write access granted at OPEN (canCrea
   const writeStatuses = (sftp: any) =>
     (sftp.status as jest.Mock).mock.calls.filter(([reqId]: any[]) => reqId === 1).map(([, code]: any[]) => code);
 
-  test('WRITE allowed when canCreate=true, canEdit=false, canAppend=false', () => {
+  test('WRITE allowed when canCreate=true, canEdit=false, canAppend=false for a new file', () => {
     mockDb.getPermission.mockReturnValue({ ...FULL_PERM, canCreate: true, canEdit: false, canAppend: false });
+    (fs.existsSync as jest.Mock).mockImplementation((p: string) => !String(p).endsWith('file.txt'));
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
     emitWrite(sftp);
     expect(writeStatuses(sftp)).not.toContain(3);
     expect(fs.writeSync).toHaveBeenCalled();
+  });
+
+  test('OPEN for writing denied when only canCreate is granted and the file already exists', () => {
+    mockDb.getPermission.mockReturnValue({ ...FULL_PERM, canCreate: true, canEdit: false, canAppend: false });
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
+    emitWrite(sftp, 0x02 | 0x08 | 0x10); // WRITE | CREAT | TRUNC: an overwrite
+    const openStatuses = (sftp.status as jest.Mock).mock.calls.filter(([reqId]: any[]) => reqId === 0).map(([, code]: any[]) => code);
+    expect(openStatuses).toEqual([3]);
+    expect(fs.openSync).not.toHaveBeenCalled();
   });
 
   test('WRITE allowed when canEdit=true, canCreate=false', () => {
@@ -467,9 +478,19 @@ describe('Fixes 5 & 6: FTP read() and get() use canRead, list() uses canList', (
     expect(logCb).toHaveBeenCalledWith('GET', '/file.txt', true);
   });
 
-  test('get() denied when canRead=false even if canList=true', async () => {
+  // LIST calls get() on the folder first: a user who may list (but not download)
+  // must still be able to see a folder's details and its entries
+  test('get() allowed when canRead=false but the folder may be listed', async () => {
     const perm = { ...FULL_PERM, canRead: false, canList: true };
     const vp = { ...FULL_VP, canRead: false, canList: true };
+    const { cfs, logCb } = makeFs(perm, [vp]);
+    await cfs.get('/file.txt').catch(() => undefined);
+    expect(logCb).not.toHaveBeenCalledWith('GET_DENIED', '/file.txt', false);
+  });
+
+  test('get() denied when neither canRead nor canList is granted', async () => {
+    const perm = { ...FULL_PERM, canRead: false, canList: false };
+    const vp = { ...FULL_VP, canRead: false, canList: false };
     const { cfs, logCb } = makeFs(perm, [vp]);
     await expect(cfs.get('/file.txt')).rejects.toThrow('Permission denied');
     expect(logCb).toHaveBeenCalledWith('GET_DENIED', '/file.txt', false);

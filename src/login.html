@@ -38,6 +38,8 @@
             z-index: 10;
         }
 
+        .close-button[hidden] { display: none; }
+
         .close-button:hover {
             background: rgba(231, 76, 60, 0.1);
             transform: scale(1.1);
@@ -262,7 +264,8 @@
         // preload bridge (desktop) or REST shim (browser); never Node.js
         const ipcRenderer = (window.api && window.api.desktop) ? window.api : (window.ipcRenderer || require('electron').ipcRenderer);
 
-        // Close button handler
+        // Close button: closes the desktop sign-in window; a browser tab has nothing to close
+        if (!(window.api && window.api.desktop)) document.getElementById('closeButton').hidden = true;
         document.getElementById('closeButton').addEventListener('click', () => {
             window.close();
         });

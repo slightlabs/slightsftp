@@ -10,8 +10,8 @@ import * as path from 'path';
 import { pipeline } from 'stream/promises';
 import express, { Request, Response, NextFunction } from 'express';
 import { DatabaseManager } from './database';
-import { Session, SessionStore, newSessionToken } from './sessions';
-import { resolveUserPath, ResolvedUserPath } from './path-utils';
+import { Session, SessionStore, endSignIns, newSessionToken } from './sessions';
+import { resolveUserPath, ResolvedUserPath, virtualFolderChildren, vpAllows } from './path-utils';
 import { requiresPasswordChange, validateNewPassword, timingDummyHash, verifyPasswordHashAsync } from './password';
 import { User, VirtualPath } from './types';
 import logger from './logger';
@@ -44,8 +44,12 @@ class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-// Virtual paths loaded from the database always carry explicit booleans
-const allowed = (vp: VirtualPath, perm: VpPermission) => !!vp[perm];
+/**
+ * Does the mapping grant `perm` for an operation at `virtual`? Virtual paths
+ * loaded from the database always carry explicit booleans; "Apply to
+ * subdirectories" limits how deep they reach.
+ */
+const allowed = (vp: VirtualPath, perm: VpPermission, virtual: string) => !!vp[perm] && vpAllows(vp, perm, virtual);
 
 function normalizeVirtual(p: unknown): string {
   if (typeof p !== 'string' || p.length === 0) return '/';
@@ -68,6 +72,8 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
       sessions.delete(id);
       return null;
     }
+    // the user's IP allow-list applies to every request, not only to signing in
+    if (!userIpAllowed(user, req.ip)) return null;
     return { session, user };
   };
 
@@ -91,15 +97,18 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     const virtual = normalizeVirtual(rawPath);
     const resolved = resolveUserPath(db.getVirtualPaths(user.id!), virtual);
     if (!resolved) throw new HttpError(403, 'No access to this path');
-    if (!allowed(resolved.virtualPath, perm)) throw new HttpError(403, 'Permission denied');
+    if (!allowed(resolved.virtualPath, perm, virtual)) throw new HttpError(403, 'Permission denied');
     return { ...resolved, virtual };
   };
 
+  /** What the user may do inside the folder `virtual` (drives the portal's buttons). */
   const permissionsAt = (user: User, virtual: string) => {
     const resolved = resolveUserPath(db.getVirtualPaths(user.id!), virtual);
     const vp = resolved?.virtualPath;
     const perms: Record<VpPermission, boolean> = { canRead: false, canWrite: false, canDelete: false, canList: false, canCreateDir: false, canRename: false };
-    if (vp) (Object.keys(perms) as VpPermission[]).forEach(k => { perms[k] = allowed(vp, k); });
+    // listing acts on the folder itself; everything else on the entries in it
+    const entry = path.posix.join(virtual, 'entry');
+    if (vp) (Object.keys(perms) as VpPermission[]).forEach(k => { perms[k] = allowed(vp, k, k === 'canList' ? virtual : entry); });
     return perms;
   };
 
@@ -190,8 +199,8 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     session.mustChangePassword = false;
     const token = req.cookies?.[PORTAL_COOKIE];
     sessions.passwordChanged(token);
-    // other portal sign-ins of this account end with the old password
-    sessions.deleteForUser(user.username, token);
+    // other sign-ins of this account (portal and admin GUI) end with the old password
+    endSignIns(db, user.username, { portal: token });
     options.logActivity(user.username, 'PORTAL_PASSWORD_CHANGED', '/', true);
     res.json({ success: true });
   }));
@@ -222,10 +231,11 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     const virtual = normalizeVirtual(req.query.path);
     const vps = db.getVirtualPaths(user.id!);
 
-    // Users without a "/" mapping see their mapped folders as the top level
-    if (virtual === '/' && !resolveUserPath(vps, '/')) {
-      const tops = Array.from(new Set(vps.map(vp => vp.virtualPath.split('/').filter(Boolean)[0]).filter(Boolean)));
-      res.json({ path: '/', permissions: permissionsAt(user, '/'), files: tops.map(name => ({ name, type: 'directory', size: 0, modified: null })) });
+    // Folders that only lead to mappings: users without a "/" mapping see their
+    // mapped folders as the top level ("/photos" for a mapping at /photos/2024, too)
+    const children = virtualFolderChildren(vps, virtual);
+    if (children) {
+      res.json({ path: virtual, permissions: permissionsAt(user, virtual), files: children.map(name => ({ name, type: 'directory', size: 0, modified: null })) });
       return;
     }
 
@@ -382,7 +392,13 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
       res.json({ success: true });
       return;
     }
-    if (await fs.promises.stat(to.localPath).catch(() => null)) throw new HttpError(409, 'Already exists');
+    if (from.localPath === path.resolve(from.virtualPath.localPath)) throw new HttpError(403, 'Cannot rename a shared root folder');
+    if (await fs.promises.stat(to.localPath).catch(() => null)) {
+      // "a" -> "A" on a case-insensitive disk is the same file, not a clash
+      const same = await Promise.all([fs.promises.realpath(from.localPath), fs.promises.realpath(to.localPath)])
+        .then(([a, b]) => a === b && from.localPath !== to.localPath, () => false);
+      if (!same) throw new HttpError(409, 'Already exists');
+    }
     await fs.promises.rename(from.localPath, to.localPath);
     options.logActivity(user.username, 'PORTAL_RENAME', `${from.virtual} -> ${to.virtual}`, true);
     res.json({ success: true });

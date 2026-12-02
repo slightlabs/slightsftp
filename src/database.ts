@@ -1203,6 +1203,19 @@ export class DatabaseManager {
     this.save();
   }
 
+  /**
+   * Count one download of a share if its download limit allows it, in one
+   * statement, so two downloads at the same moment cannot both take the last one.
+   * Returns false when the limit is already reached.
+   */
+  claimShareDownload(id: number): boolean {
+    if (!this.db) throw new Error('Database not initialized');
+    const changed = this.db.runChanges(
+      'UPDATE shares SET downloadCount = downloadCount + 1 WHERE id = ? AND (maxDownloads IS NULL OR maxDownloads <= 0 OR downloadCount < maxDownloads)', [id]);
+    this.save();
+    return changed > 0;
+  }
+
   private queryShares(sql: string, params: any[]): Share[] {
     if (!this.db) throw new Error('Database not initialized');
     const result = this.db.exec(sql, params);

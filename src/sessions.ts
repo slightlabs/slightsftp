@@ -68,4 +68,14 @@ export class SessionStore {
   }
 }
 
+/**
+ * End every sign-in of a user, in the web admin GUI and the file portal (a
+ * password reset, a changed password, a deleted account), optionally keeping
+ * the caller's own admin or portal session.
+ */
+export function endSignIns(db: DatabaseManager, username: string, keep: { admin?: string; portal?: string } = {}): void {
+  db.deleteSessionsForUser('admin', username, keep.admin ? hashToken(keep.admin) : undefined);
+  db.deleteSessionsForUser('portal', username, keep.portal ? hashToken(keep.portal) : undefined);
+}
+
 export type { StoredSession };

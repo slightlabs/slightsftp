@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { DatabaseManager } from './database';
 import { Listener, User, Permission } from './types';
-import { EventEmitter } from 'events';import logger from './logger';
+import { EventEmitter } from 'events';
+import logger from './logger';
 import { loadOrCreateHostKey } from './tls';
 import { getLoginGuard, userIpAllowed } from './login-guard';
 import { findAuthorizedKey, parseAuthorizedKeys } from './authorized-keys';
@@ -16,7 +17,9 @@ import { maxConnections, preAuthTimeoutMs } from './connection-limits';
 import { FORCE_CLOSE_AFTER_MS, waitUntilIdle } from './drain';
 import { sshAlgorithmProfile, sshServerAlgorithms } from './crypto-policy';
 import { SessionTransferStats, TransferHandle, TransferTracker } from './transfers';
-import { assertInsideRoot, PathEscapeError, resolveUserPath } from './path-utils';
+import {
+  PathEscapeError, VpPermissionKey, matchVirtualPath, normalizeClientPath, resolveUserPath, virtualFolderChildren, vpAllows,
+} from './path-utils';
 import { CloudEntry, CloudTarget, StagedDownload, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
 // SFTP constants (from ssh2-streams)
 const SFTP_STATUS_CODE = {
@@ -145,6 +148,9 @@ export class SFTPServer extends EventEmitter {
         algorithms: sshServerAlgorithms(this.db) as any,
       }, (client) => {
         logger.debug('SFTP client connected');
+        // SFTP is request/response: without TCP_NODELAY each small reply can wait
+        // for the peer's delayed ACK (~40 ms), throttling uploads to a few hundred KB/s
+        (client as any).setNoDelay?.(true);
         this.connections.add(client);
         client.once('close', () => this.connections.delete(client));
         // ssh2 always advertises "ssh-rsa" (SHA-1 signatures) next to rsa-sha2-* for an
@@ -330,7 +336,7 @@ export class SFTPServer extends EventEmitter {
               // File handles opened with write access (checked in OPEN)
               const writableHandles = new Set<number>();
               // Open files: logged as one UPLOAD / DOWNLOAD (with size) when closed
-              const openFiles = new Map<number, { path: string; localPath: string; write: boolean; bytes: number; end: number; live: TransferHandle; cloud?: CloudFile }>();
+              const openFiles = new Map<number, { path: string; localPath: string; write: boolean; appendOnly?: boolean; bytes: number; end: number; live: TransferHandle; cloud?: CloudFile }>();
               const quota = getQuotaManager(this.db);
 
               // Handles left open when the client goes away: close them, and
@@ -357,174 +363,60 @@ export class SFTPServer extends EventEmitter {
               const cloudStatus = (reqId: number, err: any) => sftp.status(reqId,
                 err?.code === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE, err?.code ? undefined : String(err?.message || ''));
 
-              // Map virtual paths to real paths
+              // Map a client (virtual) path to a local path or "cloud://<id>/<key>".
+              // Paths outside the user's mappings, ".." above them and symlinks that
+              // lead out of them throw PathEscapeError (answered PERMISSION_DENIED).
               const pathMapper = (virtualPath: string): string => {
-                // Cloud virtual paths map to "cloud://<id>/<key>"; nothing local to create
-                const posixPath = path.posix.normalize('/' + (virtualPath || '/').replace(/\\/g, '/'));
-                const resolvedCloud = resolveUserPath(virtualPaths, posixPath);
-                if (resolvedCloud && isCloudPath(resolvedCloud.localPath)) return resolvedCloud.localPath;
-                if (!resolvedCloud && virtualPaths[0] && isCloudPath(virtualPaths[0].localPath)) {
-                  // same fallback as below (first virtual path), without touching the local disk
-                  return resolveUserPath([{ ...virtualPaths[0], virtualPath: '/' }], posixPath)?.localPath || virtualPaths[0].localPath;
-                }
-                // Normalize path and ensure it starts with /
-                let normalizedVPath = virtualPath.replace(/\\/g, '/');
-                
-                // If path is an absolute Windows or local path, extract just the relative part
-                if (normalizedVPath.match(/^[A-Za-z]:/)) {
-                  // It's a Windows absolute path - this shouldn't happen normally
-                  // Extract everything after the last occurrence of the base path
-                  if (virtualPaths.length > 0) {
-                    const basePath = virtualPaths[0].localPath.replace(/\\/g, '/');
-                    const idx = normalizedVPath.indexOf(basePath);
-                    if (idx !== -1) {
-                      normalizedVPath = normalizedVPath.substring(idx + basePath.length);
-                    }
+                const normalized = normalizeClientPath(virtualPath);
+                const vp = matchVirtualPath(virtualPaths, normalized);
+                if (!vp) throw new PathEscapeError(normalized);
+                if (!isCloudPath(vp.localPath) && !fs.existsSync(vp.localPath)) {
+                  // the mapped folder itself is created on first use (never anything below it)
+                  try {
+                    fs.mkdirSync(vp.localPath, { recursive: true });
+                  } catch (err) {
+                    logger.warn('Error creating mapped folder:', err);
                   }
                 }
-                
-                // Ensure path starts with /
-                if (!normalizedVPath.startsWith('/')) {
-                  normalizedVPath = '/' + normalizedVPath;
-                }
-
-                // Resolve "." and ".." so clients can never climb above the virtual root
-                normalizedVPath = path.posix.normalize(normalizedVPath);
-                
-                // Find matching virtual path (try longest match first)
-                const sortedPaths = [...virtualPaths].sort((a, b) => b.virtualPath.length - a.virtualPath.length);
-                
-                for (const vp of sortedPaths) {
-                  const normalizedVpPath = vp.virtualPath.replace(/\\/g, '/');
-                  
-                  // Handle exact match or path starting with virtual path
-                  if (normalizedVPath === normalizedVpPath || normalizedVPath.startsWith(normalizedVpPath + '/') || normalizedVpPath === '/') {
-                    if (isCloudPath(vp.localPath)) return resolveUserPath([vp], normalizedVPath)?.localPath || vp.localPath;
-                    let relativePath = normalizedVPath.substring(normalizedVpPath.length);
-                    
-                    // Remove leading slash from relative path if virtual path is not root
-                    if (normalizedVpPath !== '/' && relativePath.startsWith('/')) {
-                      relativePath = relativePath.substring(1);
-                    } else if (normalizedVpPath === '/' && relativePath.startsWith('/')) {
-                      relativePath = relativePath.substring(1);
-                    }
-                    
-                    let realPath = path.join(vp.localPath, relativePath);
-
-                    // Defence in depth: never resolve outside the virtual path's local root
-                    const root = path.resolve(vp.localPath);
-                    const resolved = path.resolve(realPath);
-                    if (resolved !== root && !resolved.startsWith(root + path.sep)) {
-                      realPath = root;
-                    }
-                    // ...not even through a symlink inside it (answered PERMISSION_DENIED below)
-                    assertInsideRoot(root, realPath);
-                    
-                    logger.debug(`Path mapping: ${virtualPath} -> ${normalizedVPath} -> ${realPath}`);
-                    
-                    // Ensure the directory exists
-                    const dirPath = fs.existsSync(realPath) && fs.statSync(realPath).isDirectory() 
-                      ? realPath 
-                      : path.dirname(realPath);
-                    
-                    if (!fs.existsSync(dirPath)) {
-                      try {
-                        fs.mkdirSync(dirPath, { recursive: true });
-                        logger.debug(`Created directory: ${dirPath}`);
-                      } catch (err) {
-                        logger.warn('Error creating directory:', err);
-                      }
-                    }
-                    
-                    return realPath;
-                  }
-                }
-                
-                // Default to first virtual path if available
-                if (virtualPaths.length > 0) {
-                  const defaultPath = path.join(virtualPaths[0].localPath, normalizedVPath);
-                  assertInsideRoot(path.resolve(virtualPaths[0].localPath), defaultPath);
-                  
-                  // Ensure base directory exists
-                  if (!fs.existsSync(virtualPaths[0].localPath)) {
-                    try {
-                      fs.mkdirSync(virtualPaths[0].localPath, { recursive: true });
-                      logger.debug(`Created base directory: ${virtualPaths[0].localPath}`);
-                    } catch (err) {
-                      logger.warn('Error creating base directory:', err);
-                    }
-                  }
-                  
-                  return defaultPath;
-                }
-                
-                // Fallback
-                return virtualPath;
+                const resolved = resolveUserPath(virtualPaths, normalized);
+                if (!resolved) throw new PathEscapeError(normalized);
+                logger.debug(`Path mapping: ${virtualPath} -> ${resolved.localPath}`);
+                return resolved.localPath;
               };
 
-              // Helper to find the matching virtual path for a given path
-              const findVirtualPath = (virtualPath: string) => {
-                let normalizedVPath = virtualPath.replace(/\\/g, '/');
-                if (!normalizedVPath.startsWith('/')) normalizedVPath = '/' + normalizedVPath;
-                normalizedVPath = path.posix.normalize(normalizedVPath);
-                
-                const sortedPaths = [...virtualPaths].sort((a, b) => b.virtualPath.length - a.virtualPath.length);
-                for (const vp of sortedPaths) {
-                  const normalizedVpPath = vp.virtualPath.replace(/\\/g, '/');
-                  if (normalizedVPath === normalizedVpPath || normalizedVPath.startsWith(normalizedVpPath + '/') || normalizedVpPath === '/') {
-                    return vp;
-                  }
-                }
-                return virtualPaths.length > 0 ? virtualPaths[0] : null;
-              };
+              // Folders that only lead to mappings (e.g. "/" for a user given /docs and /photos)
+              const virtualFolder = (virtualPath: string) => virtualFolderChildren(virtualPaths, virtualPath);
+              const now = () => Math.floor(Date.now() / 1000);
+              const virtualFolderAttrs = () => ({ mode: fs.constants.S_IFDIR | 0o555, uid: 0, gid: 0, size: 0, atime: now(), mtime: now() });
 
-              // Check both listener-level and virtual path-level permissions
+              // Listener-level permission keys and the virtual-path flag each one needs
+              const vpPermMap: Record<keyof Permission, VpPermissionKey | undefined> = {
+                canRead: 'canRead', canCreate: 'canWrite', canEdit: 'canWrite', canAppend: 'canAppend',
+                canDelete: 'canDelete', canList: 'canList', canCreateDir: 'canCreateDir', canRename: 'canRename',
+              } as any;
+
+              // Both the listener-level permission (when the user has one for this
+              // listener) and the virtual path's permission must allow the action
               const checkPermission = (action: keyof Permission, virtualPath: string = '/'): boolean => {
-                logger.debug(`[PERMISSION CHECK] Action: ${action}, Path: ${virtualPath}`);
-                
-                // Find the matching virtual path
-                const vp = findVirtualPath(virtualPath);
-                if (!vp) {
-                  logger.debug(`[PERMISSION CHECK] No virtual path found for: ${virtualPath}`);
-                  return false;
-                }
-                logger.debug(`[PERMISSION CHECK] Found virtual path: ${vp.virtualPath} -> ${vp.localPath}`);
-                
-                // Map Permission keys to VirtualPath permission keys
-                const vpPermMap: Record<string, keyof typeof vp> = {
-                  'canRead': 'canRead',
-                  'canCreate': 'canWrite',
-                  'canEdit': 'canWrite',
-                  'canAppend': 'canAppend',
-                  'canDelete': 'canDelete',
-                  'canList': 'canList',
-                  'canCreateDir': 'canCreateDir',
-                  'canRename': 'canRename'
-                };
-                
+                const normalized = normalizeClientPath(virtualPath);
+                const vp = matchVirtualPath(virtualPaths, normalized);
                 const vpPermKey = vpPermMap[action];
-                if (!vpPermKey) {
-                  logger.debug(`[PERMISSION CHECK] No permission mapping for action: ${action}`);
-                  return false;
-                }
-                
-                // Check virtual path permissions first
-                const hasVPathPerm = vp[vpPermKey] !== false;
-                logger.debug(`[PERMISSION CHECK] VPath permission ${vpPermKey}: ${hasVPathPerm}`);
-                
-                // If user has listener-level permissions, check those too (AND condition)
-                // If no listener permissions, virtual path permissions alone are sufficient
-                if (userPermissions) {
-                  const listenerPerm = Boolean(userPermissions[action]);
-                  logger.debug(`[PERMISSION CHECK] Listener permission ${action}: ${listenerPerm}`);
-                  const result = listenerPerm && hasVPathPerm;
-                  logger.debug(`[PERMISSION CHECK] Final result (listener AND vpath): ${result}`);
-                  return result;
-                }
-                
-                // No listener permissions - rely solely on virtual path permissions
-                logger.debug(`[PERMISSION CHECK] No listener permissions, using vpath only: ${hasVPathPerm}`);
-                return hasVPathPerm;
+                if (!vp || !vpPermKey) return false;
+                const allowed = vpAllows(vp, vpPermKey, normalized);
+                const result = userPermissions ? Boolean(userPermissions[action]) && allowed : allowed;
+                logger.debug(`[PERMISSION CHECK] ${action} ${normalized} via ${vp.virtualPath}: ${result}`);
+                return result;
+              };
+
+              /**
+               * Write access for an OPEN: 'full' (create / overwrite / edit), 'append'
+               * (only add to the end of an existing file) or null.
+               */
+              const writeAccess = (filename: string, exists: boolean, truncate: boolean): 'full' | 'append' | null => {
+                if (!exists) return checkPermission('canCreate', filename) ? 'full' : null;
+                if (checkPermission('canEdit', filename)) return 'full';
+                if (!truncate && checkPermission('canAppend', filename)) return 'append';
+                return null;
               };
 
               const logActivity = (action: string, filePath: string, success: boolean, bytes?: number, checksum?: string) => {
@@ -558,30 +450,33 @@ export class SFTPServer extends EventEmitter {
 
               // SFTP command handlers
               sftp.on('OPEN', (reqId, filename, flags, attrs) => {
+                const writeFlag = flags & (SFTP_OPEN_MODE.WRITE | SFTP_OPEN_MODE.APPEND | SFTP_OPEN_MODE.CREAT);
+                const readFlag = flags & SFTP_OPEN_MODE.READ;
+                const truncate = !!(flags & SFTP_OPEN_MODE.TRUNC);
+                const deny = () => {
+                  logActivity('OPEN_DENIED', filename, false);
+                  sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
+                };
+                if (virtualFolder(filename)) return deny(); // a folder that only leads to mappings
+                if (readFlag && !checkPermission('canRead', filename)) return deny();
+                // cheap first check before touching the disk: some write permission at all
+                if (writeFlag && !checkPermission('canCreate', filename) && !checkPermission('canEdit', filename) && !checkPermission('canAppend', filename)) {
+                  return deny();
+                }
+
                 const realPath = pathMapper(filename);
                 logger.debug(`SFTP OPEN: ${filename} -> ${realPath}`);
 
-                // Check permissions based on flags
-                const writeFlag = flags & (SFTP_OPEN_MODE.WRITE | SFTP_OPEN_MODE.APPEND | SFTP_OPEN_MODE.CREAT);
-                const readFlag = flags & SFTP_OPEN_MODE.READ;
-
-                const appendOnly = (flags & SFTP_OPEN_MODE.APPEND) && !(flags & SFTP_OPEN_MODE.TRUNC);
-                const canWrite = checkPermission('canCreate', filename) || checkPermission('canEdit', filename) ||
-                  (appendOnly && checkPermission('canAppend', filename));
-                if (writeFlag && !canWrite) {
-                  logActivity('OPEN_DENIED', filename, false);
-                  return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
-                }
-
-                // Check canRead for read operations, canList for listing directories
-                if (readFlag && !checkPermission('canRead', filename)) {
-                  logActivity('OPEN_DENIED', filename, false);
-                  return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
-                }
-
                 if (isCloudPath(realPath)) {
-                  const ready = writeFlag && authenticatedUser?.quotaBytes ? quota.usage(authenticatedUser).catch(() => undefined) : Promise.resolve();
-                  ready.then(() => openCloudFile(this.db, realPath, flags)).then(({ fd, cloud, size, replacedSize }) => {
+                  const ready = writeFlag
+                    ? withCloud(this.db, realPath, t => t.backend.stat(t.key)).then(async existing => {
+                      const access = writeAccess(filename, !!existing, truncate);
+                      if (!access) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+                      if (authenticatedUser?.quotaBytes) await quota.usage(authenticatedUser).catch(() => undefined);
+                      return access;
+                    })
+                    : Promise.resolve(null as 'full' | 'append' | null);
+                  ready.then(access => openCloudFile(this.db, realPath, flags).then(opened => ({ ...opened, access }))).then(({ fd, cloud, size, replacedSize, access }) => {
                     if (channelClosed) {
                       // the client left while the file was being opened
                       try { fs.closeSync(fd); } catch { /* ignore */ }
@@ -596,6 +491,7 @@ export class SFTPServer extends EventEmitter {
                       path: filename,
                       localPath: realPath,
                       write: !!writeFlag,
+                      appendOnly: access === 'append',
                       bytes: 0,
                       end: size,
                       live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download'),
@@ -606,19 +502,26 @@ export class SFTPServer extends EventEmitter {
                     logActivity('OPEN', filename, true);
                     sftp.handle(reqId, handleBuffer);
                   }, (err: any) => {
+                    if (err?.code === 'EACCES') return deny();
                     logActivity('OPEN_FAILED', filename, false);
                     cloudStatus(reqId, err);
                   });
                   return;
                 }
 
+                let access: 'full' | 'append' | null = null;
+                if (writeFlag) {
+                  access = writeAccess(filename, fs.existsSync(realPath), truncate);
+                  if (!access) return deny();
+                }
+
                 const doOpen = () => {
                 try {
                   const openFlags = this.convertSFTPFlags(flags);
                   // a truncating overwrite frees the old file's space for the quota
-                  const previousSize = writeFlag && (flags & SFTP_OPEN_MODE.TRUNC) && authenticatedUser?.quotaBytes
+                  const previousSize = writeFlag && truncate && authenticatedUser?.quotaBytes
                     ? (fs.existsSync(realPath) ? fs.statSync(realPath).size : 0) : 0;
-                  const handle = fs.openSync(realPath, openFlags);
+                  const handle = fs.openSync(realPath, openFlags, 0o644);
                   if (writeFlag) {
                     writableHandles.add(handle);
                     if (previousSize) quota.adjust(username!, -previousSize);
@@ -627,6 +530,7 @@ export class SFTPServer extends EventEmitter {
                     path: filename,
                     localPath: realPath,
                     write: !!writeFlag,
+                    appendOnly: access === 'append',
                     bytes: 0,
                     end: writeFlag ? fs.fstatSync(handle).size : 0,
                     live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download')
@@ -638,7 +542,7 @@ export class SFTPServer extends EventEmitter {
                 } catch (err: any) {
                   logger.warn('SFTP OPEN error:', err);
                   logActivity('OPEN_FAILED', filename, false);
-                  
+
                   // Return appropriate error status codes
                   if (err.code === 'ENOENT') {
                     sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
@@ -706,8 +610,14 @@ export class SFTPServer extends EventEmitter {
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
 
-                // Storage quota: only growth of the file counts
                 const open = openFiles.get(handleNum);
+                // Append permission only: add to the end, never change existing bytes
+                if (open?.appendOnly && offset < open.end) {
+                  logActivity('WRITE_DENIED (append only)', open.path, false);
+                  return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED, 'You may only append to this file');
+                }
+
+                // Storage quota: only growth of the file counts
                 const growth = open ? Math.max(0, offset + data.length - open.end) : 0;
                 if (growth && authenticatedUser?.quotaBytes && quota.wouldExceed(authenticatedUser, growth)) {
                   logActivity('WRITE_DENIED (quota exceeded)', open!.path, false);
@@ -784,6 +694,16 @@ export class SFTPServer extends EventEmitter {
                 // Reset idle timeout on activity
                 this.resetIdleTimeout(client, username!);
                 
+                const children = virtualFolder(dirPath);
+                if (children) {
+                  const handleId = `dir_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+                  if (!this.dirHandles) this.dirHandles = new Map();
+                  const entries: CloudEntry[] = children.map(name => ({ name, isDir: true, size: 0, mtime: new Date() }));
+                  this.dirHandles.set(handleId, { path: dirPath, files: [], entries, sentAll: false, client });
+                  logActivity('OPENDIR', dirPath, true);
+                  return sftp.handle(reqId, Buffer.from(handleId));
+                }
+
                 const permResult = checkPermission('canList', dirPath);
                 logger.debug(`[OPENDIR] Permission check result: ${permResult}`);
                 
@@ -969,7 +889,8 @@ export class SFTPServer extends EventEmitter {
               sftp.on('STAT', (reqId, filePath) => {
                 // Reset idle timeout on activity
                 this.resetIdleTimeout(client, username!);
-                
+
+                if (virtualFolder(filePath)) return sftp.attrs(reqId, virtualFolderAttrs());
                 const realPath = pathMapper(filePath);
                 if (isCloudPath(realPath)) {
                   withCloud(this.db, realPath, t => t.backend.stat(t.key)).then(entry => {
@@ -1002,7 +923,8 @@ export class SFTPServer extends EventEmitter {
               sftp.on('LSTAT', (reqId, filePath) => {
                 // Reset idle timeout on activity
                 this.resetIdleTimeout(client, username!);
-                
+
+                if (virtualFolder(filePath)) return sftp.attrs(reqId, virtualFolderAttrs());
                 const realPath = pathMapper(filePath);
                 if (isCloudPath(realPath)) {
                   withCloud(this.db, realPath, t => t.backend.stat(t.key)).then(entry => {
@@ -1120,37 +1042,61 @@ export class SFTPServer extends EventEmitter {
               });
 
               sftp.on('RENAME', (reqId, oldPath, newPath) => {
+                const label = `${oldPath} -> ${newPath}`;
                 if (!checkPermission('canRename', oldPath) || !checkPermission('canRename', newPath)) {
-                  logActivity('RENAME_DENIED', `${oldPath} -> ${newPath}`, false);
+                  logActivity('RENAME_DENIED', label, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
 
                 const realOldPath = pathMapper(oldPath);
                 const realNewPath = pathMapper(newPath);
+                // A rename never silently destroys a file: replacing an existing one needs
+                // the Delete permission on it, and the old file goes to the recycle bin
+                const refuseReplace = () => {
+                  logActivity('RENAME_DENIED (target exists)', label, false);
+                  sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED, 'A file with that name already exists');
+                };
                 if (isCloudPath(realOldPath) || isCloudPath(realNewPath)) {
                   const from = isCloudPath(realOldPath) ? cloudTarget(this.db, realOldPath) : null;
                   const to = isCloudPath(realNewPath) ? cloudTarget(this.db, realNewPath) : null;
                   if (!from || !to || from.connectionId !== to.connectionId) {
                     // moving between this computer and a bucket (or two buckets) is a copy, not a rename
-                    logActivity('RENAME_FAILED', `${oldPath} -> ${newPath}`, false);
+                    logActivity('RENAME_FAILED', label, false);
                     return sftp.status(reqId, SFTP_STATUS_CODE.OP_UNSUPPORTED, 'Cannot move between different storage locations');
                   }
-                  from.backend.rename(from.key, to.key).then(() => {
-                    logActivity('RENAME', `${oldPath} -> ${newPath}`, true);
+                  (async () => {
+                    const existing = from.key === to.key ? null : await to.backend.stat(to.key);
+                    if (existing) {
+                      if (existing.isDir || !checkPermission('canDelete', newPath)) return refuseReplace();
+                      await to.backend.remove(to.key);
+                      logActivity('REMOVE (replaced by rename)', newPath, true);
+                      quota.invalidate(username!);
+                    }
+                    await from.backend.rename(from.key, to.key);
+                    logActivity('RENAME', label, true);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  }, (err: any) => {
-                    logActivity('RENAME_FAILED', `${oldPath} -> ${newPath}`, false);
+                  })().catch((err: any) => {
+                    logActivity('RENAME_FAILED', label, false);
                     cloudStatus(reqId, err);
                   });
                   return;
                 }
                 try {
+                  const target = fs.lstatSync(realNewPath, { throwIfNoEntry: false });
+                  // the same file under another spelling ("a" -> "A" on Windows / macOS) is not a replacement
+                  const sameFile = target && fs.existsSync(realOldPath) && fs.realpathSync(realOldPath) === fs.realpathSync(realNewPath);
+                  if (target && !sameFile) {
+                    if (target.isDirectory() || !checkPermission('canDelete', newPath)) return refuseReplace();
+                    const outcome = deleteFile(this.db, username!, normalizeClientPath(newPath), realNewPath);
+                    logActivity(outcome === 'trashed' ? 'REMOVE (replaced by rename, to recycle bin)' : 'REMOVE (replaced by rename)', newPath, true);
+                    quota.invalidate(username!);
+                  }
                   fs.renameSync(realOldPath, realNewPath);
-                  logActivity('RENAME', `${oldPath} -> ${newPath}`, true);
+                  logActivity('RENAME', label, true);
                   sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                } catch (err) {
-                  logActivity('RENAME_FAILED', `${oldPath} -> ${newPath}`, false);
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                } catch (err: any) {
+                  logActivity('RENAME_FAILED', label, false);
+                  sftp.status(reqId, err?.code === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
                 }
               });
 
@@ -1169,6 +1115,9 @@ export class SFTPServer extends EventEmitter {
                 // Resolve any .. or . in the path
                 normalizedPath = path.posix.normalize(normalizedPath);
                 
+                if (virtualFolder(normalizedPath)) {
+                  return sftp.name(reqId, [{ filename: normalizedPath, longname: normalizedPath, attrs: virtualFolderAttrs() }]);
+                }
                 // Verify the path exists by mapping to local and checking
                 const mapped = pathMapper(normalizedPath);
                 if (isCloudPath(mapped)) {
@@ -1347,25 +1296,21 @@ export class SFTPServer extends EventEmitter {
     }
   }
 
-  private convertSFTPFlags(flags: number): string {
-    let nodeFlags = '';
-    
-    if (flags & SFTP_OPEN_MODE.READ) {
-      nodeFlags += 'r';
-    }
-    if (flags & SFTP_OPEN_MODE.WRITE) {
-      nodeFlags += 'w';
-    }
-    if (flags & SFTP_OPEN_MODE.APPEND) {
-      nodeFlags = 'a';
-    }
-    if (flags & SFTP_OPEN_MODE.CREAT) {
-      if (!nodeFlags.includes('w') && !nodeFlags.includes('a')) {
-        nodeFlags = 'w';
-      }
-    }
-    
-    return nodeFlags || 'r';
+  /**
+   * SFTP open flags → fs.open flags. Numeric, because the string forms cannot
+   * say "write without truncating" ('w' always truncates, which would wipe a
+   * file being resumed) or "read and write without creating".
+   */
+  convertSFTPFlags(flags: number): number {
+    const C = fs.constants;
+    const read = !!(flags & SFTP_OPEN_MODE.READ);
+    const write = !!(flags & (SFTP_OPEN_MODE.WRITE | SFTP_OPEN_MODE.APPEND | SFTP_OPEN_MODE.CREAT | SFTP_OPEN_MODE.TRUNC));
+    let out = read && write ? C.O_RDWR : write ? C.O_WRONLY : C.O_RDONLY;
+    if (flags & SFTP_OPEN_MODE.CREAT) out |= C.O_CREAT;
+    if (flags & SFTP_OPEN_MODE.TRUNC) out |= C.O_TRUNC;
+    if (flags & SFTP_OPEN_MODE.EXCL) out |= C.O_EXCL;
+    if (flags & SFTP_OPEN_MODE.APPEND) out |= C.O_APPEND;
+    return out;
   }
 
   private formatLongname(filename: string, stats: fs.Stats): string {

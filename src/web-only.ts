@@ -2,7 +2,7 @@ import { DatabaseManager } from './database';
 import { ServerManager } from './server-manager';
 import { WebServer } from './web-server';
 import logger from './logger';
-import { getServerCertificate, setCertificateDir } from './tls';
+import { getServerCertificate } from './tls';
 import { WebhookDispatcher } from './webhooks';
 import { SyslogForwarder } from './syslog';
 import { purgeExpired } from './recycle-bin';
@@ -57,7 +57,8 @@ console.log('🚀 Starting SLightSFTP Server with Web GUI...\n');
     // Start web GUI server (HTTPS when WEB_HTTPS=true or the webHttps setting is on)
     let tls: { key: string; cert: string } | undefined;
     if (process.env.WEB_HTTPS === 'true' || (process.env.WEB_HTTPS !== 'false' && db.getSetting('webHttps') === 'true')) {
-      setCertificateDir(process.cwd());
+      // the certificate lives in the data folder (SLIGHTSFTP_CERT_DIR, else the working
+      // directory) next to the SFTP host key, as the listeners above already use
       tls = await getServerCertificate({ certPath: db.getSetting('tlsCertPath'), keyPath: db.getSetting('tlsKeyPath') });
     }
     purgeExpired(db);

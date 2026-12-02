@@ -22,13 +22,9 @@ export function resolveUserPath(virtualPaths: VirtualPath[], requestedPath: stri
   if (raw.split('/').includes('..')) return null;
 
   const normalized = path.posix.normalize('/' + raw);
-  const candidates = [...virtualPaths].sort((a, b) => b.virtualPath.length - a.virtualPath.length);
-
-  for (const vp of candidates) {
-    const vpNorm = path.posix.normalize('/' + vp.virtualPath).replace(/(.)\/$/, '$1');
-    const matches = vpNorm === '/' || normalized === vpNorm || normalized.startsWith(vpNorm + '/');
-    if (!matches) continue;
-
+  const vp = matchVirtualPath(virtualPaths, normalized);
+  if (vp) {
+    const vpNorm = normalizeVirtualRoot(vp.virtualPath);
     const relative = vpNorm === '/' ? normalized : normalized.slice(vpNorm.length);
     if (isCloudPath(vp.localPath)) {
       // cloud folders: "cloud://<id>/<prefix>/<relative>" (".." was refused above)
@@ -45,6 +41,84 @@ export function resolveUserPath(virtualPaths: VirtualPath[], requestedPath: stri
   }
 
   return null;
+}
+
+/** "/docs/" → "/docs", "docs" → "/docs", "" → "/". */
+export function normalizeVirtualRoot(virtualPath: string): string {
+  return path.posix.normalize('/' + (virtualPath || '/').replace(/\\/g, '/')).replace(/(.)\/$/, '$1');
+}
+
+/** A client path as an absolute, normalised virtual path ("a/../b" → "/b"; never above "/"). */
+export function normalizeClientPath(requestedPath: string | undefined | null): string {
+  return path.posix.normalize('/' + (requestedPath || '/').replace(/\\/g, '/')).replace(/(.)\/$/, '$1');
+}
+
+/**
+ * The user's virtual path that contains `virtualPath` (already normalised), the
+ * most specific one first; null when the path is outside every mapping. There
+ * is deliberately no fallback to "the first mapping": a path the user was not
+ * given does not exist for them.
+ */
+export function matchVirtualPath<T extends Pick<VirtualPath, 'virtualPath'>>(virtualPaths: T[], virtualPath: string): T | null {
+  const normalized = normalizeClientPath(virtualPath);
+  let best: T | null = null;
+  let bestLength = -1;
+  for (const vp of virtualPaths) {
+    const vpNorm = normalizeVirtualRoot(vp.virtualPath);
+    const matches = vpNorm === '/' || normalized === vpNorm || normalized.startsWith(vpNorm + '/');
+    if (matches && vpNorm.length > bestLength) {
+      best = vp;
+      bestLength = vpNorm.length;
+    }
+  }
+  return best;
+}
+
+/**
+ * Folders that exist only to lead to the user's mappings. A user given "/docs"
+ * and "/photos/2024" (but no "/") sees "/" with "docs" and "photos", and
+ * "/photos" with "2024". Returns the child names when `virtualPath` is such a
+ * folder, or null when the path lies inside a mapping or leads nowhere.
+ */
+export function virtualFolderChildren(virtualPaths: Array<Pick<VirtualPath, 'virtualPath'>>, virtualPath: string): string[] | null {
+  const normalized = normalizeClientPath(virtualPath);
+  if (matchVirtualPath(virtualPaths, normalized)) return null;
+  const prefix = normalized === '/' ? '/' : normalized + '/';
+  const children = new Set<string>();
+  for (const vp of virtualPaths) {
+    const vpNorm = normalizeVirtualRoot(vp.virtualPath);
+    if (vpNorm.startsWith(prefix)) children.add(vpNorm.slice(prefix.length).split('/')[0]);
+  }
+  children.delete('');
+  return children.size ? Array.from(children).sort((a, b) => a.localeCompare(b)) : null;
+}
+
+/** The virtual-path permission flags. */
+export type VpPermissionKey = 'canRead' | 'canWrite' | 'canAppend' | 'canDelete' | 'canList' | 'canCreateDir' | 'canRename';
+
+/**
+ * Whether a mapping's permissions reach `virtualPath`, honouring "Apply to
+ * subdirectories". With it off, the permissions cover the mapped folder and
+ * the entries directly inside it, nothing deeper: listing works in the mapped
+ * folder only (canList acts on a folder's contents) and every other
+ * operation only on entries whose parent is the mapped folder.
+ */
+export function permissionReaches(vp: Pick<VirtualPath, 'virtualPath' | 'applyToSubdirs'>, perm: VpPermissionKey, virtualPath: string): boolean {
+  if (vp.applyToSubdirs !== false) return true;
+  const root = normalizeVirtualRoot(vp.virtualPath);
+  const target = normalizeClientPath(virtualPath);
+  const folder = perm === 'canList' ? target : path.posix.dirname(target);
+  return folder === root;
+}
+
+/**
+ * Does the mapping grant `perm` at `virtualPath` (flag on, and in reach)? A
+ * flag that is absent counts as on, as in the database, where every flag
+ * defaults to on.
+ */
+export function vpAllows(vp: Pick<VirtualPath, 'virtualPath' | 'applyToSubdirs' | VpPermissionKey> | null | undefined, perm: VpPermissionKey, virtualPath: string): boolean {
+  if (!vp) return false;
+  return vp[perm] !== false && permissionReaches(vp, perm, virtualPath);
 }
 
 /** Thrown when a path resolves (through a symlink) outside the user's folders. */

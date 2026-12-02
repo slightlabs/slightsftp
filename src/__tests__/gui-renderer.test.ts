@@ -440,8 +440,8 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       expect(card('Partner SFTP')).toBeTruthy();
     });
 
-    test('Edit Port pre-fills the form and saves the change for the right listener', async () => {
-      buttonByText(card('Legacy FTP'), 'Edit Port').click();
+    test('Edit pre-fills the form and saves the change for the right listener', async () => {
+      buttonByText(card('Legacy FTP'), 'Edit').click();
       await flush();
       const form = $<HTMLFormElement>('#editListenerForm');
       expect($('#editListenerModal').classList.contains('active')).toBe(true);
@@ -487,8 +487,8 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       expect(webCard().textContent).toContain('passwords travel unencrypted');
     });
 
-    test('Edit Port with "Use HTTPS" saves the setting and restarts on the new port', async () => {
-      buttonByText(webCard(), 'Edit Port').click();
+    test('Edit with "Use HTTPS" saves the setting and restarts on the new port', async () => {
+      buttonByText(webCard(), 'Edit').click();
       await flush();
       jest.advanceTimersByTime(200);
       expect($('#editWebPortModal').classList.contains('active')).toBe(true);
@@ -1167,6 +1167,125 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       expect(calls('clear-all-activities')).toHaveLength(1);
       expect($('#full-activity-log').textContent).toContain('No activity yet');
       expect($('#activityCount').textContent).toBe('0');
+    });
+  });
+
+  describe('usability details', () => {
+    beforeAll(() => {
+      (Element.prototype as any).scrollIntoView = jest.fn();
+    });
+
+    test('theme and 2FA are neutral header buttons, not red like Logout', () => {
+      expect($('#themeBtn').className).toBe('btn-header');
+      expect($('#twoFactorBtn').className).toBe('btn-header');
+      expect(buttonByText(document.body, 'Logout').className).toBe('btn-logout');
+    });
+
+    test('the setup wizard shows the file-portal address when the portal was switched on', () => {
+      const shown = $<HTMLInputElement>('#setupPortal').checked;
+      expect($('#setupPortalLine').style.display).toBe(shown ? 'block' : 'none');
+      if (shown) expect($('#setupPortalUrl').textContent).toMatch(/^http:\/\/[^/]+\/files$/);
+    });
+
+    test('the Security panel starts with jump links to each section', async () => {
+      await openPanel('security');
+      const links = $$('#security .panel-nav a');
+      const headings = $$('#security > .card h2');
+      expect(links.length).toBe(headings.length);
+      expect(links.map(a => a.textContent)).toEqual(headings.map(h => h.textContent!.trim()));
+      links[1].click();
+      expect((Element.prototype as any).scrollIntoView).toHaveBeenCalled();
+    });
+
+    test('clicking the text of a checkbox (label without "for") toggles it', () => {
+      const group = document.createElement('div');
+      group.className = 'checkbox-group';
+      group.innerHTML = '<input type="checkbox" id="tmpBox"><label>Toggle me</label>';
+      document.body.appendChild(group);
+      const box = group.querySelector('input') as HTMLInputElement;
+      const label = group.querySelector('label') as HTMLElement;
+      label.click();
+      expect(box.checked).toBe(true);
+      label.click();
+      expect(box.checked).toBe(false);
+      box.disabled = true;
+      label.click();
+      expect(box.checked).toBe(false);
+      group.parentNode!.removeChild(group);
+    });
+
+    test('every virtual-path permission checkbox has a clickable label', () => {
+      for (const id of ['vpCanRead', 'vpCanList', 'vpCanWrite', 'vpCanAppend', 'vpCanCreateDir', 'vpCanRename', 'vpCanDelete', 'vpApplyToSubdirs']) {
+        expect(document.querySelector(`label[for="${id}"]`)).toBeTruthy();
+      }
+      expect($('#virtualPathModal').textContent).toMatch(/only work with the files directly in this folder/);
+    });
+
+    test('the Edit User dialog names the user; GUI role is only editable with GUI access, and is kept', async () => {
+      await openPanel('users');
+      const carol: any = model.users.find(u => u.username === 'carol');
+      carol.guiRole = 'viewer';
+      const carolRow = $$('#users-table tbody tr').find(r => r.children[0].textContent === 'carol')!;
+      buttonByText(carolRow, 'Edit').click();
+      await flush();
+      expect($('#editUserTitle').textContent).toBe('Edit User: carol');
+      const form = $<HTMLFormElement>('#editUserForm');
+      const role = form.querySelector('[name=guiRole]') as HTMLSelectElement;
+      const gui = form.querySelector('[name=guiEnabled]') as HTMLInputElement;
+      expect(gui.checked).toBe(false);
+      expect(role.disabled).toBe(true);
+      gui.checked = true;
+      gui.dispatchEvent(new Event('change', { bubbles: true }));
+      expect(role.disabled).toBe(false);
+      gui.checked = false;
+      gui.dispatchEvent(new Event('change', { bubbles: true }));
+      await submit(form);
+      expect(lastCall('update-user')![1].guiRole).toBe('viewer');
+      carol.guiRole = undefined;
+    });
+
+    test("a virtual path's own buttons do not submit (and close) the Edit User dialog", async () => {
+      await openPanel('users');
+      const carolRow = $$('#users-table tbody tr').find(r => r.children[0].textContent === 'carol')!;
+      buttonByText(carolRow, 'Edit').click();
+      await flush();
+      const before = calls('update-user').length;
+      for (const b of $$('#virtualPathsList button')) expect(b.getAttribute('type')).toBe('button');
+      buttonByText($('#virtualPathsList'), 'Edit').click();
+      await flush();
+      expect(calls('update-user').length).toBe(before);
+      expect($('#editUserModal').classList.contains('active')).toBe(true);
+      expect($('#virtualPathModal').classList.contains('active')).toBe(true);
+      buttonByText($('#virtualPathForm'), 'Cancel').click();
+      $<HTMLElement>('#editUserModal .close-btn').click();
+    });
+
+    test('the activity log can be filtered by text and to failures only', async () => {
+      model.activities.splice(0, model.activities.length,
+        { id: 11, listenerId: 1, username: 'carol', action: 'UPLOAD', path: '/report.pdf', success: true, timestamp: nowSql() } as any,
+        { id: 12, listenerId: 1, username: 'dave', action: 'LOGIN_FAILED', path: '/', success: false, timestamp: nowSql() } as any,
+        { id: 13, listenerId: 2, username: 'carol', action: 'DELETE', path: '/old.txt', success: true, timestamp: nowSql() } as any);
+      await openPanel('activity');
+      const visible = () => $$('#full-activity-log .activity-item').filter(i => i.style.display !== 'none');
+      expect(visible()).toHaveLength(3);
+      const box = $<HTMLInputElement>('#activityFilter');
+      const failures = $<HTMLInputElement>('#activityFailuresOnly');
+      const filter = (text: string) => { box.value = text; box.dispatchEvent(new Event('input')); };
+      filter('carol');
+      expect(visible()).toHaveLength(2);
+      filter('carol report');
+      expect(visible().map(i => i.textContent)).toEqual([expect.stringContaining('/report.pdf')]);
+      filter('');
+      failures.checked = true;
+      failures.dispatchEvent(new Event('change'));
+      expect(visible().map(i => i.textContent)).toEqual([expect.stringContaining('LOGIN_FAILED')]);
+      filter('nothing-matches-this');
+      expect(visible()).toHaveLength(0);
+      expect($('#full-activity-log').textContent).toContain('No entries match the filter');
+      failures.checked = false;
+      filter('');
+      expect(visible()).toHaveLength(3);
+      expect($('#full-activity-log .filter-empty')).toBeNull();
     });
   });
 

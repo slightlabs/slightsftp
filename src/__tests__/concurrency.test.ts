@@ -116,6 +116,9 @@ describe('concurrent clients', () => {
     const data = payload(42, size);
     const c = new SftpClient();
     await c.connect({ host: '127.0.0.1', port: sftpPort, username: 'many', password: 'Many-Pass-123', readyTimeout: 20000 });
+    // the server sets TCP_NODELAY; the ssh2 client does not, and its one-write-at-a-time
+    // stream then waits for delayed ACKs (minutes instead of seconds on some kernels)
+    c.client.setNoDelay(true);
     try {
       await c.put(data, '/big.bin');
       expect(fs.statSync(path.join(dir, 'root', 'big.bin')).size).toBe(size);

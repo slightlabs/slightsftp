@@ -259,10 +259,95 @@ test('Activity Log shows server events and its settings can be changed', async (
   expect(csv).toContain('webuser');
 });
 
-test('Edit Port moves the running listener to a new port', async () => {
+test('"Also apply to subfolders" switched off in the GUI is enforced over SFTP', async () => {
+  await nav('users');
+  await userRow('webuser').getByRole('button', { name: 'Edit' }).click();
+  const modal = page.locator('#editUserModal');
+  await expect(page.locator('#editUserTitle')).toHaveText('Edit User: webuser');
+  await page.locator('#virtualPathsList').getByRole('button', { name: 'Edit' }).click();
+  // clicking the label text toggles the box
+  await expect(page.locator('#vpApplyToSubdirs')).toBeChecked();
+  await page.locator('label[for="vpApplyToSubdirs"]').click();
+  await expect(page.locator('#vpApplyToSubdirs')).not.toBeChecked();
+  await page.locator('#virtualPathForm').getByRole('button', { name: 'OK' }).click();
+  await expect(page.locator('#virtualPathsList')).toContainText('this folder only');
+  await modal.getByRole('button', { name: 'Update User' }).click();
+  await expect(modal).not.toHaveClass(/active/);
+
+  const client = await sftp();
+  try {
+    expect((await client.get('/readme.txt')).toString()).toBe('served by slightsftp');
+    await expect(client.list('/reports')).rejects.toThrow(/denied/i);
+    await expect(client.get('/reports/from-client.txt')).rejects.toThrow(/denied/i);
+  } finally {
+    await client.end();
+  }
+
+  // switch it back on
+  await userRow('webuser').getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#virtualPathsList').getByRole('button', { name: 'Edit' }).click();
+  await page.check('#vpApplyToSubdirs');
+  await page.locator('#virtualPathForm').getByRole('button', { name: 'OK' }).click();
+  await modal.getByRole('button', { name: 'Update User' }).click();
+  await expect(modal).not.toHaveClass(/active/);
+  const again = await sftp();
+  try {
+    expect((await again.list('/reports')).map((f: any) => f.name)).toContain('from-client.txt');
+  } finally {
+    await again.end();
+  }
+});
+
+test('the GUI role can only be chosen for users with GUI access', async () => {
+  await userRow('webuser').getByRole('button', { name: 'Edit' }).click();
+  const modal = page.locator('#editUserModal');
+  const gui = modal.locator('[name="guiEnabled"]');
+  const role = modal.locator('[name="guiRole"]');
+  await expect(gui).not.toBeChecked();
+  await expect(role).toBeDisabled();
+  await gui.check();
+  await expect(role).toBeEnabled();
+  await gui.uncheck();
+  await expect(role).toBeDisabled();
+  await modal.locator('.close-btn').click();
+});
+
+test('the Security panel has jump links to its sections', async () => {
+  await nav('security');
+  const links = page.locator('#security .panel-nav a');
+  expect(await links.count()).toBeGreaterThanOrEqual(3);
+  const last = links.last();
+  const target = await last.getAttribute('href');
+  await last.click();
+  await expect(page.locator(target!)).toBeInViewport();
+});
+
+test('the Activity Log can be filtered', async () => {
+  await nav('activity');
+  const visible = page.locator('#full-activity-log .activity-item:visible');
+  const total = await visible.count();
+  expect(total).toBeGreaterThan(3);
+  await page.fill('#activityFilter', 'webuser UPLOAD');
+  await expect.poll(() => visible.count()).toBeLessThan(total);
+  for (const text of await visible.allTextContents()) {
+    expect(text).toContain('webuser');
+    expect(text).toContain('UPLOAD');
+  }
+  await page.fill('#activityFilter', 'no-such-entry-anywhere');
+  await expect(page.locator('#full-activity-log')).toContainText('No entries match the filter');
+  await page.fill('#activityFilter', '');
+  // the log keeps refreshing, so compare against what is there now: nothing stays hidden
+  await expect.poll(async () =>
+    (await visible.count()) === (await page.locator('#full-activity-log .activity-item').count())
+  ).toBe(true);
+  expect(await visible.count()).toBeGreaterThanOrEqual(total);
+  await expect(page.locator('#full-activity-log .filter-empty')).toHaveCount(0);
+});
+
+test('Edit moves the running listener to a new port', async () => {
   const newPort = await getFreePort();
   await nav('listeners');
-  await card('Browser SFTP').getByRole('button', { name: 'Edit Port' }).click();
+  await card('Browser SFTP').getByRole('button', { name: 'Edit', exact: true }).click();
   const form = page.locator('#editListenerForm');
   await expect(form.locator('[name=name]')).toHaveValue('Browser SFTP');
   await form.locator('[name=port]').fill(String(newPort));
