@@ -213,6 +213,15 @@ async function runSetup() {
     document.getElementById('setupConnect').textContent =
       `sftp -P ${sftp.listener.port} ${username}@${host}\n\nor in FileZilla / WinSCP:\n  Host: ${host}   Port: ${sftp.listener.port}   Protocol: SFTP`;
     document.getElementById('setupFingerprint').textContent = identity.sshHostKeyFingerprint || '';
+    // the file portal, when it was switched on and the address is known (web GUI)
+    const portalLine = document.getElementById('setupPortalLine');
+    if (portalLine) {
+      const portalUrl = (typeof location !== 'undefined' && location.protocol.startsWith('http')) ? `${location.origin}/files` : '';
+      portalLine.style.display = document.getElementById('setupPortal').checked && portalUrl ? 'block' : 'none';
+      const link = document.getElementById('setupPortalUrl');
+      link.textContent = portalUrl;
+      link.href = portalUrl || '#';
+    }
     document.getElementById('setupStep1').style.display = 'none';
     document.getElementById('setupStep2').style.display = 'block';
     await ipcRenderer.invoke('set-setting', 'setupComplete', 'true');
@@ -253,8 +262,52 @@ async function logout() {
   }
 }
 
+/**
+ * Make the text next to a checkbox toggle it, as users expect, for every
+ * ".checkbox-group" (including ones rendered later) whose label has no "for".
+ */
+function enableCheckboxLabels(root) {
+  root.addEventListener('click', (e) => {
+    const label = e.target.closest && e.target.closest('.checkbox-group label');
+    if (!label || label.htmlFor || label.querySelector('input')) return;
+    const input = label.parentElement.querySelector('input[type="checkbox"], input[type="radio"]');
+    if (input && !input.disabled) {
+      input.click();
+      e.preventDefault();
+    }
+  });
+}
+
+/** Jump links ("Brute-force protection · LDAP · …") above the long Security panel. */
+function buildPanelNav(panelId) {
+  const panel = document.getElementById(panelId);
+  if (!panel || panel.querySelector('.panel-nav')) return;
+  const headings = Array.from(panel.querySelectorAll(':scope > .card h2'));
+  if (headings.length < 3) return;
+  const nav = document.createElement('nav');
+  nav.className = 'panel-nav';
+  nav.setAttribute('aria-label', 'Sections');
+  headings.forEach((h, i) => {
+    const card = h.closest('.card');
+    if (!card.id) card.id = `${panelId}-section-${i + 1}`;
+    const link = document.createElement('a');
+    link.href = `#${card.id}`;
+    link.textContent = h.textContent.trim();
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    nav.appendChild(link);
+  });
+  panel.insertBefore(nav, panel.firstChild);
+}
+
 // Initialize on page load
 window.addEventListener('DOMContentLoaded', () => {
+  enableCheckboxLabels(document);
+  buildPanelNav('security');
+  const guiBox = document.querySelector('#editUserForm [name="guiEnabled"]');
+  if (guiBox) guiBox.addEventListener('change', syncGuiRoleField);
   loadAuthenticatedUser();
   maybeShowSetupWizard();
   checkForUpdates();
@@ -498,14 +551,14 @@ async function loadListeners() {
     if (isWebGUI) {
       if (isWebMode) {
         // In web mode: No stop button, just edit port
-        webGuiButtons = `<button class="btn btn-warning" onclick="editWebGUIListener(${s.listener.id})">Edit Port</button>`;
+        webGuiButtons = `<button class="btn btn-warning" onclick="editWebGUIListener(${s.listener.id})">Edit</button>`;
       } else {
         // In Electron mode: Show start/stop buttons
         webGuiButtons = s.running 
           ? `<button class="btn btn-danger" onclick="stopWebGUIServer()">Stop</button>
-             <button class="btn btn-warning" onclick="editWebGUIListener(${s.listener.id})">Edit Port</button>`
+             <button class="btn btn-warning" onclick="editWebGUIListener(${s.listener.id})">Edit</button>`
           : `<button class="btn btn-success" onclick="startWebGUIServer()">Start</button>
-             <button class="btn btn-warning" onclick="editWebGUIListener(${s.listener.id})">Edit Port</button>`;
+             <button class="btn btn-warning" onclick="editWebGUIListener(${s.listener.id})">Edit</button>`;
       }
     }
     
@@ -515,7 +568,7 @@ async function loadListeners() {
         <strong>🔒 HTTPS enabled.</strong> Connections are encrypted. With the generated self-signed certificate browsers show a warning the first time; install your own certificate to avoid it.
       </div>` : `
       <div style="background: #fff3cd; border-left: 4px solid #ffc107; padding: 10px; margin-top: 10px; font-size: 12px;">
-        <strong>⚠️ Security Note:</strong> The web server uses HTTP, so passwords travel unencrypted. Turn on HTTPS with <em>Edit Port → Use HTTPS</em>.
+        <strong>⚠️ Security Note:</strong> The web server uses HTTP, so passwords travel unencrypted. Turn on HTTPS with <em>Edit → Use HTTPS</em>.
       </div>`}
       <div style="background: #f8f9fa; padding: 10px; margin-top: 10px; font-size: 12px; border-radius: 4px;">
         <p style="margin: 0 0 6px 0;"><strong>About Web GUI:</strong></p>
@@ -523,7 +576,7 @@ async function loadListeners() {
           <li>Allows remote management through a web browser</li>
           <li>Only users with GUI access enabled can login</li>
           <li>All actions are logged to the activity log</li>
-          <li>Sessions expire after 24 hours of inactivity</li>
+          <li>Sign-ins last 24 hours (the file portal: 12 hours)</li>
         </ul>
       </div>
     ` : '';
@@ -552,7 +605,7 @@ async function loadListeners() {
               ? `<button class="btn btn-danger" onclick="stopListener(${s.listener.id})">Stop</button>`
               : `<button class="btn btn-success" onclick="startListener(${s.listener.id})">Start</button>`
             }
-            <button class="btn btn-warning" onclick="editListener(${s.listener.id})">Edit Port</button>
+            <button class="btn btn-warning" onclick="editListener(${s.listener.id})">Edit</button>
             <button class="btn btn-danger" onclick="deleteListener(${s.listener.id})">Delete</button>
           `}
         </div>
@@ -1203,7 +1256,8 @@ function updateVpStorageFields() {
   document.getElementById('vpRealPathLabel').textContent = cloud ? 'Folder in the bucket (optional)' : 'Real Path';
   document.getElementById('vpBrowseBtn').style.display = cloud ? 'none' : '';
   input.required = !cloud;
-  input.placeholder = cloud ? 'e.g. users/alice (empty = the whole bucket)' : 'C:\\data';
+  input.placeholder = cloud ? 'e.g. users/alice (empty = the whole bucket)'
+    : (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || '') ? 'e.g. C:\\data' : 'e.g. /srv/files');
 }
 
 // Shared links
@@ -1367,6 +1421,8 @@ async function editUser(username) {
   
   currentEditingUser = user;
   currentUserVirtualPaths = virtualPaths;
+  const title = document.getElementById('editUserTitle');
+  if (title) title.textContent = `Edit User: ${username}`;
   
   const fields = document.getElementById('editUserForm').elements;
   fields.namedItem('username').value = username;
@@ -1375,6 +1431,7 @@ async function editUser(username) {
   fields.namedItem('publicKey').value = user.publicKey || '';
   fields.namedItem('guiEnabled').checked = user.guiEnabled;
   fields.namedItem('guiRole').value = user.guiRole === 'viewer' ? 'viewer' : 'admin';
+  syncGuiRoleField();
   fields.namedItem('mustChangePassword').checked = !!user.mustChangePassword;
   fields.namedItem('portalEnabled').checked = !!user.portalEnabled;
   fields.namedItem('allowedIps').value = user.allowedIps || '';
@@ -1492,12 +1549,12 @@ function renderVirtualPaths() {
             vp.canCreateDir ? 'CreateDir' : null,
             vp.canRename ? 'Rename' : null
           ].filter(Boolean).join(', ') || 'None'}
-          ${vp.applyToSubdirs ? '(applies to subdirs)' : ''}
+          ${vp.applyToSubdirs === false ? '· this folder only (not subfolders)' : '· includes subfolders'}
         </div>
       </div>
       <div>
-        <button class="btn" onclick="editVirtualPath(${index})">Edit</button>
-        <button class="btn btn-danger" onclick="removeVirtualPath(${index})">Remove</button>
+        <button type="button" class="btn" onclick="editVirtualPath(${index})">Edit</button>
+        <button type="button" class="btn btn-danger" onclick="removeVirtualPath(${index})">Remove</button>
       </div>
     </div>
   `).join('');
@@ -1879,10 +1936,48 @@ function displayActivities(elementId, activities) {
     
     const size = a.bytes ? ` (${formatBytes(a.bytes)})` : '';
     const sum = a.checksum ? ` <span title="SHA-256 ${escapeHtml(a.checksum)}" style="color: #888;">sha256:${escapeHtml(a.checksum.slice(0, 12))}…</span>` : '';
-    return `<div class="activity-item ${cssClass}">[${timestamp}] [${escapeHtml(listenerName)}] ${escapeHtml(a.username)}: ${escapeHtml(a.action)} ${escapeHtml(a.path)}${size}${sum}</div>`;
+    return `<div class="activity-item ${cssClass}" data-success="${a.success ? '1' : '0'}">[${timestamp}] [${escapeHtml(listenerName)}] ${escapeHtml(a.username)}: ${escapeHtml(a.action)} ${escapeHtml(a.path)}${size}${sum}</div>`;
   }).join('');
   
   document.getElementById(elementId).innerHTML = html || '<div class="empty-state">No activity yet</div>';
+  if (elementId === 'full-activity-log') filterActivityLog();
+}
+
+/** Show only the activity entries matching the filter box (and "Failures only"). */
+function filterActivityLog() {
+  const box = document.getElementById('activityFilter');
+  const failuresOnly = document.getElementById('activityFailuresOnly');
+  const log = document.getElementById('full-activity-log');
+  if (!box || !log) return;
+  const words = box.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0;
+  const items = log.querySelectorAll('.activity-item');
+  items.forEach(item => {
+    const text = item.textContent.toLowerCase();
+    const match = words.every(w => text.includes(w)) && (!failuresOnly || !failuresOnly.checked || item.dataset.success === '0');
+    item.style.display = match ? '' : 'none';
+    if (match) shown++;
+  });
+  let note = log.querySelector('.filter-empty');
+  if (items.length && shown === 0) {
+    if (!note) {
+      note = document.createElement('div');
+      note.className = 'empty-state filter-empty';
+      note.textContent = 'No entries match the filter';
+      log.appendChild(note);
+    }
+  } else if (note) {
+    note.remove();
+  }
+}
+
+/** The GUI role only matters for users with GUI access. */
+function syncGuiRoleField() {
+  const form = document.getElementById('editUserForm');
+  if (!form) return;
+  const gui = form.elements.namedItem('guiEnabled');
+  const role = form.elements.namedItem('guiRole');
+  if (gui && role) role.disabled = !gui.checked;
 }
 
 function showClearActivityModal() {
@@ -2008,7 +2103,8 @@ document.getElementById('addUserForm').addEventListener('submit', async (e) => {
     passwordEnabled: formData.get('passwordEnabled') === 'on',
     publicKey: formData.get('publicKey') || undefined,
     guiEnabled: formData.get('guiEnabled') === 'on',
-    guiRole: formData.get('guiRole') === 'viewer' ? 'viewer' : 'admin',
+    // read the field itself: it is disabled (left out of FormData) while GUI access is off
+    guiRole: e.target.elements.namedItem('guiRole').value === 'viewer' ? 'viewer' : 'admin',
     mustChangePassword: formData.get('mustChangePassword') === 'on',
     portalEnabled: formData.get('portalEnabled') === 'on',
     allowedIps: (formData.get('allowedIps') || '').trim(),
@@ -2073,7 +2169,8 @@ document.getElementById('editUserForm').addEventListener('submit', async (e) => 
     passwordEnabled: formData.get('passwordEnabled') === 'on',
     publicKey: formData.get('publicKey') || undefined,
     guiEnabled: formData.get('guiEnabled') === 'on',
-    guiRole: formData.get('guiRole') === 'viewer' ? 'viewer' : 'admin',
+    // read the field itself: it is disabled (left out of FormData) while GUI access is off
+    guiRole: e.target.elements.namedItem('guiRole').value === 'viewer' ? 'viewer' : 'admin',
     mustChangePassword: formData.get('mustChangePassword') === 'on',
     portalEnabled: formData.get('portalEnabled') === 'on',
     allowedIps: (formData.get('allowedIps') || '').trim(),

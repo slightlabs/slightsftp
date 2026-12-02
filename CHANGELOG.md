@@ -1,5 +1,82 @@
 # Changelog
 
+## v1.9.0 — 2026-12-03
+
+### Fixed — permissions (SFTP, FTP, file portal, share links)
+- **"Apply to subdirectories" was ignored.** With it off, permissions now cover only the
+  mapped folder and the entries directly in it; subfolders are listed but cannot be opened.
+- **Rename could destroy a file without Delete permission.** Renaming onto an existing file
+  now needs Delete on it, and the replaced file goes to the recycle bin (SFTP and FTP).
+  Renaming onto a folder is refused.
+- **Append-only users could create and overwrite files.** Append now only adds to the end of
+  an existing file (FTP `APPE`, resuming at the current end). Write covers creating,
+  overwriting and editing. On the listener level, Create is needed for new files and Edit for
+  existing ones.
+- **Paths outside every mapping fell back to the first mapping**, so for example `/stray.txt`
+  was written into `/docs`. Such paths are now refused. Users without a `/` mapping see
+  read-only folders leading to their mappings (`/` → `photos` → `2024`); this also works in
+  the file portal.
+- SFTP `STAT` of a missing nested path no longer creates folders; only a missing mapped root
+  folder is created.
+- FTP `LIST` failed for users with List but not Read permission.
+- FTP `SITE CHMOD` was unrestricted. It is now accepted but never changes modes, and needs
+  the listener's Edit permission.
+- The file portal no longer lets a user rename a mapped root folder, and it re-checks the
+  account's IP restriction on every request instead of only at sign-in.
+- Share links re-check the owner's current access on every visit: a folder link needs List
+  and Read, a file link Read, an upload link Write.
+
+### Fixed — transfers and audit
+- SFTP resumed uploads were truncated, because files opened for writing without TRUNC were
+  opened with `w`. SFTP read-write opens (`rw`) failed.
+- FTP `APPE` and `REST` + `STOR` truncated the file instead of appending or resuming.
+- FTP deletes were logged twice, and before the delete had happened. A failed delete was also
+  reported to webhooks and metrics as a delete. Each delete is now one event after success;
+  a failure logs `DELETE_FAILED`.
+- Share-link download limits could be exceeded by concurrent downloads; they are now claimed
+  atomically. Concurrent drop-box uploads of the same name no longer overwrite each other.
+- SFTP transfers were slowed to a few hundred KB/s on some systems by Nagle's algorithm
+  interacting with delayed ACKs. The server now sets `TCP_NODELAY`.
+
+### Fixed — sign-in and operations
+- Changing or resetting a password now ends all of that user's admin-GUI **and** file-portal
+  sign-ins, except the session that made the change. Deleting a user ends them too. In the
+  desktop app this works even when the web server is not running.
+- The desktop app now purges old activity-log entries every day, not only at startup.
+- The headless server no longer overrides `SLIGHTSFTP_CERT_DIR` with the working directory.
+
+### Improved — GUI
+- The virtual-path dialog explains Write, Append, Rename and "Also apply these permissions to
+  subfolders"; its labels are clickable, and its path placeholder matches the platform.
+- Fixed: the Edit and Remove buttons of a virtual path submitted, and closed, the whole Edit
+  User dialog.
+- Edit User names the user being edited. The GUI role can only be chosen when GUI access is
+  on, and an existing role is kept.
+- The activity log has a filter box and a "Failures only" switch.
+- The Security panel starts with jump links to its sections.
+- The theme and 2FA buttons are no longer red like Logout. The listener button is now called
+  "Edit", since it changes more than the port.
+- The setup wizard shows the file-portal address.
+- The file portal's Size and Modified columns line up for files and folders.
+- The browser sign-in page no longer shows a close button that did nothing.
+
+### Documentation
+- Configuration, API and the virtual-path permissions guide now describe the exact
+  permission behaviour. The API reference adds `GET /api/users/:username/usage`, the portal
+  trash, share and account endpoints, and the `sshAlgorithms` / `tlsMinVersion` settings.
+- Troubleshooting now uses `LOG_LEVEL=debug` (there is no `DEBUG=slightsftp:*`) and the real
+  default ports. The download page adds macOS, and the docs index lists every page.
+
+### Upgrade notes
+These permission changes are deliberate and may refuse things that used to work:
+- Renaming onto an existing file needs Delete permission.
+- Users with Append but not Write can no longer create or overwrite files. Give them Write
+  if they upload new files.
+- Paths outside every mapping are refused instead of landing in the first mapping. Give
+  users a `/` mapping if they relied on that.
+- Mappings with "Apply to subdirectories" switched off no longer reach their subfolders.
+  Check such mappings before upgrading.
+
 ## v1.8.1 — 2026-11-27
 
 ### Fixes

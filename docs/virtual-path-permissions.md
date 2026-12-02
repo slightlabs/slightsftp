@@ -79,9 +79,9 @@ Added comprehensive virtual path permissions system to SLightSFTP, allowing fine
 - Updated `update-user` to save virtual path permissions
 - Dialog integration for folder selection
 
-### 4. Unit Tests (✅ Complete - 166 tests passing)
+### 4. Tests
 
-#### New Test Suite: `virtual-path-permissions.test.ts` (15 tests)
+#### `virtual-path-permissions.test.ts` (database storage of the flags)
 **Virtual Path Creation:**
 - ✅ Create with default permissions
 - ✅ Create with custom permissions
@@ -113,7 +113,20 @@ Added comprehensive virtual path permissions system to SLightSFTP, allowing fine
 
 ### 5. Test Client (✅ Complete)
 
-#### New Tool: `test-vp-permissions.ts`
+#### `permission-semantics.test.ts` (behaviour over real SFTP and FTP servers)
+- the path helpers: most specific mapping wins, no fallback, folders leading to mappings, reach of "apply to subdirectories"
+- "apply to subdirectories" off: the mapped folder works, its subfolders do not
+- Append without Write: appending works; creating a file, overwriting, or writing before the current end does not
+- resuming (SFTP without TRUNC, FTP `APPE`) keeps the existing bytes
+- rename onto an existing file: refused without Delete; with Delete the old file goes to the recycle bin
+- users without a `/` mapping: `/` lists their mapped folders read-only and unmapped paths are refused
+- FTP: a delete is logged once, after it happened; `SITE CHMOD` never changes modes
+
+#### `portal-share-fixes.test.ts` (file portal and share links)
+- the same rules in the browser portal, including nested virtual folders
+- share links re-check the owner's access, and download limits hold under concurrent downloads
+
+#### Tool: `tools/test-vp-permissions.ts`
 - Tests virtual path permissions for both SFTP and FTP
 - 5 test scenarios:
   1. SFTP Full Access
@@ -158,6 +171,26 @@ Example: To delete a file at `/data/file.txt`:
 - User must have `canDelete` on their listener subscription
 - Virtual path `/data` must have `canDelete = true`
 
+### What each permission means
+| Permission | Allows |
+|---|---|
+| Read | downloading files |
+| Write | uploading new files, and overwriting or editing existing ones |
+| Append | only adding to the end of an **existing** file (FTP `APPE`, resuming an upload at its current end). Append alone never creates a file and never changes bytes already there |
+| List | listing folder contents |
+| Delete | deleting files and folders (to the recycle bin when it is on) |
+| Create directory | making folders |
+| Rename | renaming and moving. Renaming onto an existing file also needs **Delete** (the replaced file goes to the recycle bin); a folder is never replaced |
+
+On the listener level, *Create* covers new files and *Edit* covers overwriting existing files (and FTP `SITE CHMOD`, which is accepted but never changes modes).
+
+### Which paths a mapping covers
+- The most specific mapping wins: `/docs/private` over `/docs`.
+- A path outside every mapping does not exist for the user; nothing falls back to the first mapping.
+- A user without a `/` mapping sees the folders leading to their mappings (for `/photos/2024`: `/` lists `photos`, which lists `2024`). These folders are read-only.
+- **Apply to subdirectories** on (default): the permissions cover the whole tree below the mapped folder.
+- **Apply to subdirectories** off: *List* covers the mapped folder itself, and every other permission covers only the entries directly in it. Subfolders are shown but cannot be opened, and nothing can be read or written inside them.
+
 ## Usage Guide
 
 ### Creating a Virtual Path with Permissions
@@ -168,18 +201,18 @@ Example: To delete a file at `/data/file.txt`:
 2. **Add Virtual Path**
    - Click "Add Virtual Path" button
    - Enter virtual path (e.g., `/readonly`)
-   - Enter or browse for real path (e.g., `C:\data\readonly`)
+   - Enter or browse for real path (e.g., `/srv/readonly` or `C:\data\readonly`)
 
 3. **Configure Permissions**
    - Check desired permissions:
      - **Read** - Download files
-     - **Write** - Upload new files
-     - **Append** - Resume interrupted uploads
+     - **Write** - Upload new files, overwrite existing ones
+     - **Append** - Resume uploads / add to the end of existing files
      - **List** - View directory contents
      - **Delete** - Remove files/folders
      - **Create directory** - Make new folders
      - **Rename** - Rename files/folders
-   - Check "Apply to subdirectories" if needed
+   - Leave "Also apply these permissions to subfolders" on unless the user should only reach the files directly in this folder
 
 4. **Save**
    - Click "OK" to add the virtual path
@@ -202,7 +235,7 @@ Example: To delete a file at `/data/file.txt`:
 ```
 ☐ Read (Download)
 ☐ List
-✓ Write (Upload)
+✓ Write (Upload; needed to create files)
 ✓ Append
 ☐ Delete
 ☐ Create directory
@@ -231,12 +264,7 @@ Example: To delete a file at `/data/file.txt`:
 ```bash
 npm test
 ```
-**Expected:** 166 tests passing
-- 66 Type tests
-- 33 Authentication/Authorization tests
-- 30 Path Mapping tests
-- 33 Directory Listing tests
-- 15 Virtual Path Permissions tests (NEW)
+Runs the whole Jest suite (unit and integration tests). The permission behaviour is covered by `virtual-path-permissions.test.ts`, `permission-semantics.test.ts`, `portal-share-fixes.test.ts`, `bug-fixes.test.ts` and `path-mapping.test.ts`; `npm run test:e2e` adds the browser and desktop GUI tests.
 
 ### Test Virtual Path Permissions
 ```bash
@@ -268,15 +296,16 @@ Existing databases will be automatically migrated when the application starts:
 - `src/renderer.js` - Added virtual path UI logic
 
 ### Test Files
-- `src/__tests__/virtual-path-permissions.test.ts` - 15 new tests
-- `src/test-vp-permissions.ts` - Comprehensive test client
+- `src/__tests__/virtual-path-permissions.test.ts` - storage of the permission flags
+- `src/__tests__/permission-semantics.test.ts` - behaviour over real SFTP / FTP servers
+- `tools/test-vp-permissions.ts` - Comprehensive test client
 
 ## Summary
 
 ✅ **Database Schema:** 8 new columns in virtual_paths table
 ✅ **Backend:** Full permission enforcement in SFTP & FTP servers
 ✅ **GUI:** Complete modal with 7 permission checkboxes + browse button
-✅ **Unit Tests:** 15 new tests, all passing (166 total)
+✅ **Tests:** storage, SFTP/FTP behaviour, portal and share links, GUI
 ✅ **Test Client:** Comprehensive virtual path permission testing tool
 ✅ **Documentation:** Complete usage guide and examples
 

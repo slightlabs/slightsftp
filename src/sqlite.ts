@@ -81,6 +81,11 @@ export class SqliteDatabase {
     this.db.prepare(sql).run(...bindable(params));
   }
 
+  /** Run one statement; returns how many rows it changed. */
+  runChanges(sql: string, params: readonly unknown[] = []): number {
+    return Number(this.db.prepare(sql).run(...bindable(params)).changes);
+  }
+
   exec(sql: string, params: readonly unknown[] = []): QueryResult[] {
     const statement = this.db.prepare(sql);
     const rows = statement.all(...bindable(params)) as Record<string, SqlValue>[];

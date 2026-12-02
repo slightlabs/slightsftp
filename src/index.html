@@ -99,6 +99,30 @@
       background: #c0392b;
     }
 
+    /* theme / two-factor: everyday actions, not a red "danger" button */
+    .btn-header {
+      padding: 8px 14px;
+      background: #ecf0f1;
+      color: #2c3e50;
+      border: 1px solid #d5dbdf;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+
+    .btn-header:hover { background: #dfe6e9; }
+    html[data-theme="dark"] .btn-header { background: #2b303c; color: #e3e6ee; border-color: #3a3f4d; }
+
+    /* jump links at the top of long panels (Security) */
+    .panel-nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; position: sticky; top: -20px; z-index: 5; padding: 8px 0; background: inherit; }
+    .panel-nav a { padding: 5px 11px; border-radius: 14px; background: #ecf0f1; color: #2c3e50; text-decoration: none; font-size: 13px; }
+    .panel-nav a:hover { background: #d6e4f0; }
+    html[data-theme="dark"] .panel-nav a { background: #2b303c; color: #cfd3dd; }
+
+    .perm-hint { display: block; color: #777; font-size: 12px; margin: 2px 0 0 24px; }
+    .activity-filter { flex: 1; min-width: 180px; max-width: 320px; padding: 7px 10px; border: 1px solid #ddd; border-radius: 4px; }
+    input.inline-number { width: 80px; padding: 5px 8px; border: 1px solid #ddd; border-radius: 4px; }
+
     .content {
       flex: 1;
       padding: 20px;
@@ -532,8 +556,8 @@
         <h1>SLightSFTP Server Manager</h1>
         <div class="user-info">
           <div class="user-badge" id="currentUser">Loading...</div>
-          <button class="btn-logout" onclick="toggleTheme()" id="themeBtn" title="Theme: follow system">🌓</button>
-          <button class="btn-logout" onclick="showTwoFactorModal()" id="twoFactorBtn" title="Two-factor sign-in">🔐 2FA</button>
+          <button class="btn-header" onclick="toggleTheme()" id="themeBtn" title="Theme: follow system" aria-label="Change theme">🌓</button>
+          <button class="btn-header" onclick="showTwoFactorModal()" id="twoFactorBtn" title="Two-factor sign-in">🔐 2FA</button>
           <button class="btn-logout" onclick="logout()">Logout</button>
         </div>
       </div>
@@ -641,6 +665,8 @@
                 <strong>Total Entries:</strong> <span id="activityCount">0</span> |
                 <strong>Retention:</strong> <span id="logRetentionDisplay">30</span> days
               </div>
+              <input type="search" id="activityFilter" class="activity-filter" placeholder="Filter: user, action, path…" oninput="filterActivityLog()" aria-label="Filter the activity log">
+              <label style="display: flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap;"><input type="checkbox" id="activityFailuresOnly" onchange="filterActivityLog()"> Failures only</label>
               <div style="display: flex; gap: 8px;">
                 <button class="btn btn-success" onclick="copyActivityLog()">📋 Copy</button>
                 <button class="btn btn-success" onclick="saveActivityLog()">💾 Save</button>
@@ -682,7 +708,7 @@
             </div>
             <form id="trashSettingsForm" style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
               <div class="checkbox-group"><input type="checkbox" name="enabled" id="trashEnabled"><label for="trashEnabled">Keep deleted files</label></div>
-              <label>for <input type="number" name="retentionDays" min="1" max="3650" style="width: 80px;"> days</label>
+              <label>for <input type="number" name="retentionDays" min="1" max="3650" class="inline-number"> days</label>
               <button type="submit" class="btn">Save</button>
             </form>
             <table class="table">
@@ -1098,7 +1124,7 @@
   <div id="editUserModal" class="modal">
     <div class="modal-content">
       <div class="modal-header">
-        <h2>Edit User</h2>
+        <h2 id="editUserTitle">Edit User</h2>
         <button class="close-btn" onclick="closeModal('editUserModal')">&times;</button>
       </div>
       <form id="editUserForm">
@@ -1190,44 +1216,45 @@
         </div>
         <div class="form-group">
           <label id="vpRealPathLabel">Real Path</label>
-          <input type="text" id="vpRealPath" placeholder="C:\\data" required>
+          <input type="text" id="vpRealPath" placeholder="e.g. /srv/files or C:\\data" required>
           <button type="button" class="btn" id="vpBrowseBtn" onclick="browseFolderForVirtualPath()" style="margin-top: 5px;">Browse...</button>
         </div>
-        <h3>Permission</h3>
+        <h3>Permissions</h3>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 15px 0;">
           <div class="checkbox-group">
             <input type="checkbox" id="vpCanRead" checked>
-            <label>Read (Download)</label>
+            <label for="vpCanRead">Read (download)</label>
           </div>
           <div class="checkbox-group">
             <input type="checkbox" id="vpCanList" checked>
-            <label>List</label>
+            <label for="vpCanList">List folder contents</label>
           </div>
           <div class="checkbox-group">
             <input type="checkbox" id="vpCanWrite">
-            <label>Write (Upload)</label>
+            <label for="vpCanWrite" title="Upload new files and replace or edit existing ones">Write (upload, overwrite)</label>
           </div>
           <div class="checkbox-group">
             <input type="checkbox" id="vpCanAppend">
-            <label>Append (Resume and Overwrite)</label>
+            <label for="vpCanAppend" title="Add to the end of existing files, e.g. resume an interrupted upload. Never changes what is already there.">Append (resume uploads)</label>
           </div>
           <div class="checkbox-group">
             <input type="checkbox" id="vpCanCreateDir">
-            <label>Create directory</label>
+            <label for="vpCanCreateDir">Create folders</label>
           </div>
           <div class="checkbox-group">
             <input type="checkbox" id="vpCanRename">
-            <label>Rename</label>
+            <label for="vpCanRename" title="Rename and move. Replacing an existing file also needs Delete.">Rename / move</label>
           </div>
           <div class="checkbox-group">
             <input type="checkbox" id="vpCanDelete">
-            <label>Delete</label>
+            <label for="vpCanDelete">Delete</label>
           </div>
         </div>
         <div class="checkbox-group">
           <input type="checkbox" id="vpApplyToSubdirs" checked>
-          <label>Permission will apply to its sub-directories</label>
+          <label for="vpApplyToSubdirs">Also apply these permissions to subfolders</label>
         </div>
+        <small class="perm-hint" style="margin-bottom: 14px;">When unticked, the user can only work with the files directly in this folder; subfolders are listed but cannot be opened.</small>
         <button type="submit" class="btn btn-primary">OK</button>
         <button type="button" class="btn" onclick="closeModal('virtualPathModal')">Cancel</button>
       </form>
@@ -1387,6 +1414,7 @@
       <div id="setupStep2" style="display: none;">
         <p>✅ Done! <strong id="setupDoneUser"></strong> can now connect:</p>
         <pre id="setupConnect" style="background: #2c3e50; color: #ecf0f1; padding: 12px; border-radius: 4px; white-space: pre-wrap;"></pre>
+        <p id="setupPortalLine" style="display: none;">In a web browser: <a id="setupPortalUrl" href="#" target="_blank" rel="noopener"></a></p>
         <p style="font-size: 13px; color: #666;">Server key fingerprint (users can check it on first connect): <code id="setupFingerprint"></code></p>
         <div style="display: flex; justify-content: flex-end;"><button type="button" class="btn btn-primary" onclick="finishSetup()">Go to dashboard</button></div>
       </div>

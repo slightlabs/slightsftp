@@ -250,6 +250,12 @@ body {
     border-color: #e95420;
 }
 
+.download-mac {
+    background: linear-gradient(135deg, #555 0%, #999 100%);
+    color: white;
+    border-color: #555;
+}
+
 .download-source {
     background: linear-gradient(135deg, #333 0%, #555 100%);
     color: white;

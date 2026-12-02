@@ -26,7 +26,7 @@ import { limitFromForm } from './bandwidth';
 import { purgeItem, recycleSettings, restoreItem, saveRecycleSettings } from './recycle-bin';
 import { authenticateToken, createApiToken } from './api-tokens';
 import { BackupPassphraseError, createBackup, exportBackup, restoreBackup } from './backup';
-import { SessionStore, newSessionToken } from './sessions';
+import { SessionStore, endSignIns, newSessionToken } from './sessions';
 import { Metrics } from './metrics';
 import { tlsServerOptions } from './crypto-policy';
 import { readBackupSchedule, runBackup, saveBackupSchedule } from './backup-schedule';
@@ -287,6 +287,15 @@ export class WebServer {
    */
   dropSessions(username: string, exceptSessionId?: string): void {
     this.sessions.deleteForUser(username, exceptSessionId);
+    this.closeOrphanedSockets();
+  }
+
+  /**
+   * End all of a user's sign-ins, admin GUI and file portal (password reset or
+   * changed, account deleted), optionally keeping one admin GUI session.
+   */
+  endSignIns(username: string, exceptSessionId?: string): void {
+    endSignIns(this.db, username, { admin: exceptSessionId });
     this.closeOrphanedSockets();
   }
 
@@ -577,7 +586,7 @@ export class WebServer {
       // other sign-ins of this account end with the old password
       if (!session.viaToken) {
         this.sessions.passwordChanged(req.cookies?.sessionId);
-        this.dropSessions(session.username, req.cookies?.sessionId);
+        this.endSignIns(session.username, req.cookies?.sessionId);
       }
       this.logActivity(session.username, 'WEB_PASSWORD_CHANGED', 'Password changed via web interface', true);
       res.json({ success: true });
@@ -1232,8 +1241,10 @@ export class WebServer {
         // never demote / lock out the last administrator
         assertAdminRemains(this.db, username, Object.fromEntries(Object.entries(updates).filter(([, v]) => v !== undefined)));
         this.db.updateUser(username, updates);
-        // a reset password or revoked GUI access signs the user out (except the admin's own session)
-        if (password || guiEnabled === false) this.dropSessions(username, req.cookies?.sessionId);
+        // a reset password signs the user out everywhere (GUI and file portal), revoked GUI
+        // access out of the GUI (never the admin's own session)
+        if (password) this.endSignIns(username, req.cookies?.sessionId);
+        else if (guiEnabled === false) this.dropSessions(username, req.cookies?.sessionId);
 
         // Optional: full access replacement, as sent by the GUI "Edit User" dialog
         if (Array.isArray(listeners) && Array.isArray(virtualPaths)) {
@@ -1254,7 +1265,7 @@ export class WebServer {
         const username = req.params.username;
         assertAdminRemains(this.db, username, 'delete');
         this.db.deleteUser(username);
-        this.dropSessions(username);
+        this.endSignIns(username);
         this.logActivity(session.username, 'WEB_USER_DELETED', `Deleted user '${username}'`, true);
         res.json({ success: true });
       } catch (error: any) {

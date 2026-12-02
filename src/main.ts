@@ -20,6 +20,7 @@ import { limitFromForm } from './bandwidth';
 import { purgeExpired, purgeItem, recycleSettings, restoreItem, saveRecycleSettings } from './recycle-bin';
 import { createApiToken } from './api-tokens';
 import { exportBackup, restoreBackup } from './backup';
+import { endSignIns } from './sessions';
 import { BackupScheduler, readBackupSchedule, runBackup, saveBackupSchedule } from './backup-schedule';
 import { checkForUpdate } from './update-check';
 import { isDirectoryUser, verifyUserPassword } from './credentials';
@@ -961,8 +962,14 @@ function setupIpcHandlers(): void {
     // never demote / lock out the last administrator
     if (updates) assertAdminRemains(db, username, Object.fromEntries(Object.entries(updates).filter(([, v]) => v !== undefined)));
     db.updateUser(username, updates);
-    // a new password or revoked GUI access signs the user out of the web GUI
-    if (updates && (updates.password || updates.guiEnabled === false)) webServer?.dropSessions(username);
+    // a new password signs the user out everywhere (web GUI and file portal), revoked
+    // GUI access out of the web GUI; sessions live in the database, so this works
+    // whether or not the web server is running
+    if (updates?.password) endSignIns(db, username);
+    if (updates && (updates.password || updates.guiEnabled === false)) {
+      db.deleteSessionsForUser('admin', username);
+      webServer?.dropSessions(username);
+    }
     
     // Replace subscriptions / permissions / virtual paths as sent by the Edit User dialog
     if (Array.isArray(listeners) && Array.isArray(virtualPaths)) {
@@ -982,6 +989,7 @@ function setupIpcHandlers(): void {
   handle('delete-user', async (event, username) => {
     assertAdminRemains(db, username, 'delete');
     db.deleteUser(username);
+    endSignIns(db, username);
     webServer?.dropSessions(username);
     
     // Log user deletion
@@ -1440,11 +1448,18 @@ app.whenReady().then(async () => {
   setInterval(() => { try { purgeExpired(db); } catch (err) { logger.error('Recycle bin cleanup failed:', err); } }, 3_600_000).unref();
   syslog = new SyslogForwarder(db);
   
-  // Cleanup old activity logs based on retention settings
-  const deletedCount = db.cleanupOldActivities();
-  if (deletedCount > 0) {
-    logger.info(`Cleaned up ${deletedCount} old activity log entries`);
-  }
+  // Keep the activity log within its retention period: now and daily (the desktop
+  // app often runs for weeks in the tray)
+  const cleanupActivities = () => {
+    try {
+      const deletedCount = db.cleanupOldActivities();
+      if (deletedCount > 0) logger.info(`Cleaned up ${deletedCount} old activity log entries`);
+    } catch (err) {
+      logger.error('Activity log cleanup failed:', err);
+    }
+  };
+  cleanupActivities();
+  setInterval(cleanupActivities, 86_400_000).unref();
   
   setupServerManager();
   setupIpcHandlers();

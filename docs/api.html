@@ -58,7 +58,7 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>POST /api/change-password</code></h3>
-                    <p>Body <code>{ newPassword, currentPassword }</code>. <code>currentPassword</code> is not needed while a change is being forced. New passwords need at least 8 characters and must differ from the default and the current one.</p>
+                    <p>Body <code>{ newPassword, currentPassword }</code>. <code>currentPassword</code> is not needed while a change is being forced. New passwords need at least 8 characters and must differ from the default and the current one. Every other sign-in of that user (admin GUI and file portal) is ended; the current one stays.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>POST /api/logout</code></h3>
@@ -130,11 +130,15 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>PUT /api/users/:username</code></h3>
-                    <p>Body <code>{ password?, passwordEnabled, publicKey?, guiEnabled, mustChangePassword? }</code>. Optionally also <code>listeners</code> (ids), <code>virtualPaths</code> and <code>permissions</code> arrays to replace the user's access in one call.</p>
+                    <p>Body <code>{ password?, passwordEnabled, publicKey?, guiEnabled, mustChangePassword?, portalEnabled?, allowedIps? }</code>. Optionally also <code>listeners</code> (ids), <code>virtualPaths</code> and <code>permissions</code> arrays to replace the user's access in one call. Setting a password ends all of the user's GUI and portal sign-ins; removing GUI access ends their GUI sign-ins.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>GET /api/users/:username/usage</code></h3>
+                    <p>Storage used by the user: <code>{ usedBytes, quotaBytes }</code> (<code>quotaBytes</code> is <code>0</code> or absent when unlimited).</p>
                 </div>
                 <div class="api-item">
                     <h3><code>DELETE /api/users/:username</code></h3>
-                    <p>Delete the user.</p>
+                    <p>Delete the user and end their sessions and sign-ins.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>GET /api/users/:username/subscriptions</code></h3>
@@ -228,7 +232,7 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>PUT /api/settings/:key</code></h3>
-                    <p>Body <code>{ value }</code>. Only <code>logRetentionDays</code>, <code>webHttps</code>, <code>tlsCertPath</code>, <code>tlsKeyPath</code>, <code>setupComplete</code>, <code>trustProxy</code> (trusted reverse proxies: addresses, CIDR ranges, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code>) and <code>maxConnectionsPerListener</code> can be changed here; security, directory, audit and recycle-bin settings use their own endpoints. Other keys get <code>400</code>.</p>
+                    <p>Body <code>{ value }</code>. Only <code>logRetentionDays</code>, <code>webHttps</code>, <code>tlsCertPath</code>, <code>tlsKeyPath</code>, <code>setupComplete</code>, <code>trustProxy</code> (trusted reverse proxies: addresses, CIDR ranges, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code>), <code>maxConnectionsPerListener</code>, <code>sshAlgorithms</code> (<code>modern</code> or <code>compatible</code>) and <code>tlsMinVersion</code> (<code>TLSv1.2</code> or <code>TLSv1.3</code>) can be changed here; security, directory, audit and recycle-bin settings use their own endpoints. Other keys get <code>400</code>.</p>
                 </div>
             </div>
             <div class="api-section">
@@ -428,7 +432,7 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>GET /portal/api/list?path=</code></h3>
-                    <p>Folder listing with the permissions that apply there.</p>
+                    <p>Folder listing with the permissions that apply there. For a user without a <code>/</code> mapping, <code>/</code> (and any folder leading to a mapping) lists those folders read-only.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>GET /portal/api/download?path=</code></h3>
@@ -440,7 +444,7 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>POST /portal/api/mkdir · /portal/api/rename</code></h3>
-                    <p>Body <code>{ path }</code> / <code>{ from, to }</code>.</p>
+                    <p>Body <code>{ path }</code> / <code>{ from, to }</code>. A mapped root folder cannot be renamed (<code>403</code>); renaming onto an existing name answers <code>409</code>.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>DELETE /portal/api/file?path=</code></h3>
@@ -448,7 +452,19 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>POST /portal/api/shares</code></h3>
-                    <p>Body <code>{ path, type: 'download'|'upload', password?, expiresInDays?, maxDownloads? }</code>.</p>
+                    <p>Body <code>{ path, type: 'download'|'upload', password?, expiresInDays?, maxDownloads? }</code>. A file link needs Read, a folder link List and Read, an upload link Write. Access is re-checked on every visit, and downloads are counted atomically, so <code>maxDownloads</code> holds under concurrent downloads (<code>410</code> once reached).</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>GET /portal/api/shares · DELETE /portal/api/shares/:id · GET /portal/api/shares/:id/qr.svg</code></h3>
+                    <p>The user's own links, revoking one, and a QR code for it.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>GET /portal/api/trash · POST /portal/api/trash/:id/restore · DELETE /portal/api/trash/:id</code></h3>
+                    <p>The user's recycle bin: list deleted files, restore one, or delete it for good.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>POST /portal/api/change-password · /portal/api/2fa/setup · /portal/api/2fa/enable · /portal/api/2fa/disable · /portal/api/logout · GET /portal/api/me</code></h3>
+                    <p>Account self-service for the signed-in portal user. Changing the password ends the user's other sign-ins. The account's IP restriction is re-checked on every request.</p>
                 </div>
             </div>
             <div class="api-section">

@@ -67,7 +67,8 @@
                     <li>Isolate users to specific directories</li>
                     <li>Support for complex directory structures</li>
                     <li>Automatic directory creation for mapped paths</li>
-                    <li>Permission inheritance options for subdirectories</li>
+                    <li>Permissions can cover a whole folder tree, or only the files directly in the mapped folder</li>
+                    <li>Users without a root mapping see the folders leading to their mappings; nothing outside them is reachable</li>
                 </ul>
             </div>
 
@@ -123,12 +124,12 @@
                 <p>Fine-grained permission system for each user and virtual path:</p>
                 <ul>
                     <li>Read permissions for file downloads</li>
-                    <li>Write permissions for file uploads</li>
-                    <li>Append permissions for file modification</li>
+                    <li>Write permissions for uploading, overwriting and editing files</li>
+                    <li>Append permissions for resuming uploads and adding to existing files (never overwriting)</li>
                     <li>Delete permissions for file/directory removal</li>
                     <li>List permissions for directory browsing</li>
                     <li>Create directory permissions</li>
-                    <li>Rename permissions for files and directories</li>
+                    <li>Rename permissions for files and directories (replacing an existing file also needs Delete, and the old file goes to the recycle bin)</li>
                     <li>Per-listener and per-path permission control</li>
                 </ul>
             </div>

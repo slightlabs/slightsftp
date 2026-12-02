@@ -47,7 +47,9 @@
   .crumbs button { border: none; background: none; padding: 4px 6px; color: var(--accent); }
   .crumbs span.sep { color: var(--muted); }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; position: relative; }
-  .row { display: grid; grid-template-columns: 28px 1fr 100px 170px auto; align-items: center; gap: 10px; padding: 9px 14px; border-top: 1px solid var(--border); }
+  .row { display: grid; grid-template-columns: 28px minmax(0, 1fr) 90px 170px 300px; align-items: center; gap: 10px; padding: 9px 14px; border-top: 1px solid var(--border); }
+  /* every row shares the same columns: a fixed actions column keeps Size / Modified under their headings */
+  .row .size { text-align: right; }
   .row:first-child { border-top: none; }
   .row.head { color: var(--muted); font-size: 13px; background: var(--bg); }
   .row:not(.head):hover { background: var(--hover); }
@@ -83,7 +85,7 @@
   .shares .item button { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
   .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); margin-left: 6px; color: var(--muted); }
   @media (max-width: 640px) {
-    .row { grid-template-columns: 24px 1fr auto; }
+    .row { grid-template-columns: 24px minmax(0, 1fr) auto; }
     .row .size, .row .date { display: none; }
     header .who { display: none; }
   }

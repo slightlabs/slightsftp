@@ -56,7 +56,8 @@
                     <ul>
                         <li><strong>Virtual Path:</strong> The path as seen by the user (e.g., /uploads)</li>
                         <li><strong>Real Path:</strong> The actual filesystem path (e.g., /home/user/uploads)</li>
-                        <li><strong>Permissions:</strong> Read, write, delete, and list permissions per path</li>
+                        <li><strong>Permissions:</strong> Read, Write, Append, Delete, List, Create folders and Rename, per path (see below)</li>
+                        <li><strong>Also apply to subfolders:</strong> on by default; switch it off to limit the user to the files directly in the mapped folder</li>
                     </ul>
                 </div>
             </div>
@@ -79,7 +80,7 @@
                     <h3>Security Settings</h3>
                     <ul>
                         <li><strong>FTPS:</strong> per FTP listener choose <em>None</em>, <em>FTPS optional</em> (clients may use AUTH TLS) or <em>FTPS required</em> (unencrypted logins are refused)</li>
-                        <li><strong>HTTPS:</strong> enable <em>Use HTTPS</em> for the web GUI in <em>Listeners → Web GUI Server → Edit Port</em>. A self-signed certificate is created automatically; set the <code>tlsCertPath</code> and <code>tlsKeyPath</code> settings to use your own</li>
+                        <li><strong>HTTPS:</strong> enable <em>Use HTTPS</em> for the web GUI in <em>Listeners → Web GUI Server → Edit</em>. A self-signed certificate is created automatically; set the <code>tlsCertPath</code> and <code>tlsKeyPath</code> settings to use your own</li>
                         <li><strong>SFTP host key:</strong> generated once and kept in the config directory (<code>ssh_host_rsa_key</code>); its SHA256 fingerprint is shown on each SFTP listener so users can verify the server</li>
                         <li><strong>Passwords:</strong> stored as salted scrypt hashes; users authenticate with a password and/or an SSH public key</li>
                     </ul>
@@ -134,13 +135,13 @@
                 <div class="config-item">
                     <h3>Permission Types</h3>
                     <ul>
-                        <li><strong>Read:</strong> Allow downloading files</li>
-                        <li><strong>Write:</strong> Allow uploading files (create / edit)</li>
-                        <li><strong>Append:</strong> Allow appending to existing files</li>
-                        <li><strong>Delete:</strong> Allow deleting files and directories</li>
-                        <li><strong>List:</strong> Allow directory listing</li>
-                        <li><strong>Create Directory:</strong> Allow creating folders</li>
-                        <li><strong>Rename:</strong> Allow renaming and moving files</li>
+                        <li><strong>Read:</strong> download files</li>
+                        <li><strong>Write:</strong> upload new files and overwrite or edit existing ones</li>
+                        <li><strong>Append:</strong> only add to the end of an <em>existing</em> file (FTP <code>APPE</code>, resuming an upload at its current end); Append alone never creates a file and never changes bytes already there</li>
+                        <li><strong>Delete:</strong> delete files and folders (deleted files go to the recycle bin when it is on)</li>
+                        <li><strong>List:</strong> list folder contents</li>
+                        <li><strong>Create folders:</strong> make new folders</li>
+                        <li><strong>Rename:</strong> rename and move. Renaming onto an existing file replaces it only when the user also has <strong>Delete</strong> there; the replaced file goes to the recycle bin. A folder is never replaced.</li>
                     </ul>
                 </div>
 
@@ -149,8 +150,12 @@
                     <ul>
                         <li>Permissions are set per virtual path mapping and per listener; an operation is allowed only when both allow it</li>
                         <li>Users are confined to their virtual paths — <code>..</code> can never reach files outside them</li>
-                        <li>Different paths can have different permissions for the same user</li>
-                        <li>Default permissions can be set at user level</li>
+                        <li>Different paths can have different permissions for the same user; the most specific mapping wins (<code>/docs/private</code> over <code>/docs</code>)</li>
+                        <li>With <strong>Also apply to subfolders</strong> off, List covers the mapped folder itself and every other permission covers only the entries directly in it; subfolders are listed but cannot be opened</li>
+                        <li>A path outside every mapping does not exist for the user: nothing falls back to the first mapping</li>
+                        <li>A user without a <code>/</code> mapping sees the folders leading to their mappings (for <code>/photos/2024</code>: <code>/</code> shows <code>photos</code>, which shows <code>2024</code>); those folders are read-only</li>
+                        <li>FTP <code>SITE CHMOD</code> is accepted but never changes file modes (it needs the listener's Edit permission)</li>
+                        <li>The file portal and share links follow the same rules; a share link stops working as soon as its owner loses access to the shared file or folder</li>
                     </ul>
                 </div>
             </div>

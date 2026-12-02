@@ -12,7 +12,7 @@ import * as path from 'path';
 import { pipeline } from 'stream/promises';
 import express, { Request, Response } from 'express';
 import { DatabaseManager } from './database';
-import { resolveUserPath } from './path-utils';
+import { resolveUserPath, vpAllows } from './path-utils';
 import { hashPassword, verifyPasswordHash, verifyPasswordHashAsync } from './password';
 import { Share, ShareType, User } from './types';
 import logger from './logger';
@@ -56,9 +56,9 @@ export async function createShare(db: DatabaseManager, owner: User, input: Creat
 
   if (type === 'upload') {
     if (!isDir) throw new ShareError(400, 'Upload links must point to a folder');
-    if (!resolved.virtualPath.canWrite) throw new ShareError(403, 'You cannot upload to this folder');
+    if (!shareAllowed(resolved.virtualPath, 'upload', true, virtual)) throw new ShareError(403, 'You cannot upload to this folder');
   } else {
-    if (!resolved.virtualPath.canRead || (isDir && !resolved.virtualPath.canList)) throw new ShareError(403, 'You cannot share this item');
+    if (!shareAllowed(resolved.virtualPath, 'download', isDir, virtual)) throw new ShareError(403, 'You cannot share this item');
   }
 
   const days = input.expiresInDays === undefined || input.expiresInDays === null ? undefined : Number(input.expiresInDays);
@@ -78,6 +78,18 @@ export async function createShare(db: DatabaseManager, owner: User, input: Creat
   };
   share.id = db.createShare(share);
   return db.getShare(share.id)!;
+}
+
+/**
+ * May the owner's mapping back a share of this kind at `virtual`? Upload links
+ * need Write inside the folder; a shared file needs Read; a shared folder needs
+ * List and Read. "Apply to subdirectories" is honoured (vpAllows).
+ */
+function shareAllowed(vp: Parameters<typeof vpAllows>[0], type: ShareType, isDir: boolean, virtual: string): boolean {
+  const inside = path.posix.join(virtual, 'entry');
+  if (type === 'upload') return vpAllows(vp, 'canWrite', inside);
+  if (!isDir) return vpAllows(vp, 'canRead', virtual);
+  return vpAllows(vp, 'canList', virtual) && vpAllows(vp, 'canRead', inside);
 }
 
 /** Public view of a share (never includes the password hash). */
@@ -115,6 +127,8 @@ export interface ShareRouteOptions {
 
 export function registerShareRoutes(app: express.Application, db: DatabaseManager, options: ShareRouteOptions): void {
   const unlocked = new Map<string, { shareId: number; expires: number }>();
+  /** Drop-box file names being uploaded right now (two uploads never pick the same name). */
+  const reserved = new Set<string>();
   const router = express.Router({ mergeParams: true });
 
   /** Look the share up and confirm it is usable right now. */
@@ -125,11 +139,11 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     if (status === 'expired') throw new ShareError(410, 'This link has expired');
     if (status === 'exhausted') throw new ShareError(410, 'This link has reached its download limit');
 
+    // the owner's *current* access, every time: revoking it disables the link
     const owner = db.getUser(share.owner);
     const resolved = owner ? resolveUserPath(db.getVirtualPaths(owner.id!), share.virtualPath) : null;
-    const stillAllowed = resolved && (share.type === 'upload' ? resolved.virtualPath.canWrite : resolved.virtualPath.canRead);
-    const found = owner && resolved && stillAllowed ? await statPath(db, resolved.localPath).catch(() => null) : null;
-    if (!owner || !resolved || !stillAllowed || !found) {
+    const found = owner && resolved ? await statPath(db, resolved.localPath).catch(() => null) : null;
+    if (!owner || !resolved || !found || !shareAllowed(resolved.virtualPath, share.type, found.isDir, share.virtualPath)) {
       throw new ShareError(404, 'This link is no longer available');
     }
 
@@ -143,8 +157,12 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
   };
   type ShareContext = Awaited<ReturnType<typeof load>>;
 
-  /** Map a path inside a shared folder to disk, refusing anything outside it. */
-  const inside = (ctx: ShareContext, rel: unknown) => {
+  /**
+   * Map a path inside a shared folder to disk, refusing anything outside it,
+   * and anything the owner may not list / read there (a deeper folder can have
+   * other permissions than the shared one).
+   */
+  const inside = (ctx: ShareContext, rel: unknown, perm: 'canList' | 'canRead') => {
     const relative = normalizeVirtual(rel);
     if (!ctx.isDir) return { virtual: ctx.share.virtualPath, localPath: ctx.resolved.localPath, relative: '/' };
     const virtual = path.posix.join(ctx.share.virtualPath, relative);
@@ -155,6 +173,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     if (!target || (target.localPath !== root && !target.localPath.startsWith(root + sep))) {
       throw new ShareError(403, 'Invalid path');
     }
+    if (!vpAllows(target.virtualPath, perm, virtual)) throw new ShareError(403, 'Permission denied');
     return { virtual, localPath: target.localPath, relative };
   };
 
@@ -215,7 +234,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
   router.get('/list', handle(async (req, res) => {
     const ctx = await load(req);
     if (ctx.share.type !== 'download' || !ctx.isDir) throw new ShareError(400, 'Not a shared folder');
-    const target = inside(ctx, req.query.path);
+    const target = inside(ctx, req.query.path, 'canList');
     const cloud = cloudTarget(db, target.localPath);
     if (cloud) {
       const files = (await cloud.backend.list(cloud.key))
@@ -237,20 +256,24 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
   router.get('/download', handle(async (req, res) => {
     const ctx = await load(req);
     if (ctx.share.type !== 'download') throw new ShareError(400, 'This is an upload link');
-    const target = inside(ctx, req.query.path);
+    const target = inside(ctx, req.query.path, 'canRead');
+    // counted before sending, atomically: concurrent downloads cannot exceed the limit
+    const claim = () => {
+      if (!db.claimShareDownload(ctx.share.id!)) throw new ShareError(410, 'This link has reached its download limit');
+    };
     const cloud = cloudTarget(db, target.localPath);
     if (cloud) {
       const entry = await cloud.backend.stat(cloud.key);
       if (!entry) throw new ShareError(404, 'Not found');
       if (entry.isDir) throw new ShareError(400, 'Cannot download a folder');
-      db.recordShareDownload(ctx.share.id!);
+      claim();
       options.logActivity(ctx.share.owner, 'SHARE_DOWNLOAD', target.virtual, true);
       await sendCloudFile(res, cloud.backend, cloud.key, entry, getLimiter(db, ctx.owner, 'download'));
       return;
     }
     const stat = await fs.promises.stat(target.localPath);
     if (stat.isDirectory()) throw new ShareError(400, 'Cannot download a folder');
-    db.recordShareDownload(ctx.share.id!);
+    claim();
     options.logActivity(ctx.share.owner, 'SHARE_DOWNLOAD', target.virtual, true);
     await sendFileThrottled(res, target.localPath, path.basename(target.localPath), getLimiter(db, ctx.owner, 'download'));
   }));
@@ -267,44 +290,53 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
       return;
     }
 
-    // Never overwrite: "report.pdf" becomes "report (1).pdf", ...
+    // Never overwrite: "report.pdf" becomes "report (1).pdf", ... (names being
+    // uploaded by someone else right now count as taken)
     const ext = path.extname(name);
     const stem = name.slice(0, name.length - ext.length);
     let finalName = name;
-    for (let i = 1; fs.existsSync(path.join(ctx.resolved.localPath, finalName)); i++) finalName = `${stem} (${i})${ext}`;
+    const taken = (n: string) => reserved.has(path.join(ctx.resolved.localPath, n)) || fs.existsSync(path.join(ctx.resolved.localPath, n));
+    for (let i = 1; taken(finalName); i++) finalName = `${stem} (${i})${ext}`;
 
     const finalPath = path.join(ctx.resolved.localPath, finalName);
-    const temp = path.join(ctx.resolved.localPath, `.${finalName}.${crypto.randomBytes(6).toString('hex')}.part`);
-    // Uploads count against the link owner's storage quota
-    const quota = getQuotaManager(db);
-    if (ctx.owner.quotaBytes) {
+    reserved.add(finalPath);
+    try {
+      const temp = path.join(ctx.resolved.localPath, `.${finalName}.${crypto.randomBytes(6).toString('hex')}.part`);
+      // Uploads count against the link owner's storage quota
+      const quota = getQuotaManager(db);
+      if (ctx.owner.quotaBytes) {
+        try {
+          await quota.assertRoom(ctx.owner, Number(req.headers['content-length'] || 0));
+        } catch (err) {
+          if (err instanceof QuotaExceededError) throw new ShareError(413, 'This folder is full');
+          throw err;
+        }
+      }
       try {
-        await quota.assertRoom(ctx.owner, Number(req.headers['content-length'] || 0));
+        const stages: NodeJS.ReadWriteStream[] = [];
+        if (ctx.owner.quotaBytes) stages.push(quotaLimiter(quota, ctx.owner));
+        const limiter = getLimiter(db, ctx.owner, 'upload');
+        if (limiter) stages.push(throttle(limiter));
+        await (pipeline as any)(req, ...stages, fs.createWriteStream(temp, { flags: 'wx' }));
+        // a file created meanwhile by other means (SFTP, the portal) is never replaced
+        if (fs.existsSync(finalPath)) throw new ShareError(409, 'A file with that name was just added; please upload again');
+        await fs.promises.rename(temp, finalPath);
       } catch (err) {
-        if (err instanceof QuotaExceededError) throw new ShareError(413, 'This folder is full');
+        await fs.promises.rm(temp, { force: true });
+        if (err instanceof QuotaExceededError) {
+          quota.invalidate(ctx.owner.username);
+          throw new ShareError(413, 'This folder is full');
+        }
         throw err;
       }
+      options.logActivity(ctx.share.owner, 'SHARE_UPLOAD', path.posix.join(ctx.share.virtualPath, finalName), true, {
+        bytes: fs.statSync(finalPath).size,
+        checksum: await uploadChecksum(db, finalPath),
+      });
+      res.status(201).json({ success: true, name: finalName, size: fs.statSync(finalPath).size });
+    } finally {
+      reserved.delete(finalPath);
     }
-    try {
-      const stages: NodeJS.ReadWriteStream[] = [];
-      if (ctx.owner.quotaBytes) stages.push(quotaLimiter(quota, ctx.owner));
-      const limiter = getLimiter(db, ctx.owner, 'upload');
-      if (limiter) stages.push(throttle(limiter));
-      await (pipeline as any)(req, ...stages, fs.createWriteStream(temp, { flags: 'wx' }));
-      await fs.promises.rename(temp, finalPath);
-    } catch (err) {
-      await fs.promises.rm(temp, { force: true });
-      if (err instanceof QuotaExceededError) {
-        quota.invalidate(ctx.owner.username);
-        throw new ShareError(413, 'This folder is full');
-      }
-      throw err;
-    }
-    options.logActivity(ctx.share.owner, 'SHARE_UPLOAD', path.posix.join(ctx.share.virtualPath, finalName), true, {
-      bytes: fs.statSync(finalPath).size,
-      checksum: await uploadChecksum(db, finalPath),
-    });
-    res.status(201).json({ success: true, name: finalName, size: fs.statSync(finalPath).size });
   }));
 
   /** Drop-box upload into a cloud folder (same rules: never overwrite, owner's quota). */
@@ -312,35 +344,41 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     const ext = path.extname(name);
     const stem = name.slice(0, name.length - ext.length);
     let finalName = name;
-    for (let i = 1; await cloud.backend.stat(joinKey(cloud.key, finalName)); i++) finalName = `${stem} (${i})${ext}`;
-    const quota = getQuotaManager(db);
-    const stages: NodeJS.ReadWriteStream[] = [];
-    if (ctx.owner.quotaBytes) {
+    const reservation = (n: string) => `${ctx.resolved.localPath}/${n}`;
+    for (let i = 1; reserved.has(reservation(finalName)) || await cloud.backend.stat(joinKey(cloud.key, finalName)); i++) finalName = `${stem} (${i})${ext}`;
+    reserved.add(reservation(finalName));
+    try {
+      const quota = getQuotaManager(db);
+      const stages: NodeJS.ReadWriteStream[] = [];
+      if (ctx.owner.quotaBytes) {
+        try {
+          await quota.assertRoom(ctx.owner, Number(req.headers['content-length'] || 0));
+        } catch (err) {
+          if (err instanceof QuotaExceededError) throw new ShareError(413, 'This folder is full');
+          throw err;
+        }
+        stages.push(quotaLimiter(quota, ctx.owner));
+      }
+      const limiter = getLimiter(db, ctx.owner, 'upload');
+      if (limiter) stages.push(throttle(limiter));
+      let stored: { size: number; sha256: string };
       try {
-        await quota.assertRoom(ctx.owner, Number(req.headers['content-length'] || 0));
+        stored = await receiveCloudFile(req, stages, cloud.backend, joinKey(cloud.key, finalName));
       } catch (err) {
-        if (err instanceof QuotaExceededError) throw new ShareError(413, 'This folder is full');
+        if (err instanceof QuotaExceededError) {
+          quota.invalidate(ctx.owner.username);
+          throw new ShareError(413, 'This folder is full');
+        }
         throw err;
       }
-      stages.push(quotaLimiter(quota, ctx.owner));
+      options.logActivity(ctx.share.owner, 'SHARE_UPLOAD', path.posix.join(ctx.share.virtualPath, finalName), true, {
+        bytes: stored.size,
+        checksum: checksumsEnabled(db) ? stored.sha256 : undefined,
+      });
+      res.status(201).json({ success: true, name: finalName, size: stored.size });
+    } finally {
+      reserved.delete(reservation(finalName));
     }
-    const limiter = getLimiter(db, ctx.owner, 'upload');
-    if (limiter) stages.push(throttle(limiter));
-    let stored: { size: number; sha256: string };
-    try {
-      stored = await receiveCloudFile(req, stages, cloud.backend, joinKey(cloud.key, finalName));
-    } catch (err) {
-      if (err instanceof QuotaExceededError) {
-        quota.invalidate(ctx.owner.username);
-        throw new ShareError(413, 'This folder is full');
-      }
-      throw err;
-    }
-    options.logActivity(ctx.share.owner, 'SHARE_UPLOAD', path.posix.join(ctx.share.virtualPath, finalName), true, {
-      bytes: stored.size,
-      checksum: checksumsEnabled(db) ? stored.sha256 : undefined,
-    });
-    res.status(201).json({ success: true, name: finalName, size: stored.size });
   };
 
   app.use('/s/:token', router);
