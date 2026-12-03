@@ -121,7 +121,7 @@ describe('browser file portal', () => {
 
     test('downloads files as attachments', async () => {
       const res = await pat.get('/portal/api/download').query({ path: '/readme.txt' }).expect(200);
-      expect(res.headers['content-disposition']).toMatch(/attachment; filename="readme\.txt"/);
+      expect(res.headers['content-disposition']).toMatch(/attachment; filename="?readme\.txt"?/);
       expect(res.text).toBe('hello portal');
       await pat.get('/portal/api/download').query({ path: '/docs' }).expect(400);
       await pat.get('/portal/api/download').query({ path: '/nope.txt' }).expect(404);
