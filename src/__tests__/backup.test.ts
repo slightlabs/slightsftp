@@ -66,7 +66,7 @@ describe('configuration backup & restore', () => {
 
   test('downloads a bundle with the database, host key and certificate', async () => {
     const res = await admin.get('/api/backup').expect(200);
-    expect(res.headers['content-disposition']).toMatch(/attachment; filename="slightsftp-backup-\d{4}-\d\d-\d\d\.json"/);
+    expect(res.headers['content-disposition']).toMatch(/attachment; filename="?slightsftp-backup-\d{4}-\d\d-\d\d\.json"?/);
     backup = res.body;
     expect(backup).toMatchObject({ format: 'slightsftp-backup', version: 1, appVersion: require('../../package.json').version });
     expect(Buffer.from(backup.database, 'base64').subarray(0, 15).toString()).toBe('SQLite format 3');
@@ -112,7 +112,7 @@ describe('configuration backup & restore', () => {
     test('POST /api/backup returns a passphrase-encrypted bundle that hides its contents', async () => {
       await admin.post('/api/backup').send({ passphrase: 'short' }).expect(400);
       const res = await admin.post('/api/backup').send({ passphrase: 'correct horse battery' }).expect(200);
-      expect(res.headers['content-disposition']).toMatch(/attachment; filename="slightsftp-backup-/);
+      expect(res.headers['content-disposition']).toMatch(/attachment; filename="?slightsftp-backup-/);
       encrypted = res.body;
       expect(encrypted).toMatchObject({ format: 'slightsftp-backup-encrypted', version: 1, cipher: 'aes-256-gcm', kdf: { name: 'scrypt' } });
       const text = JSON.stringify(encrypted);

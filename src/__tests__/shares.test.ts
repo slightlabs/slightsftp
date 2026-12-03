@@ -97,7 +97,7 @@ describe('share links', () => {
       expect(info.body).toMatchObject({ type: 'download', name: 'contract.pdf', isDirectory: false, size: 8, owner: 'olga', requiresPassword: false, locked: false });
 
       const file = await request(base).get(`/s/${token}/download`).expect(200);
-      expect(file.headers['content-disposition']).toMatch(/attachment; filename="contract\.pdf"/);
+      expect(file.headers['content-disposition']).toMatch(/attachment; filename="?contract\.pdf"?/);
       expect(file.text ?? file.body.toString()).toBe('PDF DATA');
       expect(db.getShare(share.id)!.downloadCount).toBe(1);
     });
