@@ -174,7 +174,7 @@
     "ssh2-sftp-client": "^12.1.1",
     "supertest": "^7.3.2",
     "ts-jest": "^29.4.15",
-    "typescript": "^5.3.3"
+    "typescript": "^7.0.2"
   },
   "overrides": {
     "uuid": "^11.1.1",
