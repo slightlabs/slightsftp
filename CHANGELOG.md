@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.9.1 — 2026-12-03
+
+### Dependencies
+- The desktop app now runs on Electron 45 (45.5.0), up from Electron 44.
+- Updated express 5.3.0, ldapts 9.3.6, ws 8.23.1, the AWS SDK for S3 and other minor and
+  patch releases.
+- Development: Jest 30, @types/node 26 and Playwright 1.65. The TypeScript `lib` setting is
+  now ES2022.
+- Build and release workflows use the current major versions of the GitHub Actions they
+  depend on (setup-node v7, upload-artifact v7, download-artifact v8, docker/build-push v7,
+  login v4, setup-buildx v4).
+
 ## v1.9.0 — 2026-12-03
 
 ### Fixed — permissions (SFTP, FTP, file portal, share links)
