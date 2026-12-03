@@ -1600,6 +1600,25 @@ export class WebServer {
     // Inject web API compatibility layer
     const webAPIScript = `
     <script>
+      // When the sign-in ends (logout, expiry, password changed elsewhere, user
+      // deleted), go back to the login page instead of failing every refresh.
+      (function () {
+        const nativeFetch = window.fetch.bind(window);
+        let leaving = false;
+        window.fetch = async (input, init) => {
+          const response = await nativeFetch(input, init);
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (response.status === 401 && location.pathname !== '/login' && /^(\\/|https?:\\/\\/[^/]+\\/)api\\//.test(url) && !/\\/api\\/(login|logout)\\b/.test(url)) {
+            if (!leaving) {
+              leaving = true;
+              location.href = '/login';
+            }
+            return new Promise(() => {}); // the page is going away; callers never see an error
+          }
+          return response;
+        };
+      })();
+
       // Web API compatibility layer for Electron IPC
       async function api(method, url, body) {
         const response = await fetch(url, {
@@ -2060,11 +2079,11 @@ export class WebServer {
             };
             
             window.wsConnection.onerror = (error) => {
-              logger.warn('WebSocket error:', error);
+              console.warn('WebSocket error:', error);
             };
             
             window.wsConnection.onclose = () => {
-              logger.debug('WebSocket connection closed');
+              console.debug('WebSocket connection closed');
               // Attempt to reconnect after 5 seconds
               setTimeout(() => {
                 window.wsConnection = null;

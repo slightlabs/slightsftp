@@ -69,6 +69,34 @@ describe('Web GUI IPC shim (WebServer.injectWebAPI)', () => {
     expect(unmapped).toEqual([]);
   });
 
+  test('the browser script never calls the server-side logger (it does not exist in the page)', () => {
+    const { WebServer } = require('../web-server');
+    const injected: string = WebServer.prototype['injectWebAPI'].call(
+      {}, '<html><head></head><body><script src="renderer.js"></script></body></html>', true
+    );
+    expect(injected).toContain('window.ipcRenderer = {');
+    expect(injected).toContain('WebSocket');
+    expect(injected).not.toMatch(/\blogger\./);
+  });
+
+  test('an ended sign-in (401 from the API) leaves the page instead of failing every call', async () => {
+    const navigation = jest.spyOn(console, 'error').mockImplementation(() => undefined); // jsdom: "navigation not implemented"
+    try {
+      fetchMock.mockImplementation(async () => ({ ok: false, status: 401, json: async () => ({ error: 'Authentication required' }) }));
+      const outcome = await Promise.race([
+        ipc().invoke('get-all-users').then(() => 'resolved', () => 'rejected'),
+        new Promise(r => setTimeout(() => r('pending'), 200)),
+      ]);
+      expect(outcome).toBe('pending');
+
+      // a wrong password on the login page is an ordinary answer, not an ended session
+      const login = await ipc().invoke('authenticate-user', 'admin', 'wrong');
+      expect(login).toMatchObject({ success: false, error: 'Authentication required' });
+    } finally {
+      navigation.mockRestore();
+    }
+  });
+
   test('rejects channels that do not exist', async () => {
     await expect(ipc().invoke('format-disk')).rejects.toThrow('Unknown IPC channel: format-disk');
   });

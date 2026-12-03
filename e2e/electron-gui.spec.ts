@@ -218,6 +218,67 @@ test('S3 and Azure Blob connections made in the desktop app serve SFTP traffic',
   }
 });
 
+/** Answer the next native open / save dialogs in the main process, as a user picking files would. */
+async function answerNativeDialogs(answers: { open?: string; save?: string }): Promise<void> {
+  await app.evaluate(({ dialog }, a) => {
+    (dialog as any).showOpenDialog = async () => (a.open ? { canceled: false, filePaths: [a.open] } : { canceled: true, filePaths: [] });
+    (dialog as any).showSaveDialog = async () => (a.save ? { canceled: false, filePath: a.save } : { canceled: true });
+  }, answers);
+}
+
+test('native dialogs: Browse picks a folder, and files, backups and the log are saved where the user chooses', async () => {
+  const waitForDialog = async (pattern: RegExp) => expect.poll(() => dialogs.some(m => pattern.test(m))).toBe(true);
+
+  // Browse... in the virtual-path dialog opens the system folder picker
+  const picked = path.join(workDir, 'picked-folder');
+  fs.mkdirSync(picked);
+  await answerNativeDialogs({ open: picked });
+  await nav('users');
+  await dashboard.locator('#users-table tbody tr', { hasText: 'desk' }).getByRole('button', { name: 'Edit' }).click();
+  await dashboard.locator('#editUserModal').getByRole('button', { name: 'Add Virtual Path' }).click();
+  await dashboard.locator('#vpBrowseBtn').click();
+  await expect(dashboard.locator('#vpRealPath')).toHaveValue(picked);
+  await dashboard.locator('#virtualPathForm').getByRole('button', { name: 'Cancel' }).click();
+  await dashboard.locator('#editUserModal .close-btn').click();
+
+  // Files panel: Download saves a copy where the user chose
+  const savedFile = path.join(workDir, 'saved-hello.txt');
+  await answerNativeDialogs({ save: savedFile });
+  await nav('files');
+  await dashboard.selectOption('#fileBrowserUser', 'desk');
+  await dashboard.locator('#fileList .file-item', { hasText: 'hello.txt' }).getByRole('button', { name: 'Download' }).click();
+  await waitForDialog(new RegExp(`File downloaded to: ${savedFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  expect(fs.readFileSync(savedFile, 'utf8')).toBe('from the desktop test');
+
+  // Security: an encrypted backup is saved to the chosen file and can be restored from it
+  const backupFile = path.join(workDir, 'desktop-backup.json');
+  await answerNativeDialogs({ save: backupFile, open: backupFile });
+  await nav('security');
+  await dashboard.fill('#backupPassphrase', 'Desk-Backup-1');
+  await dashboard.getByRole('button', { name: 'Download backup' }).click();
+  await waitForDialog(/Backup saved to .*desktop-backup\.json \(encrypted\)/);
+  expect(JSON.parse(fs.readFileSync(backupFile, 'utf8')).format).toBe('slightsftp-backup-encrypted');
+  await dashboard.getByRole('button', { name: 'Restore from backup…' }).click();
+  await waitForDialog(/Restored 2 user\(s\) and \d+ listener\(s\)/);
+
+  // cancelling the save dialog writes nothing and says nothing
+  const before = dialogs.length;
+  await answerNativeDialogs({});
+  await dashboard.getByRole('button', { name: 'Download backup' }).click();
+  await dashboard.waitForTimeout(500);
+  expect(dialogs.slice(before).filter(m => /Backup saved/.test(m))).toEqual([]);
+
+  // Activity Log: Save writes a CSV file
+  const csvFile = path.join(workDir, 'activity.csv');
+  await answerNativeDialogs({ save: csvFile });
+  await nav('activity');
+  await dashboard.getByRole('button', { name: '💾 Save' }).click();
+  await waitForDialog(/Activity log saved successfully/);
+  const csv = fs.readFileSync(csvFile, 'utf8');
+  expect(csv.split('\n')[0]).toBe('Timestamp,Listener,Username,Action,Path,Success,Bytes,SHA256');
+  expect(csv).toContain('desk');
+});
+
 test('Logout returns to the login window; the dashboard is closed', async () => {
   dialogs.length = 0;
   const loginPromise = app.waitForEvent('window', { predicate: w => w.url().endsWith('login.html') });

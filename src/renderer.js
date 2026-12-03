@@ -254,6 +254,9 @@ function toggleTheme() {
 async function logout() {
   const confirmed = confirm('Are you sure you want to logout?');
   if (confirmed) {
+    // stop polling first: once the session ends, a refresh would only fail
+    [dashboardRefreshInterval, sessionsRefreshInterval, activityChartInterval].forEach(t => t && clearInterval(t));
+    dashboardRefreshInterval = sessionsRefreshInterval = activityChartInterval = null;
     try {
       await ipcRenderer.invoke('logout');
     } catch (error) {
@@ -2008,7 +2011,7 @@ async function showLogSettingsModal() {
   const stats = await ipcRenderer.invoke('get-old-logs-stats', parseInt(settings.logRetentionDays || '30'));
   document.getElementById('oldLogsStatus').innerHTML = 
     `Found <strong>${stats.count}</strong> log(s) older than ${settings.logRetentionDays || '30'} days` +
-    (stats.count > 0 ? ' (will be cleaned up automatically on next startup)' : '');
+    (stats.count > 0 ? ' (they are cleaned up automatically within a day, or now with Cleanup Now)' : '');
   
   showModal('logSettingsModal');
 }

@@ -27,6 +27,28 @@ Every change ships with tests. Integration tests start real listeners on free po
 suite runs in parallel and leaves nothing behind. The S3 and Azure backends are tested
 against in-process fakes, and in CI also against real S3 (`adobe/s3mock`) and Azurite.
 
+### GUI tests (Playwright)
+
+Every screen is covered by tests that click through it the way a user does, and then
+check the result with real SFTP / FTP clients, downloads or the file system:
+
+| Spec | Covers |
+| --- | --- |
+| `e2e/web-gui.spec.ts` | Sign-in, listeners, users and permissions, sessions, files, activity log |
+| `e2e/admin-setup.spec.ts` | Setup wizard, admin two-factor sign-in, read-only users, ended sign-ins |
+| `e2e/admin-security.spec.ts` | Brute-force bans, LDAP, protocol security, backup / restore, scheduled backups, API tokens, audit export |
+| `e2e/admin-ops.spec.ts` | Dashboard, FTP / FTPS listeners, SSH keys, IP restrictions, quotas, webhooks, recycle bin, shared links, activity-log tools |
+| `e2e/cloud.spec.ts` | Cloud storage (S3) in the admin GUI and the portal |
+| `e2e/portal.spec.ts` | The file portal (`/files`) and share-link pages (`/s/…`) |
+| `e2e/electron-gui.spec.ts` | The desktop app, including its native file dialogs |
+
+The browser specs share the helpers in `e2e/helpers.ts`: `seedAndStart()` seeds a
+database and starts `dist/web-only.js` on a free port, `signInAdmin()` opens a signed-in
+admin page, and `DialogLog` records and answers `alert` / `confirm` / `prompt`. A spec
+fails on any uncaught page error. Run a single file with
+`npx playwright test e2e/admin-ops.spec.ts` (after `npm run build`); on a headless Linux
+machine run the Electron spec under `xvfb-run`.
+
 ## Layout
 
 | Path | What |

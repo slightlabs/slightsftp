@@ -1300,5 +1300,21 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       await flush();
       expect(calls('logout')).toHaveLength(1);
     });
+
+    test('stops the background refreshes, which would only fail once the session has ended', async () => {
+      await openPanel('dashboard');
+      await openPanel('sessions');
+      ipcRenderer.invoke.mockClear();
+      jest.advanceTimersByTime(6000);
+      await flush();
+      expect(calls('get-all-listener-statuses').length + calls('get-active-sessions').length).toBeGreaterThan(0);
+
+      buttonByText(document.body, 'Logout').click();
+      await flush();
+      ipcRenderer.invoke.mockClear();
+      jest.advanceTimersByTime(30_000);
+      await flush();
+      expect(ipcRenderer.invoke.mock.calls.map(([c]) => c)).toEqual([]);
+    });
   });
 });

@@ -20,7 +20,8 @@ const row = (name: string) => page.locator('#rows .row', { has: page.locator('.n
 test.beforeAll(async ({ browser }) => {
   workDir = makeTempDir('portal');
   home = path.join(workDir, 'home');
-  fs.mkdirSync(path.join(home, 'docs'), { recursive: true });
+  fs.mkdirSync(path.join(home, 'docs', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'docs', 'sub', 'inner.txt'), 'deep inside the shared folder');
   fs.writeFileSync(path.join(home, 'welcome.txt'), 'hi from the portal');
   fs.writeFileSync(path.join(home, '<img src=x onerror="window.__pwned=1">.txt'), 'x');
 
@@ -29,7 +30,7 @@ test.beforeAll(async ({ browser }) => {
   const db = new DatabaseManager(path.join(workDir, 'config.db'));
   await db.init();
   db.createUser({ username: 'admin', password: 'Admin-Pass-1', passwordEnabled: true, guiEnabled: true });
-  const id = db.createUser({ username: 'pam', password: 'Temp-Pass-1', passwordEnabled: true, guiEnabled: false, portalEnabled: true, mustChangePassword: true });
+  const id = db.createUser({ username: 'pam', password: 'Temp-Pass-1', passwordEnabled: true, guiEnabled: false, portalEnabled: true, mustChangePassword: true, quotaBytes: 50 * 1024 * 1024 });
   db.addVirtualPath({ userId: id, virtualPath: '/', localPath: home, canRead: true, canWrite: true, canAppend: true, canDelete: true, canList: true, canCreateDir: true, canRename: true, applyToSubdirs: true });
   // a user without a "/" mapping: their folder sits two levels down
   fs.mkdirSync(path.join(workDir, 'p2024'));
@@ -263,6 +264,73 @@ test('turns on two-factor sign-in and then needs a code to sign in', async () =>
   await page.fill('#totp', totp(secret, Date.now() + 30_000)); // next step: the setup code was consumed
   await page.click('#loginBtn');
   await expect(page.locator('#who')).toHaveText('pam');
+});
+
+test('shows the storage used against the quota', async () => {
+  await expect(page.locator('#usage')).toHaveText(/^[\d.]+ (B|KB) of 50(\.0)? MB used$/);
+});
+
+test('deleted files go to the recycle bin and can be restored from it', async () => {
+  await page.locator('#fileInput').setInputFiles([{ name: 'oops.txt', mimeType: 'text/plain', buffer: Buffer.from('keep me') }]);
+  await expect(row('oops.txt')).toBeVisible();
+  page.once('dialog', d => d.accept());
+  await row('oops.txt').getByRole('button', { name: 'Delete' }).click();
+  await expect(row('oops.txt')).toHaveCount(0);
+
+  await page.click('#trashBtn');
+  await expect(page.locator('#trashDialog')).toBeVisible();
+  const item = page.locator('#trashList .item', { hasText: '/oops.txt' });
+  await expect(item).toContainText('deleted');
+  await item.getByRole('button', { name: 'Restore' }).click();
+  await expect(page.locator('#toast')).toContainText('Restored');
+  await expect(item).toHaveCount(0);
+  await page.click('#trashClose');
+  await expect(row('oops.txt')).toBeVisible();
+  expect(fs.readFileSync(path.join(home, 'oops.txt'), 'utf8')).toBe('keep me');
+});
+
+test('a folder link lets a visitor open subfolders and download from them', async ({ browser }) => {
+  await row('docs').getByRole('button', { name: 'Share' }).click();
+  await expect(page.locator('#shareDialog')).toBeVisible();
+  await page.click('#shareCreate');
+  await expect(page.locator('#shareLink')).toHaveValue(/\/s\//);
+  const url = await page.locator('#shareLink').inputValue();
+  await page.click('#shareClose');
+
+  const visitor = await (await browser.newContext({ acceptDownloads: true })).newPage();
+  await visitor.goto(url);
+  await expect(visitor.locator('#folderName')).toHaveText('docs');
+  await expect(visitor.locator('#folderMeta')).toContainText('Shared by pam');
+  await visitor.locator('#folderList .item', { hasText: 'sub' }).locator('.n button').click();
+  await expect(visitor.locator('#crumbs')).toContainText('sub');
+  const pending = visitor.waitForEvent('download');
+  await visitor.locator('#folderList .item', { hasText: 'inner.txt' }).getByRole('button', { name: 'Download' }).click();
+  expect(fs.readFileSync((await (await pending).path())!, 'utf8')).toBe('deep inside the shared folder');
+  await visitor.locator('#crumbs button', { hasText: 'docs' }).click();
+  await expect(visitor.locator('#folderList')).toContainText('invoice.pdf');
+  await visitor.context().close();
+});
+
+test('a link with a download limit stops working after the last download', async ({ browser }) => {
+  await row('welcome.txt').getByRole('button', { name: 'Share' }).click();
+  await page.fill('#shareLimit', '1');
+  await page.fill('#sharePassword', '');
+  await page.click('#shareCreate');
+  await expect(page.locator('#shareLink')).toHaveValue(/\/s\//);
+  const url = await page.locator('#shareLink').inputValue();
+  await page.click('#shareClose');
+
+  const visitor = await (await browser.newContext({ acceptDownloads: true })).newPage();
+  await visitor.goto(url);
+  await expect(visitor.locator('#fileMeta')).toContainText('1 download left');
+  const pending = visitor.waitForEvent('download');
+  await visitor.click('#fileDownload');
+  await (await pending).path();
+  await visitor.reload();
+  await expect(visitor.locator('#errorTitle')).toBeVisible();
+  await expect(visitor.locator('#errorText')).not.toBeEmpty();
+  await expect(visitor.locator('#fileDownload')).toBeHidden();
+  await visitor.context().close();
 });
 
 test('signs out', async () => {

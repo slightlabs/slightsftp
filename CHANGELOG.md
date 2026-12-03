@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Web admin GUI: when the live-update connection dropped (for example while the server
+  restarted), it stopped for good until the page was reloaded, because the page called a
+  logger that only exists on the server.
+- Web admin GUI: a page whose sign-in has ended (logged out, expired, password changed
+  elsewhere, user deleted) now goes back to the sign-in page. It used to keep refreshing,
+  with every refresh failing.
+- Logging out no longer leaves background refreshes running.
+- The Activity Log settings say correctly that old entries are purged once a day as well as
+  at startup.
+
+### Tests
+- Complete GUI test suite: new Playwright specs for the setup wizard, two-factor sign-in,
+  read-only users, every Security section (bans, LDAP, protocol security, backup and
+  restore, scheduled backups, API tokens, audit export), the dashboard, FTP / FTPS
+  listeners, SSH keys, IP restrictions, quotas, webhooks, the recycle bin, shared links and
+  the activity-log tools. The portal tests add the recycle bin, quota display, folder links
+  and download limits; the desktop tests add the native file dialogs. 81 GUI tests in all.
+
 ## v1.9.1 — 2026-12-03
 
 ### Dependencies
