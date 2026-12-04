@@ -196,7 +196,7 @@ jobs:
           for tag in ${TAGS}; do images="$images ${tag}@${DIGEST}"; done
           cosign sign --yes $images
 
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.push.outputs.digest }}
@@ -231,7 +231,7 @@ jobs:
         run: ls -R
 
       - name: Attest build provenance of the installers
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             windows-installer/*.msi
