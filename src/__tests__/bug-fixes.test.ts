@@ -586,10 +586,9 @@ describe('requests take effect in the order the SFTP spec requires', () => {
     await server.start();
   });
 
-  afterEach(async () => {
-    jest.restoreAllMocks();
-    await server.stop();
-  });
+  // (not jest.restoreAllMocks: it would also reset the fake filesystem the
+  // whole file shares, and the next server could no longer load its host key)
+  afterEach(async () => { await server.stop(); });
 
   test('a WRITE overlapping one still in flight waits for it; a disjoint one does not', async () => {
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
@@ -700,5 +699,6 @@ describe('requests take effect in the order the SFTP spec requires', () => {
     await flush();
     expect(statted()).toEqual(['/tmp/a.txt', '/tmp/b.txt', '/tmp/newdir']);
     expect((sftp.status as jest.Mock).mock.calls.find(([id]: any[]) => id === 3)?.[1]).toBe(0);
+    mkdir.mockRestore();
   });
 });
