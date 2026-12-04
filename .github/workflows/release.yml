@@ -20,7 +20,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -65,7 +65,7 @@ jobs:
     
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Sync package version with tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -153,7 +153,7 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: docker/setup-buildx-action@v4
 
@@ -209,7 +209,7 @@ jobs:
 
     steps:
       - name: Checkout code (for the SBOM)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
         with:
