@@ -16,6 +16,7 @@ jest.setTimeout(30000);
 
 describe('portal and share-link fixes', () => {
   let dir: string;
+  let prevCertDir: string | undefined;
   let db: DatabaseManager;
   let web: WebServer;
   let base: string;
@@ -31,6 +32,7 @@ describe('portal and share-link fixes', () => {
 
   beforeAll(async () => {
     dir = makeTempDir('portal-share-fixes');
+    prevCertDir = process.env.SLIGHTSFTP_CERT_DIR;
     process.env.SLIGHTSFTP_CERT_DIR = dir;
     home = path.join(dir, 'home');
     fs.mkdirSync(path.join(home, 'sub', 'deeper'), { recursive: true });
@@ -65,6 +67,8 @@ describe('portal and share-link fixes', () => {
   afterAll(async () => {
     await web.stop();
     db.close();
+    if (prevCertDir === undefined) delete process.env.SLIGHTSFTP_CERT_DIR;
+    else process.env.SLIGHTSFTP_CERT_DIR = prevCertDir;
     removeDir(dir);
   });
 
