@@ -77,6 +77,7 @@ describe('path-utils: matching, virtual folders and reach', () => {
 
 describe('SFTP and FTP enforce the same permission semantics', () => {
   let dir: string;
+  let prevCertDir: string | undefined;
   let db: DatabaseManager;
   let sftp: SFTPServer;
   let ftp: FTPServer;
@@ -112,6 +113,7 @@ describe('SFTP and FTP enforce the same permission semantics', () => {
 
   beforeAll(async () => {
     dir = makeTempDir('permission-semantics');
+    prevCertDir = process.env.SLIGHTSFTP_CERT_DIR;
     process.env.SLIGHTSFTP_CERT_DIR = dir;
     db = new DatabaseManager(path.join(dir, 'config.db'));
     await db.init();
@@ -139,6 +141,8 @@ describe('SFTP and FTP enforce the same permission semantics', () => {
     await sftp.stop();
     await ftp.stop();
     db.close();
+    if (prevCertDir === undefined) delete process.env.SLIGHTSFTP_CERT_DIR;
+    else process.env.SLIGHTSFTP_CERT_DIR = prevCertDir;
     removeDir(dir);
   });
 

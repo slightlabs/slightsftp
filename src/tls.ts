@@ -123,10 +123,14 @@ export function loadOrCreateHostKey(dir: string = certificateDir): Buffer {
   const cachedKey = hostKeyCache.get(file);
   if (cachedKey) return cachedKey;
 
-  let pem: string;
-  if (fs.existsSync(file)) {
+  let pem: string | null = null;
+  try {
     pem = fs.readFileSync(file, 'utf8');
-  } else {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+
+  if (pem === null) {
     pem = crypto.generateKeyPairSync('rsa', {
       modulusLength: 3072,
       publicKeyEncoding: { type: 'spki', format: 'pem' },
