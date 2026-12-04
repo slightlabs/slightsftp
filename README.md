@@ -80,3 +80,9 @@ Everything is configured in the GUI and stored in a SQLite database, `config.db`
 its secrets encrypted by the master key in `secret.key` next to it — back up both, or use
 the built-in (scheduled, passphrase-encrypted) backups. See the
 [configuration guide](https://slightlabs.github.io/slightsftp/configuration.html).
+
+## Support the project
+
+If SLightSFTP is useful to you, you can support its development through
+[GitHub Sponsors](https://github.com/sponsors/sujithsuranga) or
+[Buy Me a Coffee](https://buymeacoffee.com/sujithsuranga).

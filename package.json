@@ -43,6 +43,10 @@
     "email": "sujithsg@gmail.com"
   },
   "license": "MIT",
+  "funding": [
+    "https://github.com/sponsors/sujithsuranga",
+    "https://buymeacoffee.com/sujithsuranga"
+  ],
   "build": {
     "appId": "com.slightsftp.app",
     "productName": "SLightSFTP",
