@@ -1,6 +1,6 @@
 {
   "name": "slightsftp",
-  "version": "1.10.1",
+  "version": "1.11.0",
   "description": "Multi-user FTP/SFTP server with GUI management",
   "main": "dist/main.js",
   "engines": {

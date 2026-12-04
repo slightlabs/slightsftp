@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.11.0 — 2026-12-05
 
 ### Performance
 - FTP commands and deletes no longer block the server: FTP path checks (including the
