@@ -8,7 +8,7 @@ import * as ftp from 'basic-ftp';
 import { DatabaseManager } from '../database';
 import { ServerManager } from '../server-manager';
 import { WebServer } from '../web-server';
-import { deleteFile, purgeExpired, purgeItem, recycleSettings, restoreItem, saveRecycleSettings } from '../recycle-bin';
+import { deleteFile, deleteFileAsync, purgeExpired, purgeItem, recycleSettings, restoreItem, saveRecycleSettings } from '../recycle-bin';
 import { getQuotaManager } from '../quota';
 import { getFreePort, makeTempDir, removeDir, waitFor, FULL_VPATH_PERMS } from './helpers/test-env';
 
@@ -93,6 +93,24 @@ describe('recycle bin', () => {
     expect(fs.existsSync(file)).toBe(false);
     expect(db.listTrashItems()).toEqual([]);
     saveRecycleSettings(db, { enabled: true });
+  });
+
+  test('deleteFileAsync: trashes like deleteFile, deletes when the bin is off, and fails on a missing file', async () => {
+    const kept = path.join(root, 'async-kept.txt');
+    fs.writeFileSync(kept, 'k');
+    expect(await deleteFileAsync(db, 'ann', '/async-kept.txt', kept)).toBe('trashed');
+    expect(fs.existsSync(kept)).toBe(false);
+    expect(db.listTrashItems().some(i => i.virtualPath === '/async-kept.txt')).toBe(true);
+    saveRecycleSettings(db, { enabled: false });
+    try {
+      const gone = path.join(root, 'async-gone.txt');
+      fs.writeFileSync(gone, 'g');
+      expect(await deleteFileAsync(db, 'ann', '/async-gone.txt', gone)).toBe('deleted');
+      expect(fs.existsSync(gone)).toBe(false);
+    } finally {
+      saveRecycleSettings(db, { enabled: true });
+    }
+    await expect(deleteFileAsync(db, 'ann', '/nope', path.join(root, 'nope-async'))).rejects.toThrow();
   });
 
   test('a missing file is still an error', () => {

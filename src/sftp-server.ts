@@ -11,7 +11,7 @@ import { findAuthorizedKey, parseAuthorizedKeys } from './authorized-keys';
 import { UploadHasher, uploadChecksum, uploadHasher } from './checksum';
 import { getQuotaManager } from './quota';
 import { getLimiter } from './bandwidth';
-import { deleteFile } from './recycle-bin';
+import { deleteFileAsync } from './recycle-bin';
 import { verifyUserPassword } from './credentials';
 import { maxConnections, preAuthTimeoutMs } from './connection-limits';
 import { FORCE_CLOSE_AFTER_MS, waitUntilIdle } from './drain';
@@ -1131,7 +1131,7 @@ export class SFTPServer extends EventEmitter {
                     return;
                   }
                   try {
-                    const outcome = deleteFile(this.db, username!, filePath, realPath);
+                    const outcome = await deleteFileAsync(this.db, username!, filePath, realPath);
                     logActivity(outcome === 'trashed' ? 'REMOVE (to recycle bin)' : 'REMOVE', filePath, true);
                     quota.invalidate(username!);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
@@ -1232,7 +1232,7 @@ export class SFTPServer extends EventEmitter {
                       && await realpathOf(realOldPath) === await realpathOf(realNewPath);
                     if (target && !sameFile) {
                       if (target.isDirectory() || !checkPermission('canDelete', newPath)) return refuseReplace();
-                      const outcome = deleteFile(this.db, username!, normalizeClientPath(newPath), realNewPath);
+                      const outcome = await deleteFileAsync(this.db, username!, normalizeClientPath(newPath), realNewPath);
                       logActivity(outcome === 'trashed' ? 'REMOVE (replaced by rename, to recycle bin)' : 'REMOVE (replaced by rename)', newPath, true);
                       quota.invalidate(username!);
                     }

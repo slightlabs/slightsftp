@@ -23,7 +23,7 @@ import { beginTotpSetup, checkSecondFactor, confirmTotpSetup, disableTotp } from
 import { QuotaExceededError, getQuotaManager, quotaLimiter } from './quota';
 import { getLimiter, sendFileThrottled, throttle } from './bandwidth';
 import { isDirectoryUser, verifyUserPassword } from './credentials';
-import { deleteFile, purgeItem, restoreItem } from './recycle-bin';
+import { deleteFileAsync, purgeItem, restoreItem } from './recycle-bin';
 import { checksumsEnabled } from './checksum';
 import { cloudPath, cloudTarget, isCloudPath, parentKey, parseCloudPath, receiveCloudFile, sendCloudFile } from './cloud-storage';
 
@@ -428,7 +428,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     if (stat.isDirectory()) {
       await fs.promises.rmdir(target.localPath);
     } else {
-      deleteFile(db, user.username, target.virtual, target.localPath);
+      await deleteFileAsync(db, user.username, target.virtual, target.localPath);
     }
     getQuotaManager(db).invalidate(user.username);
     options.logActivity(user.username, 'PORTAL_DELETE', target.virtual, true);

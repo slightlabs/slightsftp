@@ -9,7 +9,7 @@ import { getServerCertificate } from './tls';
 import { UploadHasher, uploadChecksum, uploadHasher } from './checksum';
 import { QuotaExceededError, QuotaManager, getQuotaManager } from './quota';
 import { RateLimiter, getLimiter } from './bandwidth';
-import { deleteFile } from './recycle-bin';
+import { deleteFileAsync } from './recycle-bin';
 import { verifyUserPassword } from './credentials';
 import { maxConnections, passiveAddressResolver } from './connection-limits';
 import { waitUntilIdle } from './drain';
@@ -17,7 +17,7 @@ import { tlsServerOptions } from './crypto-policy';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
 import { SessionTransferStats, TransferDirection, TransferHandle, TransferTracker } from './transfers';
 import { Readable, Transform, Writable } from 'stream';
-import { escapesRoot, matchVirtualPath, normalizeClientPath, resolveUserPath, virtualFolderChildren, vpAllows, VpPermissionKey } from './path-utils';
+import { escapesRoot, escapesRootAsync, matchVirtualPath, normalizeClientPath, resolveCloudUserPath, resolveUserPath, resolveUserPathAsync, virtualFolderChildren, vpAllows, VpPermissionKey } from './path-utils';
 import { CloudEntry, CloudTarget, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
 
 interface ClientSession {
@@ -337,6 +337,11 @@ function enforceQuota(stream: any, user: User, quota: QuotaManager, onExceeded: 
   };
 }
 
+/** fs.realpath (the JavaScript implementation, like the realpathSync it replaces), as a promise. */
+function realpathOf(p: string): Promise<string> {
+  return new Promise((resolve, reject) => fs.realpath(p, (err, real) => err ? reject(err) : resolve(real)));
+}
+
 /** Map a local file path back to the user's virtual path (for activity entries). */
 export function toVirtualPath(virtualPaths: Array<{ virtualPath: string; localPath: string }>, localPath: string): string {
   const resolved = path.resolve(localPath);
@@ -451,6 +456,8 @@ export class CustomFileSystem extends FileSystem {
   private track?: (path: string, direction: TransferDirection) => TransferHandle;
   /** hashers of fresh local uploads, by local path, until the STOR logger takes them */
   private hashers = new Map<string, UploadHasher>();
+  /** real paths of the mapped folders, found on first use (see resolveUserPathAsync) */
+  private realRoots = new Map<string, string>();
 
   /** The hasher that saw an upload to `localPath`, if any (handed over once). */
   takeHasher(localPath: string): UploadHasher | undefined {
@@ -570,6 +577,75 @@ export class CustomFileSystem extends FileSystem {
     throw new Error('Permission denied');
   }
 
+  /*
+   * The same three mappings without blocking the event loop (the symlink
+   * checks stat every folder of the path). Every command below uses these:
+   * the synchronous ones remain for ftp-srv internals that need an answer at
+   * once.
+   */
+
+  /** _resolvePath, asynchronously. */
+  private async resolvePathAsync(inputPath: string = '.'): Promise<{ clientPath: string; fsPath: string }> {
+    const resolvedPath = inputPath.replace(/\\/g, '/');
+    const joinedPath = path.posix.normalize(path.posix.isAbsolute(resolvedPath)
+      ? resolvedPath
+      : path.posix.join('/', this.cwd, resolvedPath));
+    if (path.isAbsolute(resolvedPath)) {
+      for (const vp of this.virtualPaths) {
+        if (resolvedPath.startsWith(vp.localPath) || resolvedPath.replace(/\\/g, '/').startsWith(vp.localPath.replace(/\\/g, '/'))) {
+          return { clientPath: joinedPath.replace(/\\/g, '/'), fsPath: await this.confineAsync(resolvedPath) };
+        }
+      }
+    }
+    const best = await resolveUserPathAsync(this.virtualPaths, joinedPath, this.realRoots);
+    if (best && !isCloudPath(best.localPath)) {
+      return { clientPath: joinedPath.replace(/\\/g, '/'), fsPath: await this.confineAsync(best.localPath) };
+    }
+    this.logCallback('PATH_ESCAPE_DENIED', joinedPath, false);
+    throw new Error('Permission denied');
+  }
+
+  /** mapPath, asynchronously. */
+  private async mapPathAsync(virtualPath: string): Promise<string> {
+    const normalizedPath = virtualPath.replace(/\\/g, '/');
+    if (path.isAbsolute(virtualPath)) {
+      for (const vp of this.virtualPaths) {
+        const normalizedLocalPath = vp.localPath.replace(/\\/g, '/');
+        const normalizedVirtualPath = virtualPath.replace(/\\/g, '/');
+        if (normalizedVirtualPath.startsWith(normalizedLocalPath) ||
+            normalizedVirtualPath.startsWith(normalizedLocalPath.replace(/\//g, '\\'))) {
+          return this.confineAsync(virtualPath);
+        }
+      }
+      const rootPath = this.root as string;
+      if (rootPath && (virtualPath.startsWith(rootPath) || virtualPath.startsWith(rootPath.replace(/\\/g, '/')))) {
+        return this.confineAsync(virtualPath);
+      }
+    }
+    const virtual = path.posix.normalize(
+      normalizedPath.startsWith('/') ? normalizedPath : path.posix.join('/', (this as any).cwd || '/', normalizedPath)
+    );
+    const best = await resolveUserPathAsync(this.virtualPaths, virtual, this.realRoots);
+    if (best && !isCloudPath(best.localPath)) return this.confineAsync(best.localPath);
+    this.logCallback('PATH_ESCAPE_DENIED', virtual, false);
+    throw new Error('Permission denied');
+  }
+
+  /** confine, asynchronously. */
+  private async confineAsync(fsPath: string): Promise<string> {
+    const resolved = path.resolve(fsPath);
+    const roots = [...this.virtualPaths.map(vp => vp.localPath), this.root as string].filter(Boolean);
+    for (const rootPath of roots) {
+      const root = path.resolve(rootPath);
+      if (resolved === root || resolved.startsWith(root + path.sep)) {
+        if (await escapesRootAsync(root, resolved)) break;
+        return resolved;
+      }
+    }
+    this.logCallback('PATH_ESCAPE_DENIED', fsPath, false);
+    throw new Error('Permission denied');
+  }
+
   /** The absolute virtual path for a client path (which may be relative to the cwd). */
   private toVirtual(clientPath: string = '.'): string {
     const p = (clientPath || '.').replace(/\\/g, '/');
@@ -579,8 +655,8 @@ export class CustomFileSystem extends FileSystem {
   /** Where a path lives when it is inside a cloud virtual path (null for local paths). */
   private cloud(clientPath?: string): { target: CloudTarget; virtual: string; url: string } | null {
     const virtual = this.toVirtual(clientPath);
-    const resolved = resolveUserPath(this.virtualPaths, virtual);
-    if (!resolved || !isCloudPath(resolved.localPath)) return null;
+    const resolved = resolveCloudUserPath(this.virtualPaths, virtual);
+    if (!resolved) return null;
     return { target: cloudTarget(this.db, resolved.localPath)!, virtual, url: resolved.localPath };
   }
 
@@ -645,9 +721,12 @@ export class CustomFileSystem extends FileSystem {
       });
     }
 
-    const realPath = this.mapPath(fileName);
-    this.logCallback('GET', fileName, true);
-    return super.get(realPath);
+    return this.mapPathAsync(fileName).then(async realPath => {
+      this.logCallback('GET', fileName, true);
+      const stat: any = await fs.promises.stat(realPath);
+      stat.name = fileName;
+      return stat;
+    });
   }
 
   list(dirPath: string = '.'): Promise<any> {
@@ -673,8 +752,15 @@ export class CustomFileSystem extends FileSystem {
         });
     }
     
-    // Use parent's list method which properly returns stat objects with methods
-    return super.list(dirPath).catch((err: Error) => {
+    // stat objects (with their methods) named after each entry, as ftp-srv's own list
+    return this.resolvePathAsync(dirPath).then(async ({ fsPath }) => {
+      const names = await fs.promises.readdir(fsPath);
+      const entries = await Promise.all(names.map(name => fs.promises.stat(path.join(fsPath, name)).then(
+        (stat: any) => { stat.name = name; return stat; },
+        () => null // removed meanwhile, or a dangling symlink
+      )));
+      return entries.filter(Boolean);
+    }).catch((err: Error) => {
       this.logCallback('LIST_FAILED', dirPath, false);
       throw err;
     });
@@ -686,7 +772,14 @@ export class CustomFileSystem extends FileSystem {
       return Promise.resolve((this as any).cwd);
     }
     const cloud = this.cloud(dirPath);
-    if (!cloud) return super.chdir(dirPath);
+    if (!cloud) {
+      return this.resolvePathAsync(dirPath).then(async ({ fsPath, clientPath }) => {
+        const stat = await fs.promises.stat(fsPath);
+        if (!stat.isDirectory()) throw new Error('Not a valid directory');
+        (this as any).cwd = clientPath;
+        return clientPath;
+      });
+    }
     return cloud.target.backend.stat(cloud.target.key).then(entry => {
       if (!entry?.isDir) throw new Error('Not a valid directory');
       (this as any).cwd = cloud.virtual;
@@ -715,8 +808,13 @@ export class CustomFileSystem extends FileSystem {
     const cloud = this.cloud(fileName);
     if (cloud) return this.writeCloud(fileName, cloud, options);
 
-    const realPath = this.mapPath(fileName);
-    const existing = fs.existsSync(realPath) ? fs.statSync(realPath) : null;
+    return this.mapPathAsync(fileName).then(async realPath => {
+      const existing = await fs.promises.stat(realPath).catch(() => null);
+      return this.writeLocal(fileName, realPath, existing, options);
+    });
+  }
+
+  private writeLocal(fileName: string, realPath: string, existing: fs.Stats | null, options?: any): Promise<any> {
     if (existing?.isDirectory()) return Promise.reject(new Error('Cannot overwrite a folder'));
     if (!this.uploadAllowed(fileName, existing ? existing.size : null, options)) {
       this.logCallback('WRITE_DENIED', fileName, false);
@@ -771,10 +869,8 @@ export class CustomFileSystem extends FileSystem {
     const cloud = this.cloud(fileName);
     if (cloud) return this.readCloud(fileName, cloud, options);
 
-    const realPath = this.mapPath(fileName);
-    this.logCallback('READ', fileName, true);
-
-    return new Promise((resolve, reject) => {
+    return this.mapPathAsync(fileName).then(realPath => new Promise((resolve, reject) => {
+      this.logCallback('READ', fileName, true);
       const readStream = fs.createReadStream(realPath, options);
       countBytes(readStream, this.track?.(fileName, 'download'), 'push');
       paceStream(readStream, getLimiter(this.db, this.user, 'download'), 'download');
@@ -783,7 +879,7 @@ export class CustomFileSystem extends FileSystem {
         reject(err);
       });
       resolve({ stream: readStream });
-    });
+    }));
   }
 
   delete(fileName: string): Promise<any> {
@@ -812,38 +908,24 @@ export class CustomFileSystem extends FileSystem {
         });
     }
 
-    const realPath = this.mapPath(fileName);
-
     // logged once, after it happened (webhooks, syslog and metrics count these)
-    return new Promise((resolve, reject) => {
-      fs.stat(realPath, (err, stats) => {
-        if (err) {
-          this.logCallback('DELETE_FAILED', fileName, false);
-          return reject(err);
-        }
-
+    return this.mapPathAsync(fileName).then(async realPath => {
+      try {
+        const stats = await fs.promises.stat(realPath);
         if (stats.isDirectory()) {
-          fs.rmdir(realPath, (err) => {
-            if (err) {
-              this.logCallback('DELETE_FAILED', fileName, false);
-              return reject(err);
-            }
-            this.logCallback('DELETE', fileName, true);
-            resolve(undefined);
-          });
-        } else {
-          try {
-            const virtual = toVirtualPath(this.virtualPaths, realPath);
-            const outcome = deleteFile(this.db, this.user.username, virtual, realPath);
-            quota.invalidate(this.user.username);
-            this.logCallback(outcome === 'trashed' ? 'DELETE (to recycle bin)' : 'DELETE', fileName, true);
-            resolve(undefined);
-          } catch (err) {
-            this.logCallback('DELETE_FAILED', fileName, false);
-            reject(err);
-          }
+          await fs.promises.rmdir(realPath);
+          this.logCallback('DELETE', fileName, true);
+          return undefined;
         }
-      });
+        const virtual = toVirtualPath(this.virtualPaths, realPath);
+        const outcome = await deleteFileAsync(this.db, this.user.username, virtual, realPath);
+        quota.invalidate(this.user.username);
+        this.logCallback(outcome === 'trashed' ? 'DELETE (to recycle bin)' : 'DELETE', fileName, true);
+        return undefined;
+      } catch (err) {
+        this.logCallback('DELETE_FAILED', fileName, false);
+        throw err;
+      }
     });
   }
 
@@ -864,9 +946,7 @@ export class CustomFileSystem extends FileSystem {
       });
     }
 
-    const realPath = this.mapPath(dirPath);
-
-    return new Promise((resolve, reject) => {
+    return this.mapPathAsync(dirPath).then(realPath => new Promise((resolve, reject) => {
       fs.mkdir(realPath, { recursive: true }, (err) => {
         if (err) {
           this.logCallback('MKDIR_FAILED', dirPath, false);
@@ -875,7 +955,7 @@ export class CustomFileSystem extends FileSystem {
         this.logCallback('MKDIR', dirPath, true);
         resolve(undefined);
       });
-    });
+    }));
   }
 
   rename(fromPath: string, toPath: string): Promise<any> {
@@ -917,33 +997,36 @@ export class CustomFileSystem extends FileSystem {
       });
     }
 
-    const realFromPath = this.mapPath(fromPath);
-    const realToPath = this.mapPath(toPath);
-    const target = fs.lstatSync(realToPath, { throwIfNoEntry: false });
-    // the same file under another spelling ("a" -> "A" on Windows / macOS) is not a replacement
-    const sameFile = !!target && fs.existsSync(realFromPath) && fs.realpathSync(realFromPath) === fs.realpathSync(realToPath);
-    if (target && !sameFile) {
-      if (target.isDirectory() || !this.checkVpPermission('canDelete', toPath)) return refuseReplace();
+    return (async () => {
+      const realFromPath = await this.mapPathAsync(fromPath);
+      const realToPath = await this.mapPathAsync(toPath);
+      const target = await fs.promises.lstat(realToPath).catch((err: any) => {
+        if (err?.code === 'ENOENT') return undefined;
+        throw err;
+      });
+      // the same file under another spelling ("a" -> "A" on Windows / macOS) is not a replacement
+      const sameFile = !!target && await fs.promises.stat(realFromPath).then(() => true, () => false)
+        && await realpathOf(realFromPath) === await realpathOf(realToPath);
+      if (target && !sameFile) {
+        if (target.isDirectory() || !this.checkVpPermission('canDelete', toPath)) return refuseReplace();
+        try {
+          const outcome = await deleteFileAsync(this.db, this.user.username, toVirtualPath(this.virtualPaths, realToPath), realToPath);
+          quota.invalidate(this.user.username);
+          this.logCallback(outcome === 'trashed' ? 'DELETE (replaced by rename, to recycle bin)' : 'DELETE (replaced by rename)', toPath, true);
+        } catch (err) {
+          this.logCallback('RENAME_FAILED', label, false);
+          throw err;
+        }
+      }
       try {
-        const outcome = deleteFile(this.db, this.user.username, toVirtualPath(this.virtualPaths, realToPath), realToPath);
-        quota.invalidate(this.user.username);
-        this.logCallback(outcome === 'trashed' ? 'DELETE (replaced by rename, to recycle bin)' : 'DELETE (replaced by rename)', toPath, true);
+        await fs.promises.rename(realFromPath, realToPath);
       } catch (err) {
         this.logCallback('RENAME_FAILED', label, false);
-        return Promise.reject(err);
+        throw err;
       }
-    }
-
-    return new Promise((resolve, reject) => {
-      fs.rename(realFromPath, realToPath, (err) => {
-        if (err) {
-          this.logCallback('RENAME_FAILED', label, false);
-          return reject(err);
-        }
-        this.logCallback('RENAME', label, true);
-        resolve(undefined);
-      });
-    });
+      this.logCallback('RENAME', label, true);
+      return undefined;
+    })();
   }
 
   /**
@@ -956,8 +1039,8 @@ export class CustomFileSystem extends FileSystem {
       this.logCallback('CHMOD_DENIED', fileName, false);
       return Promise.reject(new Error('Permission denied'));
     }
-    if (!this.cloud(fileName)) this.mapPath(fileName); // refuses paths outside the user's folders
-    return Promise.resolve(undefined);
+    if (this.cloud(fileName)) return Promise.resolve(undefined);
+    return this.mapPathAsync(fileName).then(() => undefined); // refuses paths outside the user's folders
   }
 
   private async writeCloud(fileName: string, cloud: { target: CloudTarget; virtual: string; url: string }, options?: any): Promise<any> {

@@ -73,6 +73,16 @@ function resolveLexically(virtualPaths: VirtualPath[], requestedPath: string): {
   return { resolved: { virtualPath: vp, localPath }, root };
 }
 
+/**
+ * The cloud location of a virtual path, or null when the path is not inside a
+ * cloud mapping. Lexical only (no file system access): object stores have no
+ * symlinks, so this is all resolveUserPath does for them.
+ */
+export function resolveCloudUserPath(virtualPaths: VirtualPath[], requestedPath: string): ResolvedUserPath | null {
+  const lexical = resolveLexically(virtualPaths, requestedPath);
+  return lexical && isCloudPath(lexical.resolved.localPath) ? lexical.resolved : null;
+}
+
 /** "/docs/" → "/docs", "docs" → "/docs", "" → "/". */
 export function normalizeVirtualRoot(virtualPath: string): string {
   return path.posix.normalize('/' + (virtualPath || '/').replace(/\\/g, '/')).replace(/(.)\/$/, '$1');

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Performance
+- FTP commands and deletes no longer block the server: FTP path checks (including the
+  symlink checks on every command), uploads, renames and listings, and moving files to the
+  recycle bin (SFTP, FTP and the portal) now run on Node's I/O thread pool.
+
 ## v1.10.1 — 2026-12-05
 
 ### Fixed

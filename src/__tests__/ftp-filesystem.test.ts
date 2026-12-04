@@ -27,7 +27,7 @@ jest.mock('ftp-srv', () => {
 });
 
 // deletes go through the recycle bin; its behaviour is covered in recycle-bin.test.ts
-jest.mock('../recycle-bin', () => ({ deleteFile: jest.fn(() => 'deleted') }));
+jest.mock('../recycle-bin', () => ({ deleteFileAsync: jest.fn(async () => 'deleted') }));
 
 jest.mock('fs', () => {
   const real = jest.requireActual('fs');
@@ -41,7 +41,15 @@ jest.mock('fs', () => {
     chmod: jest.fn(),
     createWriteStream: jest.fn(),
     createReadStream: jest.fn(),
-    promises: { ...real.promises, stat: jest.fn(), readdir: jest.fn() },
+    promises: {
+      ...real.promises,
+      stat: jest.fn(),
+      readdir: jest.fn(async () => []),
+      rmdir: jest.fn(),
+      rename: jest.fn(),
+      // nothing exists at a rename's target unless a test says so
+      lstat: jest.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
+    },
   };
 });
 
@@ -195,23 +203,23 @@ describe('CustomFileSystem', () => {
   describe('File operations', () => {
     test('delete() unlinks a file', async () => {
       const { cfs, logCb } = makeFs();
-      const statMock = jest.fn((_p: any, cb: any) => cb(null, { isDirectory: () => false }));
-      (fs.stat as unknown as jest.Mock).mockImplementation(statMock);
+      (fs.promises.stat as jest.Mock).mockResolvedValue({ isDirectory: () => false });
       await cfs.delete('/file.txt');
       expect(logCb).toHaveBeenCalledWith('DELETE', '/file.txt', true);
-      expect(require('../recycle-bin').deleteFile).toHaveBeenCalledWith(expect.anything(), expect.any(String), expect.any(String), expect.stringContaining('file.txt'));
+      expect(require('../recycle-bin').deleteFileAsync).toHaveBeenCalledWith(expect.anything(), expect.any(String), expect.any(String), expect.stringContaining('file.txt'));
     });
 
     test('delete() rmdirs a directory', async () => {
       const { cfs } = makeFs();
-      (fs.stat as unknown as jest.Mock).mockImplementation((_p: any, cb: any) => cb(null, { isDirectory: () => true }));
-      (fs.rmdir as unknown as jest.Mock).mockImplementation((_p: any, cb: any) => cb(null));
+      (fs.promises.stat as jest.Mock).mockResolvedValue({ isDirectory: () => true });
+      (fs.promises.rmdir as jest.Mock).mockResolvedValue(undefined);
       await cfs.delete('/emptydir');
+      expect(fs.promises.rmdir).toHaveBeenCalledWith(expect.stringContaining('emptydir'));
     });
 
     test('delete() propagates stat error', async () => {
       const { cfs, logCb } = makeFs();
-      (fs.stat as unknown as jest.Mock).mockImplementation((_p: any, cb: any) => cb(new Error('ENOENT')));
+      (fs.promises.stat as jest.Mock).mockRejectedValue(new Error('ENOENT'));
       await expect(cfs.delete('/missing.txt')).rejects.toThrow('ENOENT');
       expect(logCb).toHaveBeenCalledWith('DELETE_FAILED', '/missing.txt', false);
     });
@@ -232,14 +240,14 @@ describe('CustomFileSystem', () => {
 
     test('rename() renames file', async () => {
       const { cfs, logCb } = makeFs();
-      (fs.rename as unknown as jest.Mock).mockImplementation((_a: any, _b: any, cb: any) => cb(null));
+      (fs.promises.rename as jest.Mock).mockResolvedValue(undefined);
       await cfs.rename('/old.txt', '/new.txt');
       expect(logCb).toHaveBeenCalledWith('RENAME', '/old.txt -> /new.txt', true);
     });
 
     test('rename() propagates error', async () => {
       const { cfs, logCb } = makeFs();
-      (fs.rename as unknown as jest.Mock).mockImplementation((_a: any, _b: any, cb: any) => cb(new Error('ENOENT')));
+      (fs.promises.rename as jest.Mock).mockRejectedValue(new Error('ENOENT'));
       await expect(cfs.rename('/missing.txt', '/new.txt')).rejects.toThrow('ENOENT');
       expect(logCb).toHaveBeenCalledWith('RENAME_FAILED', '/missing.txt -> /new.txt', false);
     });

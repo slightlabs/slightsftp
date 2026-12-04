@@ -86,6 +86,46 @@ export function deleteFile(db: DatabaseManager, username: string, virtualPath: s
   return 'deleted';
 }
 
+/** moveFile without blocking the event loop */
+async function moveFileAsync(from: string, to: string): Promise<void> {
+  try {
+    await fs.promises.rename(from, to);
+  } catch (err: any) {
+    if (err.code !== 'EXDEV') throw err;
+    await fs.promises.copyFile(from, to);
+    await fs.promises.unlink(from);
+  }
+}
+
+/**
+ * deleteFile without blocking the event loop (same rules, same outcome), for
+ * the file servers and the portal, where a slow disk must not stall everyone.
+ */
+export async function deleteFileAsync(db: DatabaseManager, username: string, virtualPath: string, localPath: string): Promise<'trashed' | 'deleted'> {
+  let settings: RecycleSettings;
+  try {
+    settings = recycleSettings(db);
+  } catch {
+    settings = { enabled: false, retentionDays: 30 };
+  }
+  if (settings.enabled) {
+    try {
+      const size = (await fs.promises.stat(localPath)).size;
+      const folder = path.join(trashDir(db), crypto.randomBytes(8).toString('hex'));
+      await fs.promises.mkdir(folder, { recursive: true });
+      const target = path.join(folder, path.basename(localPath));
+      await moveFileAsync(localPath, target);
+      db.addTrashItem({ username, virtualPath, originalPath: path.resolve(localPath), trashPath: target, size });
+      return 'trashed';
+    } catch (err: any) {
+      if (err?.code === 'ENOENT' && !(await fs.promises.stat(localPath).then(() => true, () => false))) throw err;
+      logger.warn(`Recycle bin unavailable (${err?.message}); deleting ${localPath} permanently`);
+    }
+  }
+  await fs.promises.unlink(localPath);
+  return 'deleted';
+}
+
 /** Put an item back where it was ("name (restored).ext" if that name is taken). */
 export function restoreItem(db: DatabaseManager, item: TrashItem): string {
   if (!fs.existsSync(item.trashPath)) {
