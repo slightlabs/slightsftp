@@ -68,6 +68,48 @@ interface CloudFile {
   download?: StagedDownload;
 }
 
+/**
+ * A file the client has open. Reads and writes run on libuv's thread pool;
+ * `pending` counts those in flight so the fd is never closed (and its number
+ * handed to another open) underneath them.
+ */
+interface OpenFile {
+  path: string;
+  localPath: string;
+  write: boolean;
+  appendOnly?: boolean;
+  bytes: number;
+  end: number;
+  live: TransferHandle;
+  cloud?: CloudFile;
+  pending: number;
+  drained: Array<() => void>;
+}
+
+/** Run an fs call on an open file's fd, counted in `pending`. */
+function onFd<T>(open: OpenFile, op: (done: (err: NodeJS.ErrnoException | null, value?: T) => void) => void): Promise<T> {
+  open.pending++;
+  return new Promise<T>((resolve, reject) => op((err, value) => {
+    if (--open.pending === 0) open.drained.splice(0).forEach(fn => fn());
+    if (err) reject(err);
+    else resolve(value as T);
+  }));
+}
+
+/** Resolves once no fs call is in flight on the file. */
+function whenIdle(open: OpenFile): Promise<void> {
+  return open.pending === 0 ? Promise.resolve() : new Promise(resolve => open.drained.push(resolve));
+}
+
+/**
+ * Longest READ answered, as OpenSSH's sftp-server does: the client chooses the
+ * length (up to 4 GB) and a short read is legal, so larger requests get less.
+ */
+const MAX_READ_LENGTH = 256 * 1024 - 1024;
+
+/** Directory entries sent per READDIR reply (clients ask until EOF). */
+const READDIR_PAGE = 128;
+
 function withCloud<T>(db: DatabaseManager, localPath: string, fn: (t: CloudTarget) => Promise<T>): Promise<T> {
   return Promise.resolve().then(() => fn(cloudTarget(db, localPath)!));
 }
@@ -137,7 +179,8 @@ export class SFTPServer extends EventEmitter {
   private listener: Listener;
   private db: DatabaseManager;
   private hostKeys: Buffer[] = [];
-  private dirHandles: Map<string, { path: string; files: string[]; entries?: CloudEntry[]; sentAll: boolean; client: any }> | null = null;
+  /** files: names still to send (local folders); entries: the whole listing (cloud / virtual folders) */
+  private dirHandles: Map<string, { path: string; files: string[]; next?: number; entries?: CloudEntry[]; sentAll: boolean; client: any }> | null = null;
   private idleTimeoutMs: number = 300000; // 5 minutes default
   /** every SSH connection, signed in or not (stop() disconnects them) */
   private connections = new Set<any>();
@@ -357,7 +400,7 @@ export class SFTPServer extends EventEmitter {
               // File handles opened with write access (checked in OPEN)
               const writableHandles = new Set<number>();
               // Open files: logged as one UPLOAD / DOWNLOAD (with size) when closed
-              const openFiles = new Map<number, { path: string; localPath: string; write: boolean; appendOnly?: boolean; bytes: number; end: number; live: TransferHandle; cloud?: CloudFile }>();
+              const openFiles = new Map<number, OpenFile>();
               const quota = getQuotaManager(this.db);
 
               // Handles left open when the client goes away: close them, and
@@ -366,9 +409,11 @@ export class SFTPServer extends EventEmitter {
               const releaseHandles = () => {
                 channelClosed = true;
                 for (const [fd, open] of openFiles) {
-                  try { fs.closeSync(fd); } catch { /* already closed */ }
                   open.live.end();
-                  if (open.cloud) discardCloudFile(open.cloud);
+                  whenIdle(open).then(() => {
+                    fs.close(fd, () => undefined);
+                    if (open.cloud) discardCloudFile(open.cloud);
+                  });
                 }
                 openFiles.clear();
                 writableHandles.clear();
@@ -516,7 +561,9 @@ export class SFTPServer extends EventEmitter {
                       bytes: 0,
                       end: size,
                       live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download'),
-                      cloud
+                      cloud,
+                      pending: 0,
+                      drained: []
                     });
                     const handleBuffer = Buffer.alloc(4);
                     handleBuffer.writeUInt32BE(fd, 0);
@@ -530,19 +577,30 @@ export class SFTPServer extends EventEmitter {
                   return;
                 }
 
-                let access: 'full' | 'append' | null = null;
-                if (writeFlag) {
-                  access = writeAccess(filename, fs.existsSync(realPath), truncate);
-                  if (!access) return deny();
-                }
-
-                const doOpen = () => {
-                try {
-                  const openFlags = this.convertSFTPFlags(flags);
-                  // a truncating overwrite frees the old file's space for the quota
-                  const previousSize = writeFlag && truncate && authenticatedUser?.quotaBytes
-                    ? (fs.existsSync(realPath) ? fs.statSync(realPath).size : 0) : 0;
-                  const handle = fs.openSync(realPath, openFlags, 0o644);
+                const openLocal = async (): Promise<void> => {
+                  let access: 'full' | 'append' | null = null;
+                  let previousSize = 0;
+                  if (writeFlag) {
+                    const existing = await fs.promises.stat(realPath).catch(() => undefined);
+                    access = writeAccess(filename, !!existing, truncate);
+                    if (!access) return deny();
+                    if (authenticatedUser?.quotaBytes) {
+                      // a truncating overwrite frees the old file's space for the quota
+                      if (truncate && existing) previousSize = existing.size;
+                      // measure current usage before writing
+                      await quota.usage(authenticatedUser).catch(() => undefined);
+                    }
+                  }
+                  const handle = await new Promise<number>((resolve, reject) =>
+                    fs.open(realPath, this.convertSFTPFlags(flags), 0o644, (err, fd) => err ? reject(err) : resolve(fd)));
+                  let end = 0;
+                  try {
+                    if (writeFlag) end = await new Promise<number>(resolve => fs.fstat(handle, (err, st) => resolve(err ? 0 : st.size)));
+                  } finally {
+                    // the client left while the file was being opened
+                    if (channelClosed) fs.close(handle, () => undefined);
+                  }
+                  if (channelClosed) return;
                   if (writeFlag) {
                     writableHandles.add(handle);
                     if (previousSize) quota.adjust(username!, -previousSize);
@@ -553,42 +611,39 @@ export class SFTPServer extends EventEmitter {
                     write: !!writeFlag,
                     appendOnly: access === 'append',
                     bytes: 0,
-                    end: writeFlag ? fs.fstatSync(handle).size : 0,
-                    live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download')
+                    end,
+                    live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download'),
+                    pending: 0,
+                    drained: []
                   });
                   const handleBuffer = Buffer.alloc(4);
                   handleBuffer.writeUInt32BE(handle, 0);
                   logActivity('OPEN', filename, true);
                   sftp.handle(reqId, handleBuffer);
-                } catch (err: any) {
+                };
+
+                openLocal().catch((err: any) => {
                   logger.warn('SFTP OPEN error:', err);
                   logActivity('OPEN_FAILED', filename, false);
-
-                  // Return appropriate error status codes
-                  if (err.code === 'ENOENT') {
+                  if (channelClosed) return;
+                  if (err?.code === 'ENOENT') {
                     sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                  } else if (err.code === 'EACCES' || err.code === 'EPERM') {
+                  } else if (err?.code === 'EACCES' || err?.code === 'EPERM') {
                     sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                   } else {
                     sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
                   }
-                }
-                };
-
-                // Users with a storage quota: measure current usage before writing
-                if (writeFlag && authenticatedUser?.quotaBytes) {
-                  quota.usage(authenticatedUser).catch(() => undefined).then(doOpen);
-                } else {
-                  doOpen();
-                }
+                });
               });
 
               sftp.on('READ', (reqId, handle, offset, length) => {
-                // Reset idle timeout on activity
                 this.resetIdleTimeout(client, username!);
-                
+
                 const handleNum = handle.readUInt32BE(0);
-                const staged = openFiles.get(handleNum)?.cloud?.download;
+                // only a handle this session opened: never another fd of the server process
+                const open = openFiles.get(handleNum);
+                if (!open) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid handle');
+                const staged = open.cloud?.download;
                 if (staged && !staged.done && staged.written < offset + length) {
                   // a cloud file still downloading: answer once these bytes are here
                   staged.ready(offset + length).then(
@@ -597,72 +652,64 @@ export class SFTPServer extends EventEmitter {
                   );
                   return;
                 }
-                try {
-                  const buffer = Buffer.alloc(length);
-                  const bytesRead = fs.readSync(handleNum, buffer, 0, length, offset);
-                  const transfer = openFiles.get(handleNum);
-                  if (transfer) {
-                    transfer.bytes += bytesRead;
-                    transfer.live.add(bytesRead);
-                  }
-                  if (bytesRead === 0) {
-                    sftp.status(reqId, SFTP_STATUS_CODE.EOF);
-                  } else {
-                    // Bandwidth limit: pace replies (clients pipeline requests, so this sets the rate)
-                    const wait = getLimiter(this.db, authenticatedUser, 'download')?.delayFor(bytesRead) || 0;
-                    const chunk = buffer.slice(0, bytesRead);
-                    if (wait > 0) setTimeout(() => sftp.data(reqId, chunk), wait);
-                    else sftp.data(reqId, chunk);
-                  }
-                } catch (err) {
+                const buffer = Buffer.allocUnsafe(Math.min(length, MAX_READ_LENGTH));
+                onFd<number>(open, done => fs.read(handleNum, buffer, 0, buffer.length, offset, done)).then(bytesRead => {
+                  open.bytes += bytesRead;
+                  open.live.add(bytesRead);
+                  if (channelClosed) return;
+                  if (bytesRead === 0) return sftp.status(reqId, SFTP_STATUS_CODE.EOF);
+                  // Bandwidth limit: pace replies (clients pipeline requests, so this sets the rate)
+                  const wait = getLimiter(this.db, authenticatedUser, 'download')?.delayFor(bytesRead) || 0;
+                  const chunk = buffer.subarray(0, bytesRead);
+                  if (wait > 0) setTimeout(() => sftp.data(reqId, chunk), wait);
+                  else sftp.data(reqId, chunk);
+                }, err => {
                   logger.warn('SFTP READ error:', err);
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                }
+                  if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                });
               });
 
               sftp.on('WRITE', (reqId, handle, offset, data) => {
-                // Reset idle timeout on activity
                 this.resetIdleTimeout(client, username!);
-                
+
                 // We don't have the filename in WRITE: write permission (listener AND
                 // virtual path) was checked in OPEN, which records writable handles
                 const handleNum = handle.readUInt32BE(0);
-                if (!writableHandles.has(handleNum)) {
+                const open = openFiles.get(handleNum);
+                if (!open || !writableHandles.has(handleNum)) {
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
 
-                const open = openFiles.get(handleNum);
                 // Append permission only: add to the end, never change existing bytes
-                if (open?.appendOnly && offset < open.end) {
+                if (open.appendOnly && offset < open.end) {
                   logActivity('WRITE_DENIED (append only)', open.path, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED, 'You may only append to this file');
                 }
 
                 // Storage quota: only growth of the file counts
-                const growth = open ? Math.max(0, offset + data.length - open.end) : 0;
+                const growth = Math.max(0, offset + data.length - open.end);
                 if (growth && authenticatedUser?.quotaBytes && quota.wouldExceed(authenticatedUser, growth)) {
-                  logActivity('WRITE_DENIED (quota exceeded)', open!.path, false);
+                  logActivity('WRITE_DENIED (quota exceeded)', open.path, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Storage quota exceeded');
                 }
+                // Claim the growth now: pipelined WRITEs still in flight must not count it again
+                if (growth) {
+                  open.end += growth;
+                  quota.adjust(username!, growth);
+                }
 
-                try {
-                  fs.writeSync(handleNum, data, 0, data.length, offset);
+                onFd<number>(open, done => fs.write(handleNum, data, 0, data.length, offset, done)).then(() => {
+                  open.bytes += data.length;
+                  open.live.add(data.length);
+                  if (channelClosed) return;
                   const uploadWait = getLimiter(this.db, authenticatedUser, 'upload')?.delayFor(data.length) || 0;
-                  const transfer = openFiles.get(handleNum);
-                  if (transfer) {
-                    transfer.bytes += data.length;
-                    transfer.live.add(data.length);
-                    if (growth) {
-                      transfer.end += growth;
-                      quota.adjust(username!, growth);
-                    }
-                  }
                   if (uploadWait > 0) setTimeout(() => sftp.status(reqId, SFTP_STATUS_CODE.OK), uploadWait);
                   else sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                } catch (err) {
+                }, err => {
+                  if (growth) quota.adjust(username!, -growth); // those bytes never landed
                   logger.warn('SFTP WRITE error:', err);
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                }
+                  if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                });
               });
 
               sftp.on('CLOSE', (reqId, handle) => {
@@ -676,37 +723,43 @@ export class SFTPServer extends EventEmitter {
                 
                 // Otherwise treat as file handle
                 const handleNum = handle.readUInt32BE(0);
-                writableHandles.delete(handleNum);
                 const transfer = openFiles.get(handleNum);
+                // only a handle this session opened: never another fd of the server process
+                if (!transfer) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid handle');
+                // forget the handle now (later requests on it fail), close the fd
+                // once the reads / writes already accepted have finished
+                writableHandles.delete(handleNum);
                 openFiles.delete(handleNum);
-                transfer?.live.end();
-                if (transfer?.cloud) {
-                  try { fs.closeSync(handleNum); } catch { /* ignore */ }
-                  finishCloudFile(this.db, transfer.cloud, transfer.write).then(sum => {
-                    if (transfer.write) logActivity('UPLOAD', transfer.path, true, transfer.bytes, sum);
-                    else logActivity('DOWNLOAD', transfer.path, true, transfer.bytes);
-                    sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  }, (err: any) => {
-                    logger.error(`Cloud upload of ${transfer.path} failed: ${err?.message || err}`);
-                    logActivity('UPLOAD_FAILED', transfer.path, false, transfer.bytes);
-                    sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Upload to cloud storage failed');
-                  });
-                  return;
-                }
-                try {
-                  fs.closeSync(handleNum);
-                  if (transfer?.write) {
+                transfer.live.end();
+                // the client may have gone while the fd was closing: log, but do not answer
+                const reply = (code: number, message?: string) => { if (!channelClosed) sftp.status(reqId, code, message); };
+                const finish = (closeErr: NodeJS.ErrnoException | null) => {
+                  if (transfer.cloud) {
+                    finishCloudFile(this.db, transfer.cloud, transfer.write).then(sum => {
+                      if (transfer.write) logActivity('UPLOAD', transfer.path, true, transfer.bytes, sum);
+                      else logActivity('DOWNLOAD', transfer.path, true, transfer.bytes);
+                      reply(SFTP_STATUS_CODE.OK);
+                    }, (err: any) => {
+                      logger.error(`Cloud upload of ${transfer.path} failed: ${err?.message || err}`);
+                      logActivity('UPLOAD_FAILED', transfer.path, false, transfer.bytes);
+                      reply(SFTP_STATUS_CODE.FAILURE, 'Upload to cloud storage failed');
+                    });
+                    return;
+                  }
+                  if (closeErr) {
+                    logger.warn('SFTP CLOSE error:', closeErr);
+                    return reply(SFTP_STATUS_CODE.FAILURE);
+                  }
+                  if (transfer.write) {
                     // checksum the finished file (writes may arrive out of order)
                     uploadChecksum(this.db, transfer.localPath)
                       .then(sum => logActivity('UPLOAD', transfer.path, true, transfer.bytes, sum));
-                  } else if (transfer) {
+                  } else {
                     logActivity('DOWNLOAD', transfer.path, true, transfer.bytes);
                   }
-                  sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                } catch (err) {
-                  logger.warn('SFTP CLOSE error:', err);
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                }
+                  reply(SFTP_STATUS_CODE.OK);
+                };
+                whenIdle(transfer).then(() => fs.close(handleNum, finish));
               });
 
               sftp.on('OPENDIR', (reqId, dirPath) => {
@@ -751,95 +804,72 @@ export class SFTPServer extends EventEmitter {
                   return;
                 }
 
-                try {
-                  logger.debug(`[OPENDIR] Reading directory: ${realPath}`);
-                  const files = fs.readdirSync(realPath);
-                  logger.debug(`[OPENDIR] Found ${files.length} files`);
-                  
-                  // Create a unique handle for this directory read operation
-                  const handleId = `dir_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-                  const handleBuffer = Buffer.from(handleId);
-                  
-                  // Store the directory listing state
-                  if (!this.dirHandles) {
-                    this.dirHandles = new Map();
+                fs.readdir(realPath, (err, files) => {
+                  if (err) {
+                    logger.warn('[OPENDIR] Error:', err);
+                    logActivity('OPENDIR_FAILED', dirPath, false);
+                    return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
                   }
-                  this.dirHandles.set(handleId, { path: realPath, files, sentAll: false, client });
-                  
-                  logger.debug(`[OPENDIR] Created handle ${handleId} for ${files.length} files`);
-                  
+                  // Entries are stat'ed and sent a page at a time by READDIR
+                  const handleId = `dir_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+                  if (!this.dirHandles) this.dirHandles = new Map();
+                  this.dirHandles.set(handleId, { path: realPath, files, next: 0, sentAll: false, client });
                   logActivity('OPENDIR', dirPath, true);
-                  sftp.handle(reqId, handleBuffer);
-                  logger.debug(`[OPENDIR] Handle sent successfully`);
-                } catch (err: any) {
-                  logger.warn('[OPENDIR] Error:', err);
-                  logActivity('OPENDIR_FAILED', dirPath, false);
-                  sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                }
+                  sftp.handle(reqId, Buffer.from(handleId));
+                });
               });
 
               sftp.on('READDIR', (reqId, handle) => {
-                logger.debug(`[READDIR] Request ${reqId}`);
-                try {
-                  const handleId = handle.toString();
-                  logger.debug(`[READDIR] Handle ID: ${handleId}`);
-                  
-                  if (!this.dirHandles || !this.dirHandles.has(handleId)) {
-                    logger.debug(`[READDIR] Invalid or expired handle`);
-                    return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                  }
-                  
-                  const handleData = this.dirHandles.get(handleId)!;
-                  const { path: dirPath, files, sentAll } = handleData;
-                  logger.debug(`[READDIR] Path: ${dirPath}, Files: ${files.length}, SentAll: ${sentAll}`);
+                this.resetIdleTimeout(client, username!);
+                const handleData = this.dirHandles?.get(handle.toString());
+                if (!handleData || handleData.client !== client) {
+                  return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                }
+                if (handleData.sentAll) return sftp.status(reqId, SFTP_STATUS_CODE.EOF);
 
-                  if (sentAll) {
-                    logger.debug(`[READDIR] EOF - all files already sent`);
+                // Cloud and virtual folders: the listing is already in memory, send it whole
+                if (handleData.entries) {
+                  handleData.sentAll = true;
+                  return sftp.name(reqId, handleData.entries.map(e => {
+                    const attrs = cloudAttrs(e);
+                    return { filename: e.name, longname: this.formatLongname(e.name, { mode: attrs.mode, size: e.size, mtime: e.mtime } as any), attrs };
+                  }));
+                }
+
+                // Local folders: stat the next page of names in parallel (off the event loop)
+                const { path: dirPath, files } = handleData;
+                const sendPage = (): void => {
+                  const start = handleData.next ?? 0;
+                  if (start >= files.length) {
+                    handleData.sentAll = true;
                     return sftp.status(reqId, SFTP_STATUS_CODE.EOF);
                   }
-
-                  const fileList: any[] = [];
-                  logger.debug(`[READDIR] Processing ${files.length} files`);
-
-                  if (handleData.entries) {
-                    handleData.sentAll = true;
-                    return sftp.name(reqId, handleData.entries.map(e => {
-                      const attrs = cloudAttrs(e);
-                      return { filename: e.name, longname: this.formatLongname(e.name, { mode: attrs.mode, size: e.size, mtime: e.mtime } as any), attrs };
-                    }));
-                  }
-
-                  for (const file of files) {
-                    try {
-                      const filePath = path.join(dirPath, file);
-                      const stats = fs.statSync(filePath);
-                      fileList.push({
-                        filename: file,
-                        longname: this.formatLongname(file, stats),
-                        attrs: {
-                          mode: stats.mode,
-                          uid: stats.uid,
-                          gid: stats.gid,
-                          size: stats.size,
-                          atime: Math.floor(stats.atimeMs / 1000),
-                          mtime: Math.floor(stats.mtimeMs / 1000)
-                        }
-                      });
-                    } catch (err) {
-                      logger.warn(`[READDIR] Error stating file ${file}:`, err);
+                  const names = files.slice(start, start + READDIR_PAGE);
+                  handleData.next = start + names.length; // claimed before the stats run
+                  Promise.all(names.map(file => fs.promises.stat(path.join(dirPath, file)).then(stats => ({
+                    filename: file,
+                    longname: this.formatLongname(file, stats),
+                    attrs: {
+                      mode: stats.mode,
+                      uid: stats.uid,
+                      gid: stats.gid,
+                      size: stats.size,
+                      atime: Math.floor(stats.atimeMs / 1000),
+                      mtime: Math.floor(stats.mtimeMs / 1000)
                     }
-                  }
-
-                  // Mark as sent so next READDIR returns EOF
-                  handleData.sentAll = true;
-
-                  logger.debug(`[READDIR] Sending ${fileList.length} file entries`);
-                  sftp.name(reqId, fileList);
-                  logger.debug(`[READDIR] Response sent`);
-                } catch (err) {
-                  logger.warn('[READDIR] Error:', err);
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                }
+                  })).catch(err => {
+                    // removed since OPENDIR, or a dangling symlink: leave it out
+                    logger.debug(`[READDIR] Cannot stat ${file}: ${err?.code || err}`);
+                    return null;
+                  }))).then(list => {
+                    if (channelClosed) return;
+                    const entries = list.filter((e): e is NonNullable<typeof e> => e !== null);
+                    // a page where nothing could be stat'ed: move on rather than send an empty reply
+                    if (!entries.length) return sendPage();
+                    sftp.name(reqId, entries);
+                  });
+                };
+                sendPage();
               });
 
               // Attributes of an open file (clients ask after OPEN, e.g. for the size)
@@ -859,15 +889,12 @@ export class SFTPServer extends EventEmitter {
                   }).catch((err: any) => cloudStatus(reqId, err));
                   return;
                 }
-                try {
-                  const stats = fs.fstatSync(handleNum);
+                onFd<fs.Stats>(open, done => fs.fstat(handleNum, done)).then(stats => {
                   sftp.attrs(reqId, {
                     mode: stats.mode, uid: stats.uid, gid: stats.gid, size: stats.size,
                     atime: Math.floor(stats.atimeMs / 1000), mtime: Math.floor(stats.mtimeMs / 1000)
                   });
-                } catch {
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                }
+                }, () => sftp.status(reqId, SFTP_STATUS_CODE.FAILURE));
               });
 
               // Setting attributes: only timestamps are applied (clients preserve the
@@ -899,12 +926,10 @@ export class SFTPServer extends EventEmitter {
                 const open = openFiles.get(handleNum);
                 if (!open) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid handle');
                 if (open.cloud || !open.write || !hasTimes(attrs)) return sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                try {
-                  fs.futimesSync(handleNum, attrs.atime, attrs.mtime);
-                  sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                } catch {
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                }
+                onFd<void>(open, done => fs.futimes(handleNum, attrs.atime, attrs.mtime, done)).then(
+                  () => sftp.status(reqId, SFTP_STATUS_CODE.OK),
+                  () => sftp.status(reqId, SFTP_STATUS_CODE.FAILURE)
+                );
               });
 
               sftp.on('STAT', (reqId, filePath) => {
@@ -924,8 +949,11 @@ export class SFTPServer extends EventEmitter {
                   });
                   return;
                 }
-                try {
-                  const stats = fs.statSync(realPath);
+                fs.stat(realPath, (err, stats) => {
+                  if (err) {
+                    logActivity('STAT_FAILED', filePath, false);
+                    return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
+                  }
                   logActivity('STAT', filePath, true);
                   sftp.attrs(reqId, {
                     mode: stats.mode,
@@ -935,10 +963,7 @@ export class SFTPServer extends EventEmitter {
                     atime: Math.floor(stats.atimeMs / 1000),
                     mtime: Math.floor(stats.mtimeMs / 1000)
                   });
-                } catch (err) {
-                  logActivity('STAT_FAILED', filePath, false);
-                  sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                }
+                });
               });
 
               sftp.on('LSTAT', (reqId, filePath) => {
@@ -958,8 +983,11 @@ export class SFTPServer extends EventEmitter {
                   });
                   return;
                 }
-                try {
-                  const stats = fs.lstatSync(realPath);
+                fs.lstat(realPath, (err, stats) => {
+                  if (err) {
+                    logActivity('LSTAT_FAILED', filePath, false);
+                    return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
+                  }
                   logActivity('LSTAT', filePath, true);
                   sftp.attrs(reqId, {
                     mode: stats.mode,
@@ -969,10 +997,7 @@ export class SFTPServer extends EventEmitter {
                     atime: Math.floor(stats.atimeMs / 1000),
                     mtime: Math.floor(stats.mtimeMs / 1000)
                   });
-                } catch (err) {
-                  logActivity('LSTAT_FAILED', filePath, false);
-                  sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                }
+                });
               });
 
               sftp.on('REMOVE', (reqId, filePath) => {

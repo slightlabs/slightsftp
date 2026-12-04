@@ -42,10 +42,21 @@ const DEFAULT_STAT = {
 
 jest.mock('fs', () => {
   const real = jest.requireActual('fs');
+  const file = () => ({ mode: 33188, uid: 0, gid: 0, size: 0, isDirectory: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date() });
   return {
     ...real,
+    // the SFTP data path is asynchronous: callback-style ops answer from the fake filesystem
+    stat: jest.fn((_p: string, cb: any) => cb(null, file())),
+    lstat: jest.fn((_p: string, cb: any) => cb(null, file())),
+    fstat: jest.fn((_fd: number, cb: any) => cb(null, file())),
+    readdir: jest.fn((_p: string, cb: any) => cb(null, [])),
+    open: jest.fn((_p: string, _f: number, _m: number, cb: any) => cb(null, 3)),
+    close: jest.fn((_fd: number, cb?: any) => cb?.(null)),
+    read: jest.fn((_fd: number, _b: Buffer, _o: number, _l: number, _pos: number, cb: any) => cb(null, 0)),
+    write: jest.fn((_fd: number, _b: Buffer, _o: number, l: number, _pos: number, cb: any) => cb(null, l)),
+    futimes: jest.fn((_fd: number, _a: number, _m: number, cb: any) => cb(null)),
     // mocked sync ops needed by SFTP handlers
-    stat: jest.fn(), rmdir: jest.fn(), unlink: jest.fn(), mkdir: jest.fn(),
+    rmdir: jest.fn(), unlink: jest.fn(), mkdir: jest.fn(),
     rename: jest.fn(), chmod: jest.fn(),
     createWriteStream: jest.fn(), createReadStream: jest.fn(),
     readdirSync: jest.fn().mockReturnValue([]),
@@ -63,7 +74,7 @@ jest.mock('fs', () => {
     rmdirSync: jest.fn(),
     renameSync: jest.fn(),
     constants: real.constants,
-    promises: { ...real.promises, stat: jest.fn(), readdir: jest.fn() },
+    promises: { ...real.promises, stat: jest.fn(async () => file()), readdir: jest.fn() },
   };
 });
 
@@ -77,6 +88,10 @@ import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
 
 // ─── shared fixtures ───────────────────────────────────────────────────────
+
+/** Let the SFTP handlers' async fs work (promises, callbacks) finish. */
+const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
+const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 
 const TEST_LISTENER: Listener = {
   id: 1, name: 'Test', protocol: 'SFTP', bindingIp: '127.0.0.1', port: 22222, enabled: true
@@ -168,14 +183,15 @@ describe('Fix 1: dirHandles are isolated per connection', () => {
 
   afterEach(async () => { await server.stop(); });
 
-  test('disconnecting client A does not clear client B directory handles', () => {
+  test('disconnecting client A does not clear client B directory handles', async () => {
     const handler = mockSSHSrv._clientHandler;
     const { client: clientA, sftp: sftpA } = simulateFullSession(handler, mockDb);
     const { client: clientB, sftp: sftpB } = simulateFullSession(handler, mockDb);
 
     // Client B opens a directory
-    (fs.readdirSync as jest.Mock).mockReturnValue(['file.txt']);
+    (fs.readdir as unknown as jest.Mock).mockImplementation((_p: string, cb: any) => cb(null, ['file.txt']));
     sftpB.emit('OPENDIR', 42, '/');
+    await flush();
 
     const handleB: Buffer | undefined = (sftpB.handle as jest.Mock).mock.calls[0]?.[1];
     expect(handleB).toBeDefined();
@@ -186,6 +202,8 @@ describe('Fix 1: dirHandles are isolated per connection', () => {
     // Client B should still be able to READDIR using its handle
     if (handleB) {
       sftpB.emit('READDIR', 99, handleB);
+      await flush();
+      expect(sftpB.name).toHaveBeenCalledWith(99, [expect.objectContaining({ filename: 'file.txt' })]);
       // FAILURE code is 4; EOF is 1; OK is 0 — not seeing code 4 means success
       const failureCalls = (sftpB.status as jest.Mock).mock.calls
         .filter(([_id, code]: any[]) => code === 4);
@@ -193,14 +211,15 @@ describe('Fix 1: dirHandles are isolated per connection', () => {
     }
   });
 
-  test('two simultaneous OPENDIR sessions get independent handles', () => {
+  test('two simultaneous OPENDIR sessions get independent handles', async () => {
     const handler = mockSSHSrv._clientHandler;
     const { sftp: sftpA } = simulateFullSession(handler, mockDb);
     const { sftp: sftpB } = simulateFullSession(handler, mockDb);
 
-    (fs.readdirSync as jest.Mock).mockReturnValue([]);
+    (fs.readdir as unknown as jest.Mock).mockImplementation((_p: string, cb: any) => cb(null, []));
     sftpA.emit('OPENDIR', 1, '/');
     sftpB.emit('OPENDIR', 2, '/');
+    await flush();
 
     // Both should have received handles
     expect((sftpA.handle as jest.Mock).mock.calls[0]?.[1]).toBeDefined();
@@ -231,56 +250,66 @@ describe('Fix 2: WRITE handler honours the write access granted at OPEN (canCrea
   afterEach(async () => { await server.stop(); });
 
   // SFTP open flags: WRITE=0x02, APPEND=0x04, CREAT=0x08
-  function emitWrite(sftp: any, openFlags = 0x02 | 0x08) {
+  async function emitWrite(sftp: any, openFlags = 0x02 | 0x08) {
     // WRITE is only accepted on a handle that OPEN granted write access to
     sftp.emit('OPEN', 0, '/file.txt', openFlags, {});
+    await flush();
     const handle = Buffer.alloc(4);
-    handle.writeUInt32BE(3, 0); // fd 3 (openSync returns 3)
+    handle.writeUInt32BE(3, 0); // fd 3 (fs.open returns 3)
     sftp.emit('WRITE', 1, handle, 0, Buffer.from('data'));
+    await flush();
   }
+
+  // whether /file.txt exists, as OPEN sees it
+  const fileExists = (exists: boolean) => (fs.promises.stat as jest.Mock).mockImplementation(async (p: string) => {
+    if (!exists && String(p).endsWith('file.txt')) throw enoent();
+    return { mode: 33188, size: 0, isDirectory: () => false };
+  });
 
   const writeStatuses = (sftp: any) =>
     (sftp.status as jest.Mock).mock.calls.filter(([reqId]: any[]) => reqId === 1).map(([, code]: any[]) => code);
 
-  test('WRITE allowed when canCreate=true, canEdit=false, canAppend=false for a new file', () => {
+  test('WRITE allowed when canCreate=true, canEdit=false, canAppend=false for a new file', async () => {
     mockDb.getPermission.mockReturnValue({ ...FULL_PERM, canCreate: true, canEdit: false, canAppend: false });
-    (fs.existsSync as jest.Mock).mockImplementation((p: string) => !String(p).endsWith('file.txt'));
+    fileExists(false);
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
-    emitWrite(sftp);
-    expect(writeStatuses(sftp)).not.toContain(3);
-    expect(fs.writeSync).toHaveBeenCalled();
+    await emitWrite(sftp);
+    expect(writeStatuses(sftp)).toEqual([0]);
+    expect(fs.write).toHaveBeenCalled();
   });
 
-  test('OPEN for writing denied when only canCreate is granted and the file already exists', () => {
+  test('OPEN for writing denied when only canCreate is granted and the file already exists', async () => {
     mockDb.getPermission.mockReturnValue({ ...FULL_PERM, canCreate: true, canEdit: false, canAppend: false });
-    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    fileExists(true);
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
-    emitWrite(sftp, 0x02 | 0x08 | 0x10); // WRITE | CREAT | TRUNC: an overwrite
+    await emitWrite(sftp, 0x02 | 0x08 | 0x10); // WRITE | CREAT | TRUNC: an overwrite
     const openStatuses = (sftp.status as jest.Mock).mock.calls.filter(([reqId]: any[]) => reqId === 0).map(([, code]: any[]) => code);
     expect(openStatuses).toEqual([3]);
-    expect(fs.openSync).not.toHaveBeenCalled();
+    expect(fs.open).not.toHaveBeenCalled();
   });
 
-  test('WRITE allowed when canEdit=true, canCreate=false', () => {
+  test('WRITE allowed when canEdit=true, canCreate=false', async () => {
     mockDb.getPermission.mockReturnValue({ ...FULL_PERM, canCreate: false, canEdit: true, canAppend: false });
+    fileExists(true);
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
-    emitWrite(sftp);
-    expect(writeStatuses(sftp)).not.toContain(3);
+    await emitWrite(sftp);
+    expect(writeStatuses(sftp)).toEqual([0]);
   });
 
-  test('WRITE allowed when canAppend=true, canCreate=false, canEdit=false', () => {
+  test('WRITE allowed when canAppend=true, canCreate=false, canEdit=false', async () => {
     mockDb.getPermission.mockReturnValue({ ...FULL_PERM, canCreate: false, canEdit: false, canAppend: true });
+    fileExists(true);
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
-    emitWrite(sftp, 0x02 | 0x04); // WRITE | APPEND
-    expect(writeStatuses(sftp)).not.toContain(3);
+    await emitWrite(sftp, 0x02 | 0x04); // WRITE | APPEND
+    expect(writeStatuses(sftp)).toEqual([0]);
   });
 
-  test('WRITE denied when canCreate=false, canEdit=false, canAppend=false', () => {
+  test('WRITE denied when canCreate=false, canEdit=false, canAppend=false', async () => {
     mockDb.getPermission.mockReturnValue({ ...FULL_PERM, canCreate: false, canEdit: false, canAppend: false });
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
-    emitWrite(sftp);
+    await emitWrite(sftp);
     expect(writeStatuses(sftp)).toEqual([3]);
-    expect(fs.writeSync).not.toHaveBeenCalled();
+    expect(fs.write).not.toHaveBeenCalled();
   });
 });
 
@@ -365,15 +394,12 @@ describe('Fix 4: STAT and LSTAT log success:false on failure', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    // Restore statSync / lstatSync default behaviour
-    (fs.statSync as jest.Mock).mockReturnValue({
-      mode: 33188, uid: 0, gid: 0, size: 0,
-      isDirectory: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date()
-    });
-    (fs.lstatSync as jest.Mock).mockReturnValue({
-      mode: 33188, uid: 0, gid: 0, size: 0,
-      isDirectory: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date()
-    });
+    // stat / lstat fail for paths containing "missing"
+    const fakeStat = (p: string, cb: any) => p.includes('missing')
+      ? cb(enoent())
+      : cb(null, { mode: 33188, uid: 0, gid: 0, size: 0, isDirectory: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date() });
+    (fs.stat as unknown as jest.Mock).mockImplementation(fakeStat);
+    (fs.lstat as unknown as jest.Mock).mockImplementation(fakeStat);
     const m = makeSFTPMocks();
     mockDb = m.mockDb; mockSSHSrv = m.mockSSHSrv;
     server = new SFTPServer(TEST_LISTENER, mockDb);
@@ -382,49 +408,38 @@ describe('Fix 4: STAT and LSTAT log success:false on failure', () => {
 
   afterEach(async () => { await server.stop(); });
 
-  test('STAT emits activity success:false when file not found', () => {
+  test('STAT emits activity success:false when file not found', async () => {
     const actHandler = jest.fn();
     server.on('activity', actHandler);
 
-    // statSync throws for paths with 'missing'; existsSync returns false
-    // so pathMapper skips its own statSync call (short-circuit &&)
-    (fs.existsSync as jest.Mock).mockImplementation((p: string) =>
-      !p.includes('missing'));
-    (fs.statSync as jest.Mock).mockImplementation((p: string) => {
-      if (p.includes('missing')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-      return { mode: 33188, uid: 0, gid: 0, size: 0, isDirectory: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date() };
-    });
-
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
     sftp.emit('STAT', 1, '/missing.txt');
+    await flush();
 
     const failed = actHandler.mock.calls.find(([a]: any[]) => a.action === 'STAT_FAILED');
     expect(failed).toBeDefined();
     expect(failed[0].success).toBe(false);
   });
 
-  test('LSTAT emits activity success:false when file not found', () => {
+  test('LSTAT emits activity success:false when file not found', async () => {
     const actHandler = jest.fn();
     server.on('activity', actHandler);
 
-    (fs.lstatSync as jest.Mock).mockImplementation((p: string) => {
-      if (p.includes('missing')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-      return { mode: 33188, uid: 0, gid: 0, size: 0, isDirectory: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date() };
-    });
-
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
     sftp.emit('LSTAT', 1, '/missing.txt');
+    await flush();
 
     const failed = actHandler.mock.calls.find(([a]: any[]) => a.action === 'LSTAT_FAILED');
     expect(failed).toBeDefined();
     expect(failed[0].success).toBe(false);
   });
 
-  test('STAT emits activity success:true on success', () => {
+  test('STAT emits activity success:true on success', async () => {
     const actHandler = jest.fn();
     server.on('activity', actHandler);
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
     sftp.emit('STAT', 1, '/exists.txt');
+    await flush();
     const success = actHandler.mock.calls.find(([a]: any[]) => a.action === 'STAT');
     expect(success).toBeDefined();
     expect(success[0].success).toBe(true);
@@ -510,5 +525,36 @@ describe('Fixes 5 & 6: FTP read() and get() use canRead, list() uses canList', (
     const vp = { ...FULL_VP, canRead: true, canList: false };
     const { cfs } = makeFs(perm, [vp]);
     await expect(cfs.list('/')).rejects.toThrow('Permission denied');
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// READ length: the client picks it (up to 4 GB); the server caps it
+// ══════════════════════════════════════════════════════════════════════════
+describe('READ never allocates more than one reply can carry', () => {
+  let server: SFTPServer;
+  let mockDb: jest.Mocked<DatabaseManager>;
+  let mockSSHSrv: any;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const m = makeSFTPMocks();
+    mockDb = m.mockDb; mockSSHSrv = m.mockSSHSrv;
+    server = new SFTPServer(TEST_LISTENER, mockDb);
+    await server.start();
+  });
+
+  afterEach(async () => { await server.stop(); });
+
+  test('a 4 GB READ request reads at most 255 KB', async () => {
+    const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
+    sftp.emit('OPEN', 0, '/file.txt', 0x01, {}); // READ
+    await flush();
+    const handle = (sftp.handle as jest.Mock).mock.calls[0][1];
+    sftp.emit('READ', 1, handle, 0, 0xFFFFFFFF);
+    await flush();
+    const [, buffer, , length] = (fs.read as unknown as jest.Mock).mock.calls[0];
+    expect(length).toBe(256 * 1024 - 1024);
+    expect(buffer.length).toBe(256 * 1024 - 1024);
   });
 });

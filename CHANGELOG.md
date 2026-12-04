@@ -2,7 +2,22 @@
 
 ## Unreleased
 
+### Performance
+- SFTP file reads, writes, opens, stats and folder listings no longer block the server:
+  they run on Node's I/O thread pool, so one client on a slow disk (USB drive, network
+  share) no longer stalls every other connection, the web portal and the desktop GUI.
+- The Docker image now compiles ssh2's native crypto module, which roughly doubles SFTP
+  encryption throughput (AES-128-GCM about 350 to 690 MB/s on an Intel N100). The server
+  logs a warning when running under Node without it.
+
 ### Fixed
+- SFTP: folders with more than about 3,000 entries could not be listed (clients reported
+  "Received message too long" and disconnected). Listings are now sent in pages.
+- SFTP: READ, FSTAT and CLOSE accepted any file-descriptor number as a handle, so a signed-in
+  user could read from, or close, files the server process itself had open (such as its
+  database). Only handles the session opened are accepted now.
+- SFTP: a READ asking for more than 255 KB is answered with at most 255 KB (as OpenSSH
+  does) instead of allocating whatever size the client asks for, up to 4 GB.
 - Web admin GUI: when the live-update connection dropped (for example while the server
   restarted), it stopped for good until the page was reloaded, because the page called a
   logger that only exists on the server.
