@@ -9,7 +9,7 @@ import { Client as FtpClient } from 'basic-ftp';
 import { DatabaseManager } from '../database';
 import { FTPServer } from '../ftp-server';
 import { SFTPServer } from '../sftp-server';
-import { escapesRoot, resolveUserPath } from '../path-utils';
+import { escapesRoot, escapesRootAsync, resolveUserPath, resolveUserPathAsync } from '../path-utils';
 import { VirtualPath } from '../types';
 const SftpClient = require('ssh2-sftp-client');
 
@@ -78,6 +78,67 @@ describePosix('symlink confinement', () => {
       expect(resolveUserPath(vps(), '/escape')).toBeNull();
       expect(resolveUserPath(vps(), '/secret.txt')).toBeNull();
       expect(resolveUserPath(vps(), '/dangling.txt')).toBeNull();
+    });
+  });
+
+  describe('escapesRootAsync (same answers as escapesRoot)', () => {
+    it('allows real files, missing files and links that stay inside', async () => {
+      expect(await escapesRootAsync(root, path.join(root, 'docs', 'ok.txt'))).toBe(false);
+      expect(await escapesRootAsync(root, path.join(root, 'docs', 'new', 'deeper.txt'))).toBe(false);
+      expect(await escapesRootAsync(root, path.join(root, 'docs-link', 'ok.txt'))).toBe(false);
+      expect(await escapesRootAsync(root, root)).toBe(false);
+    });
+
+    it('refuses folder links, file links and dangling links that lead out', async () => {
+      expect(await escapesRootAsync(root, path.join(root, 'escape'))).toBe(true);
+      expect(await escapesRootAsync(root, path.join(root, 'escape', 'secret.txt'))).toBe(true);
+      expect(await escapesRootAsync(root, path.join(root, 'escape', 'not-yet.txt'))).toBe(true);
+      expect(await escapesRootAsync(root, path.join(root, 'secret.txt'))).toBe(true);
+      expect(await escapesRootAsync(root, path.join(root, 'dangling.txt'))).toBe(true);
+    });
+
+    it('accepts a root that is itself a symlink (an admin choice)', async () => {
+      const linkedRoot = path.join(base, 'linked-root-async');
+      fs.symlinkSync(root, linkedRoot);
+      expect(await escapesRootAsync(linkedRoot, path.join(linkedRoot, 'docs', 'ok.txt'))).toBe(false);
+      expect(await escapesRootAsync(linkedRoot, path.join(linkedRoot, 'escape', 'secret.txt'))).toBe(true);
+    });
+
+    it('treats a root that does not exist yet as having nothing to escape through', async () => {
+      expect(await escapesRootAsync(path.join(base, 'missing'), path.join(base, 'missing', 'a.txt'))).toBe(false);
+    });
+  });
+
+  describe('resolveUserPathAsync (same answers as resolveUserPath)', () => {
+    const vps = (): VirtualPath[] => [{ userId: 1, virtualPath: '/', localPath: root } as VirtualPath];
+
+    it('resolves paths inside the folder', async () => {
+      expect((await resolveUserPathAsync(vps(), '/docs/ok.txt'))?.localPath).toBe(path.join(root, 'docs', 'ok.txt'));
+      expect(await resolveUserPathAsync(vps(), '/docs-link/ok.txt')).not.toBeNull();
+    });
+
+    it('refuses paths that a symlink leads out of the folder (portal, share links, web API)', async () => {
+      expect(await resolveUserPathAsync(vps(), '/escape/secret.txt')).toBeNull();
+      expect(await resolveUserPathAsync(vps(), '/escape')).toBeNull();
+      expect(await resolveUserPathAsync(vps(), '/secret.txt')).toBeNull();
+      expect(await resolveUserPathAsync(vps(), '/dangling.txt')).toBeNull();
+    });
+  });
+
+  describe('resolveUserPathAsync with a cache of real roots', () => {
+    it('keeps refusing a folder re-pointed outside after its real path was cached', async () => {
+      const movable = path.join(base, 'movable-root');
+      fs.symlinkSync(root, movable);
+      const vps = [{ userId: 1, virtualPath: '/', localPath: movable } as VirtualPath];
+      const realRoots = new Map<string, string>();
+      expect(await resolveUserPathAsync(vps, '/docs/ok.txt', realRoots)).not.toBeNull();
+      expect(realRoots.get(movable)).toBe(fs.realpathSync(root));
+      // the admin re-points the folder at somewhere else mid-session
+      fs.unlinkSync(movable);
+      fs.symlinkSync(outside, movable);
+      expect(await resolveUserPathAsync(vps, '/secret.txt', realRoots)).toBeNull();
+      // without the cache the new target is simply the folder
+      expect(await resolveUserPathAsync(vps, '/secret.txt')).not.toBeNull();
     });
   });
 

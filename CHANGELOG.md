@@ -3,9 +3,12 @@
 ## Unreleased
 
 ### Performance
-- SFTP file reads, writes, opens, stats and folder listings no longer block the server:
-  they run on Node's I/O thread pool, so one client on a slow disk (USB drive, network
-  share) no longer stalls every other connection, the web portal and the desktop GUI.
+- SFTP requests no longer block the server: file reads and writes, opens, stats, folder
+  listings, renames, deletes, folder creation and the symlink checks on every path run on
+  Node's I/O thread pool, so one client on a slow disk (USB drive, network share) no longer
+  stalls every other connection, the web portal and the desktop GUI. Requests still take
+  effect in the order the SFTP specification requires: overlapping reads and writes on a
+  file, and anything that changes a path, in the order received; the rest side by side.
 - The Docker image now compiles ssh2's native crypto module, which roughly doubles SFTP
   encryption throughput (AES-128-GCM about 350 to 690 MB/s on an Intel N100). The server
   logs a warning when running under Node without it.

@@ -18,29 +18,59 @@ export interface ResolvedUserPath {
  * to "cloud://<connectionId>/<key>" (see cloud-storage.ts).
  */
 export function resolveUserPath(virtualPaths: VirtualPath[], requestedPath: string): ResolvedUserPath | null {
+  const lexical = resolveLexically(virtualPaths, requestedPath);
+  if (!lexical) return null;
+  if (lexical.root && escapesRoot(lexical.root, lexical.resolved.localPath)) return null;
+  return lexical.resolved;
+}
+
+/**
+ * resolveUserPath without blocking the event loop on the symlink check.
+ *
+ * realRoots (optional, e.g. one per SFTP session) remembers the real path of
+ * each mapped folder, saving a realpath per request. It fails closed: if a
+ * folder's symlink is re-pointed meanwhile, paths are still compared with the
+ * real path it had, so the new location counts as outside.
+ */
+export async function resolveUserPathAsync(virtualPaths: VirtualPath[], requestedPath: string, realRoots?: Map<string, string>): Promise<ResolvedUserPath | null> {
+  const lexical = resolveLexically(virtualPaths, requestedPath);
+  if (!lexical) return null;
+  if (lexical.root) {
+    let realRoot = realRoots?.get(lexical.root);
+    if (realRoot === undefined) {
+      realRoot = await fs.promises.realpath(lexical.root).catch(() => undefined);
+      if (realRoot !== undefined) realRoots?.set(lexical.root, realRoot);
+    }
+    // a folder that does not exist yet cannot contain links, so nothing escapes it
+    if (realRoot !== undefined && await escapesRealRootAsync(realRoot, lexical.resolved.localPath)) return null;
+  }
+  return lexical.resolved;
+}
+
+/**
+ * The checks that need no filesystem: "..", the matching mapping, staying
+ * under its folder. `root` is set for local folders, whose symlinks the
+ * caller still has to check (escapesRoot).
+ */
+function resolveLexically(virtualPaths: VirtualPath[], requestedPath: string): { resolved: ResolvedUserPath; root?: string } | null {
   const raw = (requestedPath || '/').replace(/\\/g, '/');
   if (raw.split('/').includes('..')) return null;
 
   const normalized = path.posix.normalize('/' + raw);
   const vp = matchVirtualPath(virtualPaths, normalized);
-  if (vp) {
-    const vpNorm = normalizeVirtualRoot(vp.virtualPath);
-    const relative = vpNorm === '/' ? normalized : normalized.slice(vpNorm.length);
-    if (isCloudPath(vp.localPath)) {
-      // cloud folders: "cloud://<id>/<prefix>/<relative>" (".." was refused above)
-      const cloud = parseCloudPath(vp.localPath);
-      if (!cloud) return null;
-      return { virtualPath: vp, localPath: cloudPath(cloud.connectionId, joinKey(cloud.prefix, relative)) };
-    }
-    const root = path.resolve(vp.localPath);
-    const localPath = path.resolve(root, '.' + (relative || '/'));
-    if (localPath !== root && !localPath.startsWith(root + path.sep)) return null;
-    if (escapesRoot(root, localPath)) return null;
-
-    return { virtualPath: vp, localPath };
+  if (!vp) return null;
+  const vpNorm = normalizeVirtualRoot(vp.virtualPath);
+  const relative = vpNorm === '/' ? normalized : normalized.slice(vpNorm.length);
+  if (isCloudPath(vp.localPath)) {
+    // cloud folders: "cloud://<id>/<prefix>/<relative>" (".." was refused above)
+    const cloud = parseCloudPath(vp.localPath);
+    if (!cloud) return null;
+    return { resolved: { virtualPath: vp, localPath: cloudPath(cloud.connectionId, joinKey(cloud.prefix, relative)) } };
   }
-
-  return null;
+  const root = path.resolve(vp.localPath);
+  const localPath = path.resolve(root, '.' + (relative || '/'));
+  if (localPath !== root && !localPath.startsWith(root + path.sep)) return null;
+  return { resolved: { virtualPath: vp, localPath }, root };
 }
 
 /** "/docs/" → "/docs", "docs" → "/docs", "" → "/". */
@@ -163,6 +193,37 @@ export function escapesRoot(root: string, localPath: string): boolean {
         fs.lstatSync(current);
         return true;
       } catch { /* really missing: look at its parent */ }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return true;
+    rest.unshift(path.basename(current));
+    current = parent;
+  }
+}
+
+/** escapesRoot without blocking the event loop (same rules, same answers). */
+export async function escapesRootAsync(root: string, localPath: string): Promise<boolean> {
+  let realRoot: string;
+  try {
+    realRoot = await fs.promises.realpath(root);
+  } catch {
+    return false;
+  }
+  return escapesRealRootAsync(realRoot, localPath);
+}
+
+/** escapesRootAsync for a root whose real path is already known. */
+async function escapesRealRootAsync(realRoot: string, localPath: string): Promise<boolean> {
+  let current = path.resolve(localPath);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      const real = await fs.promises.realpath(current);
+      return !inside(realRoot, path.join(real, ...rest));
+    } catch (err: any) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return true;
+      // exists as an entry but can't be resolved: a dangling (or looping) link
+      if (await fs.promises.lstat(current).then(() => true, () => false)) return true;
     }
     const parent = path.dirname(current);
     if (parent === current) return true;

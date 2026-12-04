@@ -74,7 +74,14 @@ jest.mock('fs', () => {
     rmdirSync: jest.fn(),
     renameSync: jest.fn(),
     constants: real.constants,
-    promises: { ...real.promises, stat: jest.fn(async () => file()), readdir: jest.fn() },
+    promises: {
+      ...real.promises,
+      stat: jest.fn(async () => file()),
+      lstat: jest.fn(async () => file()),
+      readdir: jest.fn(async () => []),
+      // no symlinks in the fake filesystem (as realpathSync above)
+      realpath: jest.fn(async (p: string) => p),
+    },
   };
 });
 
@@ -89,8 +96,8 @@ import * as crypto from 'crypto';
 
 // ─── shared fixtures ───────────────────────────────────────────────────────
 
-/** Let the SFTP handlers' async fs work (promises, callbacks) finish. */
-const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
+/** Let the SFTP handlers' async fs work (promises, callbacks, the real realpath calls of path checks) finish. */
+const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 2)); };
 const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 
 const TEST_LISTENER: Listener = {
@@ -189,7 +196,7 @@ describe('Fix 1: dirHandles are isolated per connection', () => {
     const { client: clientB, sftp: sftpB } = simulateFullSession(handler, mockDb);
 
     // Client B opens a directory
-    (fs.readdir as unknown as jest.Mock).mockImplementation((_p: string, cb: any) => cb(null, ['file.txt']));
+    (fs.promises.readdir as unknown as jest.Mock).mockResolvedValue(['file.txt']);
     sftpB.emit('OPENDIR', 42, '/');
     await flush();
 
@@ -216,7 +223,7 @@ describe('Fix 1: dirHandles are isolated per connection', () => {
     const { sftp: sftpA } = simulateFullSession(handler, mockDb);
     const { sftp: sftpB } = simulateFullSession(handler, mockDb);
 
-    (fs.readdir as unknown as jest.Mock).mockImplementation((_p: string, cb: any) => cb(null, []));
+    (fs.promises.readdir as unknown as jest.Mock).mockResolvedValue([]);
     sftpA.emit('OPENDIR', 1, '/');
     sftpB.emit('OPENDIR', 2, '/');
     await flush();
@@ -395,11 +402,12 @@ describe('Fix 4: STAT and LSTAT log success:false on failure', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     // stat / lstat fail for paths containing "missing"
-    const fakeStat = (p: string, cb: any) => p.includes('missing')
-      ? cb(enoent())
-      : cb(null, { mode: 33188, uid: 0, gid: 0, size: 0, isDirectory: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date() });
-    (fs.stat as unknown as jest.Mock).mockImplementation(fakeStat);
-    (fs.lstat as unknown as jest.Mock).mockImplementation(fakeStat);
+    const fakeStat = async (p: string) => {
+      if (String(p).includes('missing')) throw enoent();
+      return { mode: 33188, uid: 0, gid: 0, size: 0, isDirectory: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date() };
+    };
+    (fs.promises.stat as jest.Mock).mockImplementation(fakeStat);
+    (fs.promises.lstat as jest.Mock).mockImplementation(fakeStat);
     const m = makeSFTPMocks();
     mockDb = m.mockDb; mockSSHSrv = m.mockSSHSrv;
     server = new SFTPServer(TEST_LISTENER, mockDb);
@@ -556,5 +564,89 @@ describe('READ never allocates more than one reply can carry', () => {
     const [, buffer, , length] = (fs.read as unknown as jest.Mock).mock.calls[0];
     expect(length).toBe(256 * 1024 - 1024);
     expect(buffer.length).toBe(256 * 1024 - 1024);
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// Request ordering (SFTP spec, "Request Synchronization and Reordering"):
+// overlapping READ / WRITE on a file and requests that change paths take
+// effect in the order received; everything else may run side by side
+// ══════════════════════════════════════════════════════════════════════════
+describe('requests take effect in the order the SFTP spec requires', () => {
+  let server: SFTPServer;
+  let mockDb: jest.Mocked<DatabaseManager>;
+  let mockSSHSrv: any;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    (fs.promises.stat as jest.Mock).mockImplementation(async () => ({ mode: 33188, uid: 0, gid: 0, size: 0, isDirectory: () => false, atimeMs: 0, mtimeMs: 0 }));
+    const m = makeSFTPMocks();
+    mockDb = m.mockDb; mockSSHSrv = m.mockSSHSrv;
+    server = new SFTPServer(TEST_LISTENER, mockDb);
+    await server.start();
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await server.stop();
+  });
+
+  test('a WRITE overlapping one still in flight waits for it; a disjoint one does not', async () => {
+    const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
+    sftp.emit('OPEN', 0, '/file.txt', 0x02 | 0x08, {}); // WRITE | CREAT
+    await flush();
+    const handle = (sftp.handle as jest.Mock).mock.calls[0][1];
+    // hold every fs.write until the test releases it
+    const held: Array<() => void> = [];
+    (fs.write as unknown as jest.Mock).mockImplementation((_fd: number, _b: Buffer, _o: number, l: number, _pos: number, cb: any) => {
+      held.push(() => cb(null, l));
+    });
+    sftp.emit('WRITE', 1, handle, 0, Buffer.from('aaaa'));
+    sftp.emit('WRITE', 2, handle, 2, Buffer.from('bbbb'));  // overlaps 1
+    sftp.emit('WRITE', 3, handle, 100, Buffer.from('cccc')); // disjoint
+    await flush();
+    const positions = () => (fs.write as unknown as jest.Mock).mock.calls.map(c => c[4]);
+    expect(positions()).toEqual([0, 100]);
+    held.shift()!(); // WRITE 1 done
+    await flush();
+    expect(positions()).toEqual([0, 100, 2]);
+  });
+
+  test('a READ overlapping a WRITE in flight waits for it; READs overlap freely', async () => {
+    const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
+    sftp.emit('OPEN', 0, '/file.txt', 0x01 | 0x02, {}); // READ | WRITE
+    await flush();
+    const handle = (sftp.handle as jest.Mock).mock.calls[0][1];
+    const held: Array<() => void> = [];
+    (fs.write as unknown as jest.Mock).mockImplementation((_fd: number, _b: Buffer, _o: number, l: number, _pos: number, cb: any) => {
+      held.push(() => cb(null, l));
+    });
+    sftp.emit('READ', 1, handle, 500, 10);
+    sftp.emit('WRITE', 2, handle, 0, Buffer.from('new data'));
+    sftp.emit('READ', 3, handle, 0, 8);   // must see the write
+    sftp.emit('READ', 4, handle, 500, 10); // overlaps only READ 1
+    await flush();
+    expect((fs.read as unknown as jest.Mock).mock.calls.map(c => c[4])).toEqual([500, 500]);
+    held.shift()!();
+    await flush();
+    expect((fs.read as unknown as jest.Mock).mock.calls.map(c => c[4])).toEqual([500, 500, 0]);
+  });
+
+  test('a STAT sent after a MKDIR runs after it; STATs run side by side', async () => {
+    const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
+    let releaseMkdir!: () => void;
+    const mkdir = jest.spyOn(fs.promises, 'mkdir').mockImplementation(() => new Promise<any>(r => { releaseMkdir = () => r(undefined); }));
+    const statted = () => (fs.promises.stat as jest.Mock).mock.calls.map(c => String(c[0])).filter(p => p !== '/tmp');
+    sftp.emit('STAT', 1, '/a.txt');
+    sftp.emit('STAT', 2, '/b.txt');
+    sftp.emit('MKDIR', 3, '/newdir', {});
+    sftp.emit('STAT', 4, '/newdir');
+    await flush();
+    expect(mkdir).toHaveBeenCalledTimes(1);
+    expect(statted()).toEqual(['/tmp/a.txt', '/tmp/b.txt']);
+    releaseMkdir();
+    await flush();
+    expect(statted()).toEqual(['/tmp/a.txt', '/tmp/b.txt', '/tmp/newdir']);
+    expect((sftp.status as jest.Mock).mock.calls.find(([id]: any[]) => id === 3)?.[1]).toBe(0);
   });
 });

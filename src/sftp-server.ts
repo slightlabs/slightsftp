@@ -18,7 +18,7 @@ import { FORCE_CLOSE_AFTER_MS, waitUntilIdle } from './drain';
 import { sshAlgorithmProfile, sshServerAlgorithms } from './crypto-policy';
 import { SessionTransferStats, TransferHandle, TransferTracker } from './transfers';
 import {
-  PathEscapeError, VpPermissionKey, matchVirtualPath, normalizeClientPath, resolveUserPath, virtualFolderChildren, vpAllows,
+  PathEscapeError, VpPermissionKey, matchVirtualPath, normalizeClientPath, resolveUserPathAsync, virtualFolderChildren, vpAllows,
 } from './path-utils';
 import { CloudEntry, CloudTarget, StagedDownload, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
 
@@ -86,16 +86,44 @@ interface OpenFile {
   hasher?: UploadHasher;
   pending: number;
   drained: Array<() => void>;
+  /** byte ranges of READs / WRITEs in flight (see rangeTurn) */
+  ranges: Set<InFlightRange>;
 }
 
-/** Run an fs call on an open file's fd, counted in `pending`. */
-function onFd<T>(open: OpenFile, op: (done: (err: NodeJS.ErrnoException | null, value?: T) => void) => void): Promise<T> {
+interface InFlightRange { start: number; end: number; write: boolean; done: Promise<void> }
+
+/**
+ * Run an fs call on an open file's fd, counted in `pending` from now on, even
+ * while it waits for `after` (an overlapping request it must follow).
+ */
+function onFd<T>(open: OpenFile, op: (done: (err: NodeJS.ErrnoException | null, value?: T) => void) => void, after?: Promise<void> | null): Promise<T> {
   open.pending++;
-  return new Promise<T>((resolve, reject) => op((err, value) => {
+  const run = () => new Promise<T>((resolve, reject) => op((err, value) => {
     if (--open.pending === 0) open.drained.splice(0).forEach(fn => fn());
     if (err) reject(err);
     else resolve(value as T);
   }));
+  return after ? after.then(run) : run();
+}
+
+/**
+ * The SFTP spec lets a server run non-overlapping READs and WRITEs on a file
+ * in parallel, but overlapping ones must take effect in the order they were
+ * received. Registers [start, end) and returns what it has to wait for (null:
+ * nothing) and the call that marks it finished.
+ */
+function rangeTurn(open: OpenFile, start: number, end: number, write: boolean): { after: Promise<void> | null; finish: () => void } {
+  const blockers: Promise<void>[] = [];
+  for (const r of open.ranges) {
+    if (r.start < end && start < r.end && (write || r.write)) blockers.push(r.done);
+  }
+  let finished!: () => void;
+  const entry: InFlightRange = { start, end, write, done: new Promise<void>(resolve => { finished = resolve; }) };
+  open.ranges.add(entry);
+  return {
+    after: blockers.length ? Promise.all(blockers).then(() => undefined) : null,
+    finish: () => { open.ranges.delete(entry); finished(); },
+  };
 }
 
 /** Resolves once no fs call is in flight on the file. */
@@ -108,6 +136,11 @@ function whenIdle(open: OpenFile): Promise<void> {
  * length (up to 4 GB) and a short read is legal, so larger requests get less.
  */
 const MAX_READ_LENGTH = 256 * 1024 - 1024;
+
+/** fs.realpath (the JavaScript implementation, like the realpathSync it replaces), as a promise. */
+function realpathOf(p: string): Promise<string> {
+  return new Promise((resolve, reject) => fs.realpath(p, (err, real) => err ? reject(err) : resolve(real)));
+}
 
 /** Directory entries sent per READDIR reply (clients ask until EOF). */
 const READDIR_PAGE = 128;
@@ -440,22 +473,47 @@ export class SFTPServer extends EventEmitter {
               // Map a client (virtual) path to a local path or "cloud://<id>/<key>".
               // Paths outside the user's mappings, ".." above them and symlinks that
               // lead out of them throw PathEscapeError (answered PERMISSION_DENIED).
-              const pathMapper = (virtualPath: string): string => {
+              // Real paths of the mapped folders, found on first use (see resolveUserPathAsync)
+              const realRoots = new Map<string, string>();
+              const pathMapper = async (virtualPath: string): Promise<string> => {
                 const normalized = normalizeClientPath(virtualPath);
                 const vp = matchVirtualPath(virtualPaths, normalized);
                 if (!vp) throw new PathEscapeError(normalized);
-                if (!isCloudPath(vp.localPath) && !fs.existsSync(vp.localPath)) {
+                if (!isCloudPath(vp.localPath) && !realRoots.has(path.resolve(vp.localPath))
+                  && !(await fs.promises.stat(vp.localPath).then(() => true, () => false))) {
                   // the mapped folder itself is created on first use (never anything below it)
-                  try {
-                    fs.mkdirSync(vp.localPath, { recursive: true });
-                  } catch (err) {
-                    logger.warn('Error creating mapped folder:', err);
-                  }
+                  await fs.promises.mkdir(vp.localPath, { recursive: true })
+                    .catch(err => logger.warn('Error creating mapped folder:', err));
                 }
-                const resolved = resolveUserPath(virtualPaths, normalized);
+                const resolved = await resolveUserPathAsync(virtualPaths, normalized, realRoots);
                 if (!resolved) throw new PathEscapeError(normalized);
-                logger.debug(`Path mapping: ${virtualPath} -> ${resolved.localPath}`);
                 return resolved.localPath;
+              };
+
+              /*
+               * Requests on paths, in the order the SFTP spec asks for ("requests
+               * relating to the same file in the order in which they are received"):
+               * read-only ones (STAT, LSTAT, OPENDIR, REALPATH, OPEN for reading) run
+               * side by side; one that changes something (MKDIR, RMDIR, REMOVE, RENAME,
+               * SETSTAT, OPEN for writing) starts after every request before it has
+               * finished, and every request after it waits for it.
+               */
+              let lastChange: Promise<void> = Promise.resolve();
+              let readsSinceChange = new Set<Promise<void>>();
+              const ordered = (kind: 'read' | 'change', run: () => Promise<void>): Promise<void> => {
+                const settled = (p: Promise<void>) => p.then(() => undefined, () => undefined);
+                if (kind === 'read') {
+                  const p = lastChange.then(run);
+                  const tracked = settled(p);
+                  readsSinceChange.add(tracked);
+                  tracked.then(() => readsSinceChange.delete(tracked));
+                  return p;
+                }
+                const before = Promise.all([lastChange, ...readsSinceChange]);
+                readsSinceChange = new Set();
+                const p = before.then(run);
+                lastChange = settled(p);
+                return p;
               };
 
               // Folders that only lead to mappings (e.g. "/" for a user given /docs and /photos)
@@ -505,19 +563,34 @@ export class SFTPServer extends EventEmitter {
                 });
               };
 
+              const statAttrs = (st: fs.Stats) => ({
+                mode: st.mode, uid: st.uid, gid: st.gid, size: st.size,
+                atime: Math.floor(st.atimeMs / 1000), mtime: Math.floor(st.mtimeMs / 1000)
+              });
+
               // A path that leads out of the user's folders through a symlink makes
               // pathMapper throw PathEscapeError: answer that request PERMISSION_DENIED
               // instead of letting the exception escape the event handler
               const registerRequest = sftp.on.bind(sftp) as (event: string, handler: (...args: any[]) => void) => void;
               (sftp as any).on = (event: string, handler: (...args: any[]) => void) => {
                 if (!/^[A-Z]+$/.test(event)) return registerRequest(event, handler);
+                const refuse = (reqId: number, args: any[], err: unknown) => {
+                  if (!(err instanceof PathEscapeError)) {
+                    logger.error(`SFTP ${event} failed:`, err);
+                    if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                    return;
+                  }
+                  logActivity('PATH_ESCAPE_DENIED', typeof args[0] === 'string' ? args[0] : '', false);
+                  if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
+                };
                 return registerRequest(event, (reqId: number, ...args: any[]) => {
                   try {
-                    return handler(reqId, ...args);
+                    const result: any = handler(reqId, ...args);
+                    // async handlers: the same answer for a path that escapes, later
+                    if (result && typeof result.then === 'function') result.then(undefined, (err: unknown) => refuse(reqId, args, err));
                   } catch (err) {
                     if (!(err instanceof PathEscapeError)) throw err;
-                    logActivity('PATH_ESCAPE_DENIED', typeof args[0] === 'string' ? args[0] : '', false);
-                    sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
+                    refuse(reqId, args, err);
                   }
                 });
               };
@@ -538,22 +611,26 @@ export class SFTPServer extends EventEmitter {
                   return deny();
                 }
 
-                const realPath = pathMapper(filename);
-                logger.debug(`SFTP OPEN: ${filename} -> ${realPath}`);
+                const replyHandle = (fd: number) => {
+                  const handleBuffer = Buffer.alloc(4);
+                  handleBuffer.writeUInt32BE(fd, 0);
+                  logActivity('OPEN', filename, true);
+                  sftp.handle(reqId, handleBuffer);
+                };
 
-                if (isCloudPath(realPath)) {
-                  const ready = writeFlag
-                    ? withCloud(this.db, realPath, t => t.backend.stat(t.key)).then(async existing => {
-                      const access = writeAccess(filename, !!existing, truncate);
-                      if (!access) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+                const openCloud = async (realPath: string): Promise<void> => {
+                  try {
+                    let access: 'full' | 'append' | null = null;
+                    if (writeFlag) {
+                      const existing = await withCloud(this.db, realPath, t => t.backend.stat(t.key));
+                      access = writeAccess(filename, !!existing, truncate);
+                      if (!access) return deny();
                       if (authenticatedUser?.quotaBytes) await quota.usage(authenticatedUser).catch(() => undefined);
-                      return access;
-                    })
-                    : Promise.resolve(null as 'full' | 'append' | null);
-                  ready.then(access => openCloudFile(this.db, realPath, flags).then(opened => ({ ...opened, access }))).then(({ fd, cloud, size, replacedSize, access }) => {
+                    }
+                    const { fd, cloud, size, replacedSize } = await openCloudFile(this.db, realPath, flags);
                     if (channelClosed) {
                       // the client left while the file was being opened
-                      try { fs.closeSync(fd); } catch { /* ignore */ }
+                      fs.close(fd, () => undefined);
                       discardCloudFile(cloud);
                       return;
                     }
@@ -572,77 +649,76 @@ export class SFTPServer extends EventEmitter {
                       cloud,
                       hasher: writeFlag && size === 0 ? uploadHasher(this.db) : undefined,
                       pending: 0,
-                      drained: []
+                      drained: [],
+                      ranges: new Set()
                     });
-                    const handleBuffer = Buffer.alloc(4);
-                    handleBuffer.writeUInt32BE(fd, 0);
-                    logActivity('OPEN', filename, true);
-                    sftp.handle(reqId, handleBuffer);
-                  }, (err: any) => {
-                    if (err?.code === 'EACCES') return deny();
+                    replyHandle(fd);
+                  } catch (err: any) {
                     logActivity('OPEN_FAILED', filename, false);
-                    cloudStatus(reqId, err);
-                  });
-                  return;
-                }
-
-                const openLocal = async (): Promise<void> => {
-                  let access: 'full' | 'append' | null = null;
-                  let previousSize = 0;
-                  if (writeFlag) {
-                    const existing = await fs.promises.stat(realPath).catch(() => undefined);
-                    access = writeAccess(filename, !!existing, truncate);
-                    if (!access) return deny();
-                    if (authenticatedUser?.quotaBytes) {
-                      // a truncating overwrite frees the old file's space for the quota
-                      if (truncate && existing) previousSize = existing.size;
-                      // measure current usage before writing
-                      await quota.usage(authenticatedUser).catch(() => undefined);
-                    }
+                    if (!channelClosed) cloudStatus(reqId, err);
                   }
-                  const handle = await new Promise<number>((resolve, reject) =>
-                    fs.open(realPath, this.convertSFTPFlags(flags), 0o644, (err, fd) => err ? reject(err) : resolve(fd)));
-                  let end = 0;
-                  try {
-                    if (writeFlag) end = await new Promise<number>(resolve => fs.fstat(handle, (err, st) => resolve(err ? 0 : st.size)));
-                  } finally {
-                    // the client left while the file was being opened
-                    if (channelClosed) fs.close(handle, () => undefined);
-                  }
-                  if (channelClosed) return;
-                  if (writeFlag) {
-                    writableHandles.add(handle);
-                    if (previousSize) quota.adjust(username!, -previousSize);
-                  }
-                  openFiles.set(handle, {
-                    path: filename,
-                    localPath: realPath,
-                    write: !!writeFlag,
-                    appendOnly: access === 'append',
-                    bytes: 0,
-                    end,
-                    live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download'),
-                    hasher: writeFlag && end === 0 ? uploadHasher(this.db) : undefined,
-                    pending: 0,
-                    drained: []
-                  });
-                  const handleBuffer = Buffer.alloc(4);
-                  handleBuffer.writeUInt32BE(handle, 0);
-                  logActivity('OPEN', filename, true);
-                  sftp.handle(reqId, handleBuffer);
                 };
 
-                openLocal().catch((err: any) => {
-                  logger.warn('SFTP OPEN error:', err);
-                  logActivity('OPEN_FAILED', filename, false);
-                  if (channelClosed) return;
-                  if (err?.code === 'ENOENT') {
-                    sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                  } else if (err?.code === 'EACCES' || err?.code === 'EPERM') {
-                    sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
-                  } else {
-                    sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                const openLocal = async (realPath: string): Promise<void> => {
+                  try {
+                    let access: 'full' | 'append' | null = null;
+                    let previousSize = 0;
+                    if (writeFlag) {
+                      const existing = await fs.promises.stat(realPath).catch(() => undefined);
+                      access = writeAccess(filename, !!existing, truncate);
+                      if (!access) return deny();
+                      if (authenticatedUser?.quotaBytes) {
+                        // a truncating overwrite frees the old file's space for the quota
+                        if (truncate && existing) previousSize = existing.size;
+                        // measure current usage before writing
+                        await quota.usage(authenticatedUser).catch(() => undefined);
+                      }
+                    }
+                    const handle = await new Promise<number>((resolve, reject) =>
+                      fs.open(realPath, this.convertSFTPFlags(flags), 0o644, (err, fd) => err ? reject(err) : resolve(fd)));
+                    let end = 0;
+                    try {
+                      if (writeFlag) end = await new Promise<number>(resolve => fs.fstat(handle, (err, st) => resolve(err ? 0 : st.size)));
+                    } finally {
+                      // the client left while the file was being opened
+                      if (channelClosed) fs.close(handle, () => undefined);
+                    }
+                    if (channelClosed) return;
+                    if (writeFlag) {
+                      writableHandles.add(handle);
+                      if (previousSize) quota.adjust(username!, -previousSize);
+                    }
+                    openFiles.set(handle, {
+                      path: filename,
+                      localPath: realPath,
+                      write: !!writeFlag,
+                      appendOnly: access === 'append',
+                      bytes: 0,
+                      end,
+                      live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download'),
+                      hasher: writeFlag && end === 0 ? uploadHasher(this.db) : undefined,
+                      pending: 0,
+                      drained: [],
+                      ranges: new Set()
+                    });
+                    replyHandle(handle);
+                  } catch (err: any) {
+                    logger.warn('SFTP OPEN error:', err);
+                    logActivity('OPEN_FAILED', filename, false);
+                    if (channelClosed) return;
+                    if (err?.code === 'ENOENT') {
+                      sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
+                    } else if (err?.code === 'EACCES' || err?.code === 'EPERM') {
+                      sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
+                    } else {
+                      sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                    }
                   }
+                };
+
+                return ordered(writeFlag ? 'change' : 'read', async () => {
+                  const realPath = await pathMapper(filename);
+                  await (isCloudPath(realPath) ? openCloud(realPath) : openLocal(realPath));
                 });
               });
 
@@ -663,7 +739,8 @@ export class SFTPServer extends EventEmitter {
                   return;
                 }
                 const buffer = Buffer.allocUnsafe(Math.min(length, MAX_READ_LENGTH));
-                onFd<number>(open, done => fs.read(handleNum, buffer, 0, buffer.length, offset, done)).then(bytesRead => {
+                const turn = rangeTurn(open, offset, offset + buffer.length, false);
+                onFd<number>(open, done => fs.read(handleNum, buffer, 0, buffer.length, offset, done), turn.after).finally(turn.finish).then(bytesRead => {
                   open.bytes += bytesRead;
                   open.live.add(bytesRead);
                   if (channelClosed) return;
@@ -709,7 +786,8 @@ export class SFTPServer extends EventEmitter {
                 }
                 open.hasher?.update(offset, data);
 
-                onFd<number>(open, done => fs.write(handleNum, data, 0, data.length, offset, done)).then(() => {
+                const turn = rangeTurn(open, offset, offset + data.length, true);
+                onFd<number>(open, done => fs.write(handleNum, data, 0, data.length, offset, done), turn.after).finally(turn.finish).then(() => {
                   open.bytes += data.length;
                   open.live.add(data.length);
                   if (channelClosed) return;
@@ -799,33 +877,31 @@ export class SFTPServer extends EventEmitter {
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
 
-                const realPath = pathMapper(dirPath);
-                logger.debug(`[OPENDIR] Mapping: ${dirPath} -> ${realPath}`);
-
-                if (isCloudPath(realPath)) {
-                  withCloud(this.db, realPath, t => t.backend.list(t.key)).then(entries => {
-                    const handleId = `dir_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-                    if (!this.dirHandles) this.dirHandles = new Map();
-                    this.dirHandles.set(handleId, { path: realPath, files: [], entries, sentAll: false, client });
-                    logActivity('OPENDIR', dirPath, true);
-                    sftp.handle(reqId, Buffer.from(handleId));
-                  }, (err: any) => {
-                    logActivity('OPENDIR_FAILED', dirPath, false);
-                    cloudStatus(reqId, err);
-                  });
-                  return;
-                }
-
-                fs.readdir(realPath, (err, files) => {
-                  if (err) {
-                    logger.warn('[OPENDIR] Error:', err);
-                    logActivity('OPENDIR_FAILED', dirPath, false);
-                    return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                  }
-                  // Entries are stat'ed and sent a page at a time by READDIR
+                return ordered('read', async () => {
+                  const realPath = await pathMapper(dirPath);
                   const handleId = `dir_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
                   if (!this.dirHandles) this.dirHandles = new Map();
-                  this.dirHandles.set(handleId, { path: realPath, files, next: 0, sentAll: false, client });
+
+                  if (isCloudPath(realPath)) {
+                    try {
+                      const entries = await withCloud(this.db, realPath, t => t.backend.list(t.key));
+                      this.dirHandles.set(handleId, { path: realPath, files: [], entries, sentAll: false, client });
+                    } catch (err: any) {
+                      logActivity('OPENDIR_FAILED', dirPath, false);
+                      return cloudStatus(reqId, err);
+                    }
+                  } else {
+                    let files: string[];
+                    try {
+                      files = await fs.promises.readdir(realPath);
+                    } catch (err) {
+                      logger.warn('[OPENDIR] Error:', err);
+                      logActivity('OPENDIR_FAILED', dirPath, false);
+                      return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
+                    }
+                    // entries are stat'ed and sent a page at a time by READDIR
+                    this.dirHandles.set(handleId, { path: realPath, files, next: 0, sentAll: false, client });
+                  }
                   logActivity('OPENDIR', dirPath, true);
                   sftp.handle(reqId, Buffer.from(handleId));
                 });
@@ -920,16 +996,17 @@ export class SFTPServer extends EventEmitter {
                   logActivity('SETSTAT_DENIED', filePath, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
-                const realPath = pathMapper(filePath);
-                if (!realPath) return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
-                if (isCloudPath(realPath)) return sftp.status(reqId, SFTP_STATUS_CODE.OK); // object stores keep their own times
-                try {
-                  fs.statSync(realPath);
-                  if (hasTimes(attrs)) fs.utimesSync(realPath, attrs.atime, attrs.mtime);
-                  sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                } catch (err: any) {
-                  sftp.status(reqId, err?.code === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
-                }
+                return ordered('change', async () => {
+                  const realPath = await pathMapper(filePath);
+                  if (isCloudPath(realPath)) return sftp.status(reqId, SFTP_STATUS_CODE.OK); // object stores keep their own times
+                  try {
+                    await fs.promises.stat(realPath);
+                    if (hasTimes(attrs)) await fs.promises.utimes(realPath, attrs.atime, attrs.mtime);
+                    sftp.status(reqId, SFTP_STATUS_CODE.OK);
+                  } catch (err: any) {
+                    sftp.status(reqId, err?.code === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
+                  }
+                });
               });
 
               sftp.on('FSETSTAT', (reqId, handle, attrs) => {
@@ -944,105 +1021,66 @@ export class SFTPServer extends EventEmitter {
                 );
               });
 
-              sftp.on('STAT', (reqId, filePath) => {
-                // Reset idle timeout on activity
+              // STAT follows symlinks, LSTAT does not
+              const statRequest = (kind: 'STAT' | 'LSTAT') => (reqId: number, filePath: string) => {
                 this.resetIdleTimeout(client, username!);
-
                 if (virtualFolder(filePath)) return sftp.attrs(reqId, virtualFolderAttrs());
-                const realPath = pathMapper(filePath);
-                if (isCloudPath(realPath)) {
-                  withCloud(this.db, realPath, t => t.backend.stat(t.key)).then(entry => {
-                    if (!entry) throw Object.assign(new Error('not found'), { code: 'ENOENT' });
-                    logActivity('STAT', filePath, true);
-                    sftp.attrs(reqId, cloudAttrs(entry));
-                  }).catch((err: any) => {
-                    logActivity('STAT_FAILED', filePath, false);
-                    cloudStatus(reqId, err);
-                  });
-                  return;
-                }
-                fs.stat(realPath, (err, stats) => {
-                  if (err) {
-                    logActivity('STAT_FAILED', filePath, false);
-                    return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
+                return ordered('read', async () => {
+                  const realPath = await pathMapper(filePath);
+                  try {
+                    let attrs;
+                    if (isCloudPath(realPath)) {
+                      const entry = await withCloud(this.db, realPath, t => t.backend.stat(t.key));
+                      if (!entry) throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+                      attrs = cloudAttrs(entry);
+                    } else {
+                      attrs = statAttrs(kind === 'STAT' ? await fs.promises.stat(realPath) : await fs.promises.lstat(realPath));
+                    }
+                    logActivity(kind, filePath, true);
+                    sftp.attrs(reqId, attrs);
+                  } catch (err: any) {
+                    logActivity(`${kind}_FAILED`, filePath, false);
+                    if (isCloudPath(realPath)) cloudStatus(reqId, err);
+                    else sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
                   }
-                  logActivity('STAT', filePath, true);
-                  sftp.attrs(reqId, {
-                    mode: stats.mode,
-                    uid: stats.uid,
-                    gid: stats.gid,
-                    size: stats.size,
-                    atime: Math.floor(stats.atimeMs / 1000),
-                    mtime: Math.floor(stats.mtimeMs / 1000)
-                  });
                 });
-              });
-
-              sftp.on('LSTAT', (reqId, filePath) => {
-                // Reset idle timeout on activity
-                this.resetIdleTimeout(client, username!);
-
-                if (virtualFolder(filePath)) return sftp.attrs(reqId, virtualFolderAttrs());
-                const realPath = pathMapper(filePath);
-                if (isCloudPath(realPath)) {
-                  withCloud(this.db, realPath, t => t.backend.stat(t.key)).then(entry => {
-                    if (!entry) throw Object.assign(new Error('not found'), { code: 'ENOENT' });
-                    logActivity('LSTAT', filePath, true);
-                    sftp.attrs(reqId, cloudAttrs(entry));
-                  }).catch((err: any) => {
-                    logActivity('LSTAT_FAILED', filePath, false);
-                    cloudStatus(reqId, err);
-                  });
-                  return;
-                }
-                fs.lstat(realPath, (err, stats) => {
-                  if (err) {
-                    logActivity('LSTAT_FAILED', filePath, false);
-                    return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                  }
-                  logActivity('LSTAT', filePath, true);
-                  sftp.attrs(reqId, {
-                    mode: stats.mode,
-                    uid: stats.uid,
-                    gid: stats.gid,
-                    size: stats.size,
-                    atime: Math.floor(stats.atimeMs / 1000),
-                    mtime: Math.floor(stats.mtimeMs / 1000)
-                  });
-                });
-              });
+              };
+              sftp.on('STAT', statRequest('STAT'));
+              sftp.on('LSTAT', statRequest('LSTAT'));
 
               sftp.on('REMOVE', (reqId, filePath) => {
                 if (!checkPermission('canDelete', filePath)) {
                   logActivity('REMOVE_DENIED', filePath, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
-
-                const realPath = pathMapper(filePath);
-                if (isCloudPath(realPath)) {
-                  // cloud files are deleted directly (the recycle bin is for local folders)
-                  withCloud(this.db, realPath, async t => {
-                    if ((await t.backend.stat(t.key))?.isDir) throw new Error('Is a folder');
-                    await t.backend.remove(t.key);
-                  }).then(() => {
-                    logActivity('REMOVE', filePath, true);
+                return ordered('change', async () => {
+                  const realPath = await pathMapper(filePath);
+                  if (isCloudPath(realPath)) {
+                    // cloud files are deleted directly (the recycle bin is for local folders)
+                    try {
+                      await withCloud(this.db, realPath, async t => {
+                        if ((await t.backend.stat(t.key))?.isDir) throw new Error('Is a folder');
+                        await t.backend.remove(t.key);
+                      });
+                      logActivity('REMOVE', filePath, true);
+                      quota.invalidate(username!);
+                      sftp.status(reqId, SFTP_STATUS_CODE.OK);
+                    } catch (err: any) {
+                      logActivity('REMOVE_FAILED', filePath, false);
+                      cloudStatus(reqId, err);
+                    }
+                    return;
+                  }
+                  try {
+                    const outcome = deleteFile(this.db, username!, filePath, realPath);
+                    logActivity(outcome === 'trashed' ? 'REMOVE (to recycle bin)' : 'REMOVE', filePath, true);
                     quota.invalidate(username!);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  }, (err: any) => {
+                  } catch (err) {
                     logActivity('REMOVE_FAILED', filePath, false);
-                    cloudStatus(reqId, err);
-                  });
-                  return;
-                }
-                try {
-                  const outcome = deleteFile(this.db, username!, filePath, realPath);
-                  logActivity(outcome === 'trashed' ? 'REMOVE (to recycle bin)' : 'REMOVE', filePath, true);
-                  quota.invalidate(username!);
-                  sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                } catch (err) {
-                  logActivity('REMOVE_FAILED', filePath, false);
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                }
+                    sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                  }
+                });
               });
 
               sftp.on('RMDIR', (reqId, dirPath) => {
@@ -1050,26 +1088,19 @@ export class SFTPServer extends EventEmitter {
                   logActivity('RMDIR_DENIED', dirPath, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
-
-                const realPath = pathMapper(dirPath);
-                if (isCloudPath(realPath)) {
-                  withCloud(this.db, realPath, t => t.backend.rmdir(t.key)).then(() => {
+                return ordered('change', async () => {
+                  const realPath = await pathMapper(dirPath);
+                  try {
+                    if (isCloudPath(realPath)) await withCloud(this.db, realPath, t => t.backend.rmdir(t.key));
+                    else await fs.promises.rmdir(realPath);
                     logActivity('RMDIR', dirPath, true);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  }, (err: any) => {
+                  } catch (err: any) {
                     logActivity('RMDIR_FAILED', dirPath, false);
-                    cloudStatus(reqId, err);
-                  });
-                  return;
-                }
-                try {
-                  fs.rmdirSync(realPath);
-                  logActivity('RMDIR', dirPath, true);
-                  sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                } catch (err) {
-                  logActivity('RMDIR_FAILED', dirPath, false);
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                }
+                    if (isCloudPath(realPath)) cloudStatus(reqId, err);
+                    else sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                  }
+                });
               });
 
               sftp.on('MKDIR', (reqId, dirPath, attrs) => {
@@ -1077,26 +1108,19 @@ export class SFTPServer extends EventEmitter {
                   logActivity('MKDIR_DENIED', dirPath, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
-
-                const realPath = pathMapper(dirPath);
-                if (isCloudPath(realPath)) {
-                  withCloud(this.db, realPath, t => t.backend.mkdir(t.key)).then(() => {
+                return ordered('change', async () => {
+                  const realPath = await pathMapper(dirPath);
+                  try {
+                    if (isCloudPath(realPath)) await withCloud(this.db, realPath, t => t.backend.mkdir(t.key));
+                    else await fs.promises.mkdir(realPath, { recursive: true });
                     logActivity('MKDIR', dirPath, true);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  }, (err: any) => {
+                  } catch (err: any) {
                     logActivity('MKDIR_FAILED', dirPath, false);
-                    cloudStatus(reqId, err);
-                  });
-                  return;
-                }
-                try {
-                  fs.mkdirSync(realPath, { recursive: true });
-                  logActivity('MKDIR', dirPath, true);
-                  sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                } catch (err) {
-                  logActivity('MKDIR_FAILED', dirPath, false);
-                  sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
-                }
+                    if (isCloudPath(realPath)) cloudStatus(reqId, err);
+                    else sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                  }
+                });
               });
 
               sftp.on('RENAME', (reqId, oldPath, newPath) => {
@@ -1105,107 +1129,88 @@ export class SFTPServer extends EventEmitter {
                   logActivity('RENAME_DENIED', label, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
-
-                const realOldPath = pathMapper(oldPath);
-                const realNewPath = pathMapper(newPath);
                 // A rename never silently destroys a file: replacing an existing one needs
                 // the Delete permission on it, and the old file goes to the recycle bin
                 const refuseReplace = () => {
                   logActivity('RENAME_DENIED (target exists)', label, false);
                   sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED, 'A file with that name already exists');
                 };
-                if (isCloudPath(realOldPath) || isCloudPath(realNewPath)) {
-                  const from = isCloudPath(realOldPath) ? cloudTarget(this.db, realOldPath) : null;
-                  const to = isCloudPath(realNewPath) ? cloudTarget(this.db, realNewPath) : null;
-                  if (!from || !to || from.connectionId !== to.connectionId) {
-                    // moving between this computer and a bucket (or two buckets) is a copy, not a rename
-                    logActivity('RENAME_FAILED', label, false);
-                    return sftp.status(reqId, SFTP_STATUS_CODE.OP_UNSUPPORTED, 'Cannot move between different storage locations');
+                return ordered('change', async () => {
+                  const realOldPath = await pathMapper(oldPath);
+                  const realNewPath = await pathMapper(newPath);
+                  if (isCloudPath(realOldPath) || isCloudPath(realNewPath)) {
+                    const from = isCloudPath(realOldPath) ? cloudTarget(this.db, realOldPath) : null;
+                    const to = isCloudPath(realNewPath) ? cloudTarget(this.db, realNewPath) : null;
+                    if (!from || !to || from.connectionId !== to.connectionId) {
+                      // moving between this computer and a bucket (or two buckets) is a copy, not a rename
+                      logActivity('RENAME_FAILED', label, false);
+                      return sftp.status(reqId, SFTP_STATUS_CODE.OP_UNSUPPORTED, 'Cannot move between different storage locations');
+                    }
+                    try {
+                      const existing = from.key === to.key ? null : await to.backend.stat(to.key);
+                      if (existing) {
+                        if (existing.isDir || !checkPermission('canDelete', newPath)) return refuseReplace();
+                        await to.backend.remove(to.key);
+                        logActivity('REMOVE (replaced by rename)', newPath, true);
+                        quota.invalidate(username!);
+                      }
+                      await from.backend.rename(from.key, to.key);
+                      logActivity('RENAME', label, true);
+                      sftp.status(reqId, SFTP_STATUS_CODE.OK);
+                    } catch (err: any) {
+                      logActivity('RENAME_FAILED', label, false);
+                      cloudStatus(reqId, err);
+                    }
+                    return;
                   }
-                  (async () => {
-                    const existing = from.key === to.key ? null : await to.backend.stat(to.key);
-                    if (existing) {
-                      if (existing.isDir || !checkPermission('canDelete', newPath)) return refuseReplace();
-                      await to.backend.remove(to.key);
-                      logActivity('REMOVE (replaced by rename)', newPath, true);
+                  try {
+                    const target = await fs.promises.lstat(realNewPath).catch((err: any) => {
+                      if (err?.code === 'ENOENT') return undefined;
+                      throw err;
+                    });
+                    // the same file under another spelling ("a" -> "A" on Windows / macOS) is not a replacement
+                    const sameFile = !!target && await fs.promises.stat(realOldPath).then(() => true, () => false)
+                      && await realpathOf(realOldPath) === await realpathOf(realNewPath);
+                    if (target && !sameFile) {
+                      if (target.isDirectory() || !checkPermission('canDelete', newPath)) return refuseReplace();
+                      const outcome = deleteFile(this.db, username!, normalizeClientPath(newPath), realNewPath);
+                      logActivity(outcome === 'trashed' ? 'REMOVE (replaced by rename, to recycle bin)' : 'REMOVE (replaced by rename)', newPath, true);
                       quota.invalidate(username!);
                     }
-                    await from.backend.rename(from.key, to.key);
+                    await fs.promises.rename(realOldPath, realNewPath);
                     logActivity('RENAME', label, true);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  })().catch((err: any) => {
+                  } catch (err: any) {
                     logActivity('RENAME_FAILED', label, false);
-                    cloudStatus(reqId, err);
-                  });
-                  return;
-                }
-                try {
-                  const target = fs.lstatSync(realNewPath, { throwIfNoEntry: false });
-                  // the same file under another spelling ("a" -> "A" on Windows / macOS) is not a replacement
-                  const sameFile = target && fs.existsSync(realOldPath) && fs.realpathSync(realOldPath) === fs.realpathSync(realNewPath);
-                  if (target && !sameFile) {
-                    if (target.isDirectory() || !checkPermission('canDelete', newPath)) return refuseReplace();
-                    const outcome = deleteFile(this.db, username!, normalizeClientPath(newPath), realNewPath);
-                    logActivity(outcome === 'trashed' ? 'REMOVE (replaced by rename, to recycle bin)' : 'REMOVE (replaced by rename)', newPath, true);
-                    quota.invalidate(username!);
+                    sftp.status(reqId, err?.code === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
                   }
-                  fs.renameSync(realOldPath, realNewPath);
-                  logActivity('RENAME', label, true);
-                  sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                } catch (err: any) {
-                  logActivity('RENAME_FAILED', label, false);
-                  sftp.status(reqId, err?.code === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
-                }
+                });
               });
 
               sftp.on('REALPATH', (reqId, filePath) => {
-                // REALPATH should return the normalized VIRTUAL path, not the local filesystem path
-                // The client will use this path in subsequent operations, so it must remain virtual
-                
-                // Normalize the virtual path to POSIX format
-                let normalizedPath = (filePath || '/').replace(/\\/g, '/');
-                
-                // Ensure it starts with /
-                if (!normalizedPath.startsWith('/')) {
-                  normalizedPath = '/' + normalizedPath;
-                }
-                
-                // Resolve any .. or . in the path
-                normalizedPath = path.posix.normalize(normalizedPath);
-                
+                // REALPATH answers with the normalised VIRTUAL path (never the local one):
+                // the client uses it in its next requests
+                const normalizedPath = path.posix.normalize('/' + (filePath || '/').replace(/\\/g, '/'));
                 if (virtualFolder(normalizedPath)) {
                   return sftp.name(reqId, [{ filename: normalizedPath, longname: normalizedPath, attrs: virtualFolderAttrs() }]);
                 }
-                // Verify the path exists by mapping to local and checking
-                const mapped = pathMapper(normalizedPath);
-                if (isCloudPath(mapped)) {
-                  withCloud(this.db, mapped, t => t.backend.stat(t.key)).then(entry => {
-                    if (!entry) return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                    sftp.name(reqId, [{ filename: normalizedPath, longname: normalizedPath, attrs: cloudAttrs(entry) }]);
-                  }, () => sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE));
-                  return;
-                }
-                try {
-                  const localPath = mapped;
-                  const stats = fs.statSync(localPath);
-                  
-                  // Return the VIRTUAL path, not the local path
-                  sftp.name(reqId, [{
-                    filename: normalizedPath,
-                    longname: normalizedPath,
-                    attrs: {
-                      mode: stats.mode,
-                      uid: stats.uid,
-                      gid: stats.gid,
-                      size: stats.size,
-                      atime: Math.floor(stats.atimeMs / 1000),
-                      mtime: Math.floor(stats.mtimeMs / 1000)
+                return ordered('read', async () => {
+                  // the path must exist
+                  const mapped = await pathMapper(normalizedPath);
+                  try {
+                    let attrs;
+                    if (isCloudPath(mapped)) {
+                      const entry = await withCloud(this.db, mapped, t => t.backend.stat(t.key));
+                      if (!entry) return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
+                      attrs = cloudAttrs(entry);
+                    } else {
+                      attrs = statAttrs(await fs.promises.stat(mapped));
                     }
-                  }]);
-                } catch (err) {
-                  // Path doesn't exist
-                  sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                }
+                    sftp.name(reqId, [{ filename: normalizedPath, longname: normalizedPath, attrs }]);
+                  } catch {
+                    sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
+                  }
+                });
               });
             });
           });
