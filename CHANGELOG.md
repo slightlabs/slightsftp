@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.10.1 — 2026-12-05
 
 ### Fixed
 - SFTP: for a user with a storage quota, the first upload after a delete or rename held up
