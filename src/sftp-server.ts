@@ -90,6 +90,20 @@ interface OpenFile {
   ranges: Set<InFlightRange>;
   /** opened with O_APPEND: the kernel writes at the end, whatever the offset */
   appendMode?: boolean;
+  /** the user's quota usage being measured: WRITEs wait for it (see OPEN) */
+  quotaReady?: Promise<void>;
+}
+
+/** End an operation counted in `pending` that did not go through onFd. */
+function releasePending(open: OpenFile): void {
+  if (--open.pending === 0) open.drained.splice(0).forEach(fn => fn());
+}
+
+/** Note on the file when its quota measurement is done, so later WRITEs no longer wait. */
+function trackQuotaReady(open: OpenFile, ready: Promise<void> | undefined): void {
+  if (!ready) return;
+  open.quotaReady = ready;
+  ready.then(() => { if (open.quotaReady === ready) open.quotaReady = undefined; });
 }
 
 interface InFlightRange { start: number; end: number; write: boolean; done: Promise<void> }
@@ -634,7 +648,6 @@ export class SFTPServer extends EventEmitter {
                       const existing = await withCloud(this.db, realPath, t => t.backend.stat(t.key));
                       access = writeAccess(filename, !!existing, truncate);
                       if (!access) return deny();
-                      if (authenticatedUser?.quotaBytes) await quota.usage(authenticatedUser).catch(() => undefined);
                     }
                     const { fd, cloud, size, replacedSize } = await openCloudFile(this.db, realPath, flags);
                     if (channelClosed) {
@@ -661,6 +674,7 @@ export class SFTPServer extends EventEmitter {
                       drained: [],
                       ranges: new Set()
                     });
+                    trackQuotaReady(openFiles.get(fd)!, quotaReady);
                     replyHandle(fd);
                   } catch (err: any) {
                     logActivity('OPEN_FAILED', filename, false);
@@ -676,12 +690,8 @@ export class SFTPServer extends EventEmitter {
                       const existing = await fs.promises.stat(realPath).catch(() => undefined);
                       access = writeAccess(filename, !!existing, truncate);
                       if (!access) return deny();
-                      if (authenticatedUser?.quotaBytes) {
-                        // a truncating overwrite frees the old file's space for the quota
-                        if (truncate && existing) previousSize = existing.size;
-                        // measure current usage before writing
-                        await quota.usage(authenticatedUser).catch(() => undefined);
-                      }
+                      // a truncating overwrite frees the old file's space for the quota
+                      if (authenticatedUser?.quotaBytes && truncate && existing) previousSize = existing.size;
                     }
                     const handle = await new Promise<number>((resolve, reject) =>
                       fs.open(realPath, this.convertSFTPFlags(flags), 0o644, (err, fd) => err ? reject(err) : resolve(fd)));
@@ -712,6 +722,7 @@ export class SFTPServer extends EventEmitter {
                       ranges: new Set(),
                       appendMode: appendFlag
                     });
+                    trackQuotaReady(openFiles.get(handle)!, quotaReady);
                     replyHandle(handle);
                   } catch (err: any) {
                     logger.warn('SFTP OPEN error:', err);
@@ -726,6 +737,15 @@ export class SFTPServer extends EventEmitter {
                     }
                   }
                 };
+
+                // A user with a quota: usage must be known before this file's WRITEs
+                // are checked. Measuring can take a full walk of their folders
+                // (after a delete or rename), so it starts now but nothing waits for
+                // it here: in the ordered turn it would hold up every later request
+                // of the session. Only this file's WRITEs wait (see quotaReady).
+                const quotaReady = writeFlag && authenticatedUser?.quotaBytes
+                  ? quota.usage(authenticatedUser).then(() => undefined, () => undefined)
+                  : undefined;
 
                 return ordered(writeFlag ? 'change' : 'read', async () => {
                   const realPath = await pathMapper(filename, !!writeFlag);
@@ -777,6 +797,25 @@ export class SFTPServer extends EventEmitter {
                 if (!open || !writableHandles.has(handleNum)) {
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
+                if (open.quotaReady) {
+                  // usage still being measured: checked once it is known. WRITEs that
+                  // wait resume in the order they arrived, and count as pending so a
+                  // CLOSE behind them waits too.
+                  open.pending++;
+                  open.quotaReady.then(() => {
+                    try {
+                      writeChunk(reqId, handleNum, open, offset, data);
+                    } finally {
+                      releasePending(open);
+                    }
+                  });
+                  return;
+                }
+                writeChunk(reqId, handleNum, open, offset, data);
+              });
+
+              const writeChunk = (reqId: number, handleNum: number, open: OpenFile, offset: number, data: Buffer) => {
+                if (channelClosed) return;
 
                 // Append permission only: add to the end, never change existing bytes
                 if (open.appendOnly && offset < open.end) {
@@ -815,7 +854,7 @@ export class SFTPServer extends EventEmitter {
                   logger.warn('SFTP WRITE error:', err);
                   if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
                 });
-              });
+              };
 
               sftp.on('CLOSE', (reqId, handle) => {
                 // Try to parse as a directory handle first

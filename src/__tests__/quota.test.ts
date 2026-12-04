@@ -236,6 +236,51 @@ describe('quotas are enforced on every upload path', () => {
     expect(db.getRecentActivities(undefined, 100).some(a => a.action === 'WRITE_DENIED (quota exceeded)')).toBe(true);
   });
 
+  test('SFTP: a slow quota measurement holds only that upload\'s writes, never other requests', async () => {
+    const c = await sftp();
+    const call = (fn: string, ...args: any[]) => new Promise<any>((resolve, reject) => c.sftp[fn](...args, (err: any, v: any) => (err ? reject(err) : resolve(v))));
+    const measure = jest.spyOn(getQuotaManager(db) as any, 'measure');
+    try {
+      // usage is stale (reset() invalidated it): the next upload must measure, slowly
+      let release!: (bytes: number) => void;
+      measure.mockImplementation(() => new Promise<number>(r => { release = r; }));
+      const settled = (p: Promise<any>) => Promise.race([p.then(() => true, () => true), new Promise(r => setTimeout(() => r(false), 300))]);
+
+      const handle = await call('open', '/held.bin', 'w'); // answered without waiting
+      const write = call('write', handle, Buffer.from('held data'), 0, 9, 0);
+      const close = call('close', handle); // queued right behind the write
+      expect(await call('stat', '/inbox')).toBeTruthy(); // other requests carry on
+      expect(await settled(write)).toBe(false); // the write waits for the measurement
+      expect(await settled(close)).toBe(false); // and so does the CLOSE behind it
+
+      release(0);
+      await write;
+      await close;
+      expect(fs.readFileSync(path.join(root, 'held.bin'), 'utf8')).toBe('held data');
+    } finally {
+      measure.mockRestore();
+      await c.end();
+    }
+  });
+
+  test('SFTP: writes that waited for the measurement are still checked against it', async () => {
+    const c = await sftp();
+    const call = (fn: string, ...args: any[]) => new Promise<any>((resolve, reject) => c.sftp[fn](...args, (err: any, v: any) => (err ? reject(err) : resolve(v))));
+    const measure = jest.spyOn(getQuotaManager(db) as any, 'measure');
+    try {
+      let release!: (bytes: number) => void;
+      measure.mockImplementation(() => new Promise<number>(r => { release = r; }));
+      const handle = await call('open', '/full.bin', 'w');
+      const write = call('write', handle, Buffer.alloc(8 * KB), 0, 8 * KB, 0);
+      release(96 * KB); // nearly full: 8 KB more does not fit in 100 KB
+      await expect(write).rejects.toThrow(/quota/i);
+      await call('close', handle);
+    } finally {
+      measure.mockRestore();
+      await c.end();
+    }
+  });
+
   test('FTP: an upload that would exceed the quota is aborted', async () => {
     const c = new ftp.Client(5000);
     await c.access({ host: '127.0.0.1', port: ftpPort, user: 'quinn', password: 'Quinn-Pass1' });

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- SFTP: for a user with a storage quota, the first upload after a delete or rename held up
+  every other request of the session (folder listings, file checks) while their usage was
+  measured again, which takes a walk of all their folders: seconds or minutes on large
+  trees, long enough for clients to time out. Only that upload's writes wait for the
+  measurement now.
+
+### Tests
+- Every test run starts from a fresh folder for generated keys and certificates, created
+  before the first test, so a run on a developer machine starts exactly like one on a new
+  CI runner.
+
 ## v1.10.0 — 2026-12-05
 
 ### Performance
