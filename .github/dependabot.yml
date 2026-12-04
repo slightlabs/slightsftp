@@ -10,6 +10,13 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
     open-pull-requests-limit: 10
+    ignore:
+      # 13.x is ESM-only (and reads its version via import.meta): Jest cannot
+      # require it on Node 22, which CI and the release still test on. It is only
+      # used by the tests; upgrade once the minimum Node lets Jest load ESM
+      # packages (Node 24.9+).
+      - dependency-name: ssh2-sftp-client
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
