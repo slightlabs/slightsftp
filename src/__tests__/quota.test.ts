@@ -59,6 +59,73 @@ describe('usage measurement', () => {
     await expect(m.assertRoom(u, 6701)).rejects.toThrow(/quota exceeded/);
   });
 
+  // Usage is a running figure: measured once, refreshed in the background
+  // when old, and measured again (awaited) only after invalidate()
+  const spyMeasure = (m: QuotaManager) => jest.spyOn(m as any, 'measure');
+  const age = (m: QuotaManager, username: string) => { (m as any).cache.get(username).at -= 60_000; };
+
+  test('concurrent first measurements share one walk of the folders', async () => {
+    const m = new QuotaManager(db);
+    const measure = spyMeasure(m);
+    const u = db.getUser('u')!;
+    const results = await Promise.all([m.usage(u), m.usage(u), m.usage(u)]);
+    expect(results.map(r => r.usedBytes)).toEqual([3300, 3300, 3300]);
+    expect(measure).toHaveBeenCalledTimes(1);
+  });
+
+  test('an old figure is answered at once and refreshed in the background', async () => {
+    const m = new QuotaManager(db);
+    const u = db.getUser('u')!;
+    await m.usage(u);
+    m.adjust('u', 100); // e.g. an upload the scan will see next time
+    age(m, 'u');
+    let release!: () => void;
+    const measure = spyMeasure(m).mockImplementation(() => new Promise<number>(r => { release = () => r(3300); }));
+    // answered from the running figure without waiting for the scan
+    expect((await m.usage(u)).usedBytes).toBe(3400);
+    expect(measure).toHaveBeenCalledTimes(1);
+    release();
+    await (m as any).scans.get('u')?.promise;
+    await new Promise(r => setImmediate(r));
+    expect((await m.usage(u)).usedBytes).toBe(3300);
+  });
+
+  test('bytes adjusted during a scan are added to its result', async () => {
+    const m = new QuotaManager(db);
+    const u = db.getUser('u')!;
+    let release!: (n: number) => void;
+    spyMeasure(m).mockImplementation(() => new Promise<number>(r => { release = r; }));
+    const first = m.usage(u);
+    await new Promise(r => setImmediate(r));
+    m.adjust('u', 700); // an upload landing while the folders are walked
+    release(3300);
+    expect((await first).usedBytes).toBe(4000);
+  });
+
+  test('invalidate during a scan makes the next usage() measure again', async () => {
+    const m = new QuotaManager(db);
+    const u = db.getUser('u')!;
+    let release!: (n: number) => void;
+    const measure = spyMeasure(m).mockImplementation(() => new Promise<number>(r => { release = r; }));
+    const first = m.usage(u);
+    await new Promise(r => setImmediate(r));
+    m.invalidate('u'); // e.g. a delete the running scan may have missed
+    release(9999);
+    await first;
+    measure.mockResolvedValue(3300);
+    expect((await m.usage(u)).usedBytes).toBe(3300);
+    expect(measure).toHaveBeenCalledTimes(2);
+  });
+
+  test('after invalidate the last figure still guards writes until the next measurement', async () => {
+    const m = new QuotaManager(db);
+    const u = db.getUser('u')!;
+    await m.usage(u);
+    m.adjust('u', 6000); // 9300 of 10 000 used
+    m.invalidate('u');
+    expect(m.wouldExceed(u, 1000)).toBe(true);
+  });
+
   test.each([['', null], [undefined, null], ['1', 1048576], [0.5, 524288]])('quotaFromMegabytes(%p) → %p', (input, bytes) => {
     expect(quotaFromMegabytes(input)).toBe(bytes);
   });

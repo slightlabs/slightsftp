@@ -2,7 +2,11 @@
  * Per-user storage quotas. A user's usage is the total size of the files in
  * the folders their virtual paths map to (each folder counted once), local or
  * in cloud storage.
- * Usage is measured on demand, cached briefly, and adjusted as uploads land.
+ * Usage is measured once, then kept as a running figure: uploads adjust it as
+ * they land, and once it is older than CACHE_MS the next upload refreshes it
+ * in the background instead of waiting for a full walk of the user's folders.
+ * After deletes / renames / quota changes (invalidate) the next measurement
+ * is awaited, so freed space is seen at once.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -11,6 +15,8 @@ import { User } from './types';
 import { getBackend, isCloudPath, parseCloudPath } from './cloud-storage';
 
 const CACHE_MS = 30_000;
+/** Files stat'ed at once while measuring a folder. */
+const STAT_BATCH = 64;
 
 export class QuotaExceededError extends Error {
   code = 'EQUOTA';
@@ -38,11 +44,16 @@ async function folderSize(dir: string): Promise<number> {
     } catch {
       continue;
     }
+    const files: string[] = [];
     for (const entry of entries) {
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) stack.push(full);
-      else if (entry.isFile()) total += (await fs.promises.stat(full).catch(() => ({ size: 0 }))).size;
+      else if (entry.isFile()) files.push(full);
       // symlinks are not followed
+    }
+    for (let i = 0; i < files.length; i += STAT_BATCH) {
+      const sizes = await Promise.all(files.slice(i, i + STAT_BATCH).map(f => fs.promises.stat(f).then(st => st.size, () => 0)));
+      for (const size of sizes) total += size;
     }
   }
   return total;
@@ -73,20 +84,73 @@ export interface QuotaUsage {
   quotaBytes: number | null;
 }
 
+interface CachedUsage {
+  used: number;
+  at: number;
+  /** invalidated: the next usage() waits for a fresh measurement */
+  dirty: boolean;
+}
+
+interface Scan {
+  promise: Promise<number>;
+  /** bytes adjusted while the scan runs (it may not have seen them) */
+  delta: number;
+  /** the user's invalidation state when it started */
+  generation: string;
+}
+
 export class QuotaManager {
-  private cache = new Map<string, { used: number; at: number }>();
+  private cache = new Map<string, CachedUsage>();
+  /** measurements in progress: concurrent callers share one walk of the folders */
+  private scans = new Map<string, Scan>();
+  /** bumped by invalidate(): a scan started before it may predate a delete */
+  private generations = new Map<string, number>();
+  private globalGeneration = 0;
 
   constructor(private db: DatabaseManager) {}
 
+  private generation(username: string): string {
+    return `${this.globalGeneration}:${this.generations.get(username) ?? 0}`;
+  }
+
   async usage(user: User): Promise<QuotaUsage> {
+    const quotaBytes = user.quotaBytes ?? null;
     const cached = this.cache.get(user.username);
-    if (cached && Date.now() - cached.at < CACHE_MS) {
-      return { usedBytes: cached.used, quotaBytes: user.quotaBytes ?? null };
+    if (cached && !cached.dirty) {
+      // a running figure: refresh it in the background once it is old
+      if (Date.now() - cached.at >= CACHE_MS) this.refresh(user).catch(() => undefined);
+      return { usedBytes: cached.used, quotaBytes };
     }
+    return { usedBytes: await this.refresh(user), quotaBytes };
+  }
+
+  /** Measure the user's usage, joining a measurement already in progress. */
+  private refresh(user: User): Promise<number> {
+    const generation = this.generation(user.username);
+    const running = this.scans.get(user.username);
+    if (running && running.generation === generation) return running.promise;
+
+    const scan: Scan = { promise: Promise.resolve(0), delta: 0, generation };
+    scan.promise = this.measure(user).then(measured => {
+      const used = Math.max(0, measured + scan.delta);
+      if (this.scans.get(user.username) === scan) this.scans.delete(user.username);
+      // invalidated while measuring: keep the figure but measure again next time
+      this.cache.set(user.username, { used, at: Date.now(), dirty: this.generation(user.username) !== generation });
+      return used;
+    }, err => {
+      if (this.scans.get(user.username) === scan) this.scans.delete(user.username);
+      throw err;
+    });
+    this.scans.set(user.username, scan);
+    return scan.promise;
+  }
+
+  /** A full walk of the user's folders (and cloud prefixes). */
+  private async measure(user: User): Promise<number> {
     const localPaths = this.db.getVirtualPaths(user.id!).map(vp => vp.localPath);
     const roots = distinctRoots(localPaths.filter(p => !isCloudPath(p)));
-    let used = 0;
-    for (const root of roots) used += await folderSize(root);
+    const local = await Promise.all(roots.map(folderSize));
+    let used = local.reduce((a, b) => a + b, 0);
     for (const root of distinctCloudRoots(localPaths.filter(isCloudPath))) {
       const target = parseCloudPath(root);
       if (!target) continue;
@@ -96,8 +160,7 @@ export class QuotaManager {
         // an unreachable bucket counts as empty rather than blocking every upload
       }
     }
-    this.cache.set(user.username, { used, at: Date.now() });
-    return { usedBytes: used, quotaBytes: user.quotaBytes ?? null };
+    return used;
   }
 
   /** Throws QuotaExceededError when adding `bytes` would go over the user's quota. */
@@ -118,12 +181,24 @@ export class QuotaManager {
   adjust(username: string, delta: number): void {
     const cached = this.cache.get(username);
     if (cached) cached.used = Math.max(0, cached.used + delta);
+    const scan = this.scans.get(username);
+    if (scan) scan.delta += delta;
   }
 
-  /** Forget cached usage (e.g. after deletes / quota changes). */
+  /**
+   * Usage changed in ways not adjusted for (deletes, renames, quota or folder
+   * changes): the next usage() measures again and waits for it. Until then
+   * the last figure still guards per-chunk checks.
+   */
   invalidate(username?: string): void {
-    if (username) this.cache.delete(username);
-    else this.cache.clear();
+    if (username) {
+      this.generations.set(username, (this.generations.get(username) ?? 0) + 1);
+      const cached = this.cache.get(username);
+      if (cached) cached.dirty = true;
+    } else {
+      this.globalGeneration++;
+      for (const cached of this.cache.values()) cached.dirty = true;
+    }
   }
 }
 

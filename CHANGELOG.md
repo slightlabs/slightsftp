@@ -9,6 +9,13 @@
 - The Docker image now compiles ssh2's native crypto module, which roughly doubles SFTP
   encryption throughput (AES-128-GCM about 350 to 690 MB/s on an Intel N100). The server
   logs a warning when running under Node without it.
+- Upload checksums (SFTP, FTP, the portal, share links, cloud uploads) are computed as the
+  bytes arrive instead of reading every finished file back from disk, halving the disk
+  reads an upload costs.
+- Storage quotas: usage is kept as a running figure and refreshed in the background, so
+  users with a quota no longer have an upload freeze for a full walk of their folders every
+  30 seconds (3 to 5 seconds each with 100,000 files). Simultaneous uploads share one
+  measurement, and folders are measured in parallel.
 
 ### Fixed
 - SFTP: folders with more than about 3,000 entries could not be listed (clients reported
@@ -16,6 +23,8 @@
 - SFTP: READ, FSTAT and CLOSE accepted any file-descriptor number as a handle, so a signed-in
   user could read from, or close, files the server process itself had open (such as its
   database). Only handles the session opened are accepted now.
+- Quotas: after a delete or rename, writes to files that were already open were not checked
+  against the quota until the next file was opened.
 - SFTP: a READ asking for more than 255 KB is answered with at most 255 KB (as OpenSSH
   does) instead of allocating whatever size the client asks for, up to 4 GB.
 - Web admin GUI: when the live-update connection dropped (for example while the server

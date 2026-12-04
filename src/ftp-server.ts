@@ -6,7 +6,7 @@ import { Listener, User, Permission } from './types';
 import { EventEmitter } from 'events';
 import logger from './logger';
 import { getServerCertificate } from './tls';
-import { uploadChecksum } from './checksum';
+import { UploadHasher, uploadChecksum, uploadHasher } from './checksum';
 import { QuotaExceededError, QuotaManager, getQuotaManager } from './quota';
 import { RateLimiter, getLimiter } from './bandwidth';
 import { deleteFile } from './recycle-bin';
@@ -174,7 +174,7 @@ export class FTPServer extends EventEmitter {
           if (err || !localPath || isCloudPath(localPath)) return;
           const virtual = toVirtualPath(virtualPaths, localPath);
           const size = await fs.promises.stat(localPath).then(st => st.size).catch(() => undefined);
-          const checksum = action === 'UPLOAD' ? await uploadChecksum(this.db, localPath) : undefined;
+          const checksum = action === 'UPLOAD' ? await uploadChecksum(this.db, localPath, customFS.takeHasher(localPath)) : undefined;
           this.logActivity(action, username, virtual, true, size, checksum);
         };
         connection.on('STOR', logTransfer('UPLOAD'));
@@ -374,6 +374,8 @@ class CloudUploadStream extends Writable {
   private fd: number | null = null;
   private position = 0;
   private finished = false;
+  /** hashes a fresh upload as it arrives (no read-back before sending it to the cloud) */
+  private hasher: UploadHasher | undefined;
   bytes = 0;
 
   constructor(
@@ -385,6 +387,7 @@ class CloudUploadStream extends Writable {
     private onStored: (bytes: number, checksum?: string) => void
   ) {
     super();
+    if (!keep.from) this.hasher = uploadHasher(db);
   }
 
   _construct(callback: (err?: Error | null) => void): void {
@@ -403,10 +406,13 @@ class CloudUploadStream extends Writable {
   }
 
   _write(chunk: Buffer, _enc: BufferEncoding, callback: (err?: Error | null) => void): void {
+    this.hasher?.update(this.position, chunk);
     fs.write(this.fd!, chunk, 0, chunk.length, this.position, err => {
       if (!err) {
         this.position += chunk.length;
         this.bytes += chunk.length;
+      } else {
+        this.hasher?.giveUp();
       }
       callback(err);
     });
@@ -415,7 +421,7 @@ class CloudUploadStream extends Writable {
   _final(callback: (err?: Error | null) => void): void {
     fs.closeSync(this.fd!);
     this.fd = null;
-    uploadChecksum(this.db, this.temp)
+    uploadChecksum(this.db, this.temp, this.hasher)
       .then(sum => this.target.backend.write(this.target.key, fs.createReadStream(this.temp)).then(() => sum))
       .then(sum => {
         this.finished = true;
@@ -443,6 +449,15 @@ export class CustomFileSystem extends FileSystem {
   private virtualPaths: any[];
   private logCallback: (action: string, path: string, success: boolean, bytes?: number, checksum?: string) => void;
   private track?: (path: string, direction: TransferDirection) => TransferHandle;
+  /** hashers of fresh local uploads, by local path, until the STOR logger takes them */
+  private hashers = new Map<string, UploadHasher>();
+
+  /** The hasher that saw an upload to `localPath`, if any (handed over once). */
+  takeHasher(localPath: string): UploadHasher | undefined {
+    const hasher = this.hashers.get(localPath);
+    this.hashers.delete(localPath);
+    return hasher;
+  }
 
   constructor(
     connection: any,
@@ -722,6 +737,20 @@ export class CustomFileSystem extends FileSystem {
         quota.adjust(this.user.username, -existing.size);
       }
       const writeStream = fs.createWriteStream(realPath, { flags, ...(flags === 'r+' ? { start } : {}) });
+      // a fresh file (plain STOR) is hashed on the way in; set up first so it
+      // sees exactly the chunks that pass the quota check and reach the file
+      const hasher = flags === 'w' ? uploadHasher(this.db) : undefined;
+      if (hasher) {
+        this.hashers.set(realPath, hasher);
+        const write = writeStream.write.bind(writeStream) as (chunk: any, ...rest: any[]) => boolean;
+        (writeStream as any).write = (chunk: any, ...rest: any[]) => {
+          if (Buffer.isBuffer(chunk)) hasher.append(chunk);
+          else hasher.giveUp();
+          return write(chunk, ...rest);
+        };
+        // a failed upload is not logged as UPLOAD, so nothing takes its hasher
+        writeStream.once('error', () => this.hashers.delete(realPath));
+      }
       countBytes(writeStream, this.track?.(fileName, 'upload'), 'write');
       if (hasQuota) enforceQuota(writeStream, this.user, quota, () => this.logCallback('WRITE_DENIED (quota exceeded)', fileName, false));
       paceStream(writeStream, getLimiter(this.db, this.user, 'upload'), 'upload');

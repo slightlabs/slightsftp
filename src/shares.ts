@@ -16,7 +16,7 @@ import { resolveUserPath, vpAllows } from './path-utils';
 import { hashPassword, verifyPasswordHash, verifyPasswordHashAsync } from './password';
 import { Share, ShareType, User } from './types';
 import logger from './logger';
-import { uploadChecksum } from './checksum';
+import { hashStage, uploadChecksum, uploadHasher } from './checksum';
 import { QuotaExceededError, getQuotaManager, quotaLimiter } from './quota';
 import { getLimiter, sendFileThrottled, throttle } from './bandwidth';
 import { getLoginGuard, TOO_MANY_ATTEMPTS } from './login-guard';
@@ -312,11 +312,13 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
           throw err;
         }
       }
+      const hasher = uploadHasher(db); // checksum computed on the way in
       try {
         const stages: NodeJS.ReadWriteStream[] = [];
         if (ctx.owner.quotaBytes) stages.push(quotaLimiter(quota, ctx.owner));
         const limiter = getLimiter(db, ctx.owner, 'upload');
         if (limiter) stages.push(throttle(limiter));
+        stages.push(hashStage(hasher));
         await (pipeline as any)(req, ...stages, fs.createWriteStream(temp, { flags: 'wx' }));
         // a file created meanwhile by other means (SFTP, the portal) is never replaced
         if (fs.existsSync(finalPath)) throw new ShareError(409, 'A file with that name was just added; please upload again');
@@ -331,7 +333,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
       }
       options.logActivity(ctx.share.owner, 'SHARE_UPLOAD', path.posix.join(ctx.share.virtualPath, finalName), true, {
         bytes: fs.statSync(finalPath).size,
-        checksum: await uploadChecksum(db, finalPath),
+        checksum: await uploadChecksum(db, finalPath, hasher),
       });
       res.status(201).json({ success: true, name: finalName, size: fs.statSync(finalPath).size });
     } finally {

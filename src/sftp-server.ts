@@ -8,7 +8,7 @@ import logger from './logger';
 import { loadOrCreateHostKey } from './tls';
 import { getLoginGuard, userIpAllowed } from './login-guard';
 import { findAuthorizedKey, parseAuthorizedKeys } from './authorized-keys';
-import { uploadChecksum } from './checksum';
+import { UploadHasher, uploadChecksum, uploadHasher } from './checksum';
 import { getQuotaManager } from './quota';
 import { getLimiter } from './bandwidth';
 import { deleteFile } from './recycle-bin';
@@ -82,6 +82,8 @@ interface OpenFile {
   end: number;
   live: TransferHandle;
   cloud?: CloudFile;
+  /** hashes an upload into an empty file as it arrives (no read-back at CLOSE) */
+  hasher?: UploadHasher;
   pending: number;
   drained: Array<() => void>;
 }
@@ -148,13 +150,13 @@ async function openCloudFile(db: DatabaseManager, localPath: string, flags: numb
 }
 
 /** On CLOSE: upload a written staging file (returns its checksum), then remove it. */
-async function finishCloudFile(db: DatabaseManager, cloud: CloudFile, write: boolean): Promise<string | undefined> {
+async function finishCloudFile(db: DatabaseManager, cloud: CloudFile, write: boolean, hasher?: UploadHasher): Promise<string | undefined> {
   try {
     if (!write) {
       cloud.download?.cancel();
       return undefined;
     }
-    const sum = await uploadChecksum(db, cloud.temp);
+    const sum = await uploadChecksum(db, cloud.temp, hasher);
     await cloud.target.backend.write(cloud.target.key, fs.createReadStream(cloud.temp));
     return sum;
   } finally {
@@ -562,6 +564,7 @@ export class SFTPServer extends EventEmitter {
                       end: size,
                       live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download'),
                       cloud,
+                      hasher: writeFlag && size === 0 ? uploadHasher(this.db) : undefined,
                       pending: 0,
                       drained: []
                     });
@@ -613,6 +616,7 @@ export class SFTPServer extends EventEmitter {
                     bytes: 0,
                     end,
                     live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download'),
+                    hasher: writeFlag && end === 0 ? uploadHasher(this.db) : undefined,
                     pending: 0,
                     drained: []
                   });
@@ -697,6 +701,7 @@ export class SFTPServer extends EventEmitter {
                   open.end += growth;
                   quota.adjust(username!, growth);
                 }
+                open.hasher?.update(offset, data);
 
                 onFd<number>(open, done => fs.write(handleNum, data, 0, data.length, offset, done)).then(() => {
                   open.bytes += data.length;
@@ -707,6 +712,7 @@ export class SFTPServer extends EventEmitter {
                   else sftp.status(reqId, SFTP_STATUS_CODE.OK);
                 }, err => {
                   if (growth) quota.adjust(username!, -growth); // those bytes never landed
+                  open.hasher?.giveUp();
                   logger.warn('SFTP WRITE error:', err);
                   if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
                 });
@@ -735,7 +741,7 @@ export class SFTPServer extends EventEmitter {
                 const reply = (code: number, message?: string) => { if (!channelClosed) sftp.status(reqId, code, message); };
                 const finish = (closeErr: NodeJS.ErrnoException | null) => {
                   if (transfer.cloud) {
-                    finishCloudFile(this.db, transfer.cloud, transfer.write).then(sum => {
+                    finishCloudFile(this.db, transfer.cloud, transfer.write, transfer.hasher).then(sum => {
                       if (transfer.write) logActivity('UPLOAD', transfer.path, true, transfer.bytes, sum);
                       else logActivity('DOWNLOAD', transfer.path, true, transfer.bytes);
                       reply(SFTP_STATUS_CODE.OK);
@@ -752,7 +758,7 @@ export class SFTPServer extends EventEmitter {
                   }
                   if (transfer.write) {
                     // checksum the finished file (writes may arrive out of order)
-                    uploadChecksum(this.db, transfer.localPath)
+                    uploadChecksum(this.db, transfer.localPath, transfer.hasher)
                       .then(sum => logActivity('UPLOAD', transfer.path, true, transfer.bytes, sum));
                   } else {
                     logActivity('DOWNLOAD', transfer.path, true, transfer.bytes);

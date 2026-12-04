@@ -15,7 +15,7 @@ import { resolveUserPath, ResolvedUserPath, virtualFolderChildren, vpAllows } fr
 import { requiresPasswordChange, validateNewPassword, timingDummyHash, verifyPasswordHashAsync } from './password';
 import { User, VirtualPath } from './types';
 import logger from './logger';
-import { uploadChecksum } from './checksum';
+import { hashStage, uploadChecksum, uploadHasher } from './checksum';
 import QRCode from 'qrcode';
 import { createShare, describeShare, shareUrl, ShareError } from './shares';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
@@ -341,11 +341,13 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
 
     // Write to a temp file first so an aborted upload never leaves a truncated file
     const temp = path.join(parent, `.${path.basename(target.localPath)}.${crypto.randomBytes(6).toString('hex')}.part`);
+    const hasher = uploadHasher(db); // checksum computed on the way in
     try {
       const stages: NodeJS.ReadWriteStream[] = [];
       if (user.quotaBytes) stages.push(quotaLimiter(quota, user, replaced));
       const limiter = getLimiter(db, user, 'upload');
       if (limiter) stages.push(throttle(limiter));
+      stages.push(hashStage(hasher));
       await (pipeline as any)(req, ...stages, fs.createWriteStream(temp, { flags: 'wx' }));
       await fs.promises.rename(temp, target.localPath);
     } catch (err) {
@@ -358,7 +360,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
       throw err;
     }
     const size = (await fs.promises.stat(target.localPath)).size;
-    options.logActivity(user.username, 'PORTAL_UPLOAD', target.virtual, true, { bytes: size, checksum: await uploadChecksum(db, target.localPath) });
+    options.logActivity(user.username, 'PORTAL_UPLOAD', target.virtual, true, { bytes: size, checksum: await uploadChecksum(db, target.localPath, hasher) });
     res.status(201).json({ success: true, path: target.virtual, size });
   }));
 
