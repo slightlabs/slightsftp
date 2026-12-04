@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.10.0 — 2026-12-05
 
 ### Performance
 - SFTP requests no longer block the server: file reads and writes, opens, stats, folder
