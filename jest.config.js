@@ -4,6 +4,8 @@ module.exports = {
   roots: ['<rootDir>/src'],
   testMatch: ['**/__tests__/**/*.test.ts'],
   setupFiles: ['<rootDir>/src/__tests__/helpers/jest-setup.ts'],
+  globalSetup: '<rootDir>/src/__tests__/helpers/global-setup.ts',
+  globalTeardown: '<rootDir>/src/__tests__/helpers/global-teardown.ts',
   collectCoverageFrom: [
     'src/**/*.ts',
     '!src/**/*.d.ts',
