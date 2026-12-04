@@ -1,7 +1,7 @@
 # SLightSFTP headless server: web admin GUI + SFTP / FTP listeners
 # docker run -d -p 3000:3000 -p 2222:2222 -v slightsftp:/data ghcr.io/slightlabs/slightsftp
 
-FROM node:22-bookworm-slim AS build
+FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 COPY vendor ./vendor
@@ -15,7 +15,7 @@ RUN npm run build
 # doubles SFTP throughput over ssh2's JavaScript/WebAssembly fallback.
 # Install scripts stay off for every other package; CI_CHECK_FAIL makes the
 # build fail instead of silently shipping the slow fallback.
-FROM node:22-bookworm-slim AS deps
+FROM node:24-bookworm-slim AS deps
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 make g++ \
  && rm -rf /var/lib/apt/lists/*
@@ -26,7 +26,7 @@ RUN npm ci --omit=dev --ignore-scripts \
  && CI_CHECK_FAIL=ssh2 npm rebuild ssh2 \
  && node -e "if (!require('ssh2/lib/protocol/crypto.js').bindingAvailable) process.exit(1)"
 
-FROM node:22-bookworm-slim
+FROM node:24-bookworm-slim
 ENV NODE_ENV=production \
     WEB_PORT=3000 \
     SLIGHTSFTP_CERT_DIR=/data \
