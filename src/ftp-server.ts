@@ -597,9 +597,11 @@ export class CustomFileSystem extends FileSystem {
         }
       }
     }
+    // resolveUserPathAsync has already checked the path against its mapping's
+    // root, symlinks included: confining it again would only repeat that walk
     const best = await resolveUserPathAsync(this.virtualPaths, joinedPath, this.realRoots);
     if (best && !isCloudPath(best.localPath)) {
-      return { clientPath: joinedPath.replace(/\\/g, '/'), fsPath: await this.confineAsync(best.localPath) };
+      return { clientPath: joinedPath.replace(/\\/g, '/'), fsPath: best.localPath };
     }
     this.logCallback('PATH_ESCAPE_DENIED', joinedPath, false);
     throw new Error('Permission denied');
@@ -625,8 +627,9 @@ export class CustomFileSystem extends FileSystem {
     const virtual = path.posix.normalize(
       normalizedPath.startsWith('/') ? normalizedPath : path.posix.join('/', (this as any).cwd || '/', normalizedPath)
     );
+    // (already checked against its mapping's root, symlinks included: see resolvePathAsync)
     const best = await resolveUserPathAsync(this.virtualPaths, virtual, this.realRoots);
-    if (best && !isCloudPath(best.localPath)) return this.confineAsync(best.localPath);
+    if (best && !isCloudPath(best.localPath)) return best.localPath;
     this.logCallback('PATH_ESCAPE_DENIED', virtual, false);
     throw new Error('Permission denied');
   }

@@ -7,6 +7,11 @@
   symlink checks on every command), uploads, renames and listings, and moving files to the
   recycle bin (SFTP, FTP and the portal) now run on Node's I/O thread pool.
 
+### Tools
+- `npm run bench`: SFTP benchmarks (download and upload throughput, latency under load,
+  STATs per second, small-upload latency, large listings) against a build, on a throwaway
+  server. See `tools/README.md`.
+
 ## v1.10.1 — 2026-12-05
 
 ### Fixed
