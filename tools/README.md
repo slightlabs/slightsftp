@@ -14,6 +14,21 @@ never ship in the desktop packages or the Docker image.
 | `tools/setup-icon.ps1` | Windows: builds all icon formats from `assets/icon-source.png` |
 | `npm run test:auto` | Windows: starts a server, runs the test client against it, stops it (`tools/run-tests-with-server.ps1`) |
 
+## Benchmarks
+
+```bash
+npm run bench                                    # builds, then every scenario
+node tools/bench/bench.js --only stat,download --seconds 10
+node tools/bench/bench.js --build /other/checkout/dist   # the same on another build
+```
+
+Starts its own SFTP server (child process, temporary folder, fresh database and keys) and
+measures download and upload MB/s, three downloads at once with the STAT round-trip time
+of another client meanwhile, STATs per second (activity logging on), 4 KB upload latency
+and listings per second of a 2,000-entry folder. Compare builds on the same machine and
+run twice: the numbers depend on the CPU and the disk cache. Options are listed at the top
+of `tools/bench/bench.js`; `src/__tests__/bench-tools.test.ts` keeps every scenario working.
+
 ## Load testing
 
 ```bash

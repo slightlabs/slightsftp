@@ -28,7 +28,8 @@
     "dist:linux": "npm run build && electron-builder --linux AppImage deb",
     "dist:win": "npm run build && electron-builder --win --x64",
     "dist:mac": "npm run build && electron-builder --mac dmg --x64 --arm64",
-    "tools:build": "tsc -p tools"
+    "tools:build": "tsc -p tools",
+    "bench": "npm run build && node tools/bench/bench.js"
   },
   "keywords": [
     "ftp",
