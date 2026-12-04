@@ -21,6 +21,27 @@ import {
   PathEscapeError, VpPermissionKey, matchVirtualPath, normalizeClientPath, resolveUserPath, virtualFolderChildren, vpAllows,
 } from './path-utils';
 import { CloudEntry, CloudTarget, StagedDownload, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
+
+let cryptoModeLogged = false;
+
+/**
+ * Say once whether ssh2 is using its native crypto binding. Without it SFTP
+ * runs about half as fast (the binding is optional, so a missed build fails
+ * silently). It cannot be built for Electron, whose BoringSSL handles
+ * AES-GCM natively anyway, so only a missing binding under Node warns.
+ */
+function logSshCryptoMode(): void {
+  if (cryptoModeLogged) return;
+  cryptoModeLogged = true;
+  let native = false;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    native = Boolean(require('ssh2/lib/protocol/crypto.js').bindingAvailable);
+  } catch { /* layout changed: report the fallback */ }
+  if (native) logger.info('SFTP: native ssh2 crypto binding active');
+  else if (process.versions.electron) logger.debug('SFTP: ssh2 using Electron built-in crypto (no native binding)');
+  else logger.warn('SFTP: ssh2 native crypto binding not available; transfers run at roughly half speed. Reinstall with build tools (python3, make, g++) and run `npm rebuild ssh2`.');
+}
 // SFTP constants (from ssh2-streams)
 const SFTP_STATUS_CODE = {
   OK: 0,
@@ -1207,6 +1228,7 @@ export class SFTPServer extends EventEmitter {
       (this.server as any).maxConnections = maxConnections(this.db);
 
       this.server.listen(this.listener.port, this.listener.bindingIp, () => {
+        logSshCryptoMode();
         logger.debug(`SFTP server listening on ${this.listener.bindingIp}:${this.listener.port}`);
         this.emit('started');
         resolve();
