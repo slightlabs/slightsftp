@@ -102,6 +102,21 @@ describe('usage measurement', () => {
     expect((await first).usedBytes).toBe(4000);
   });
 
+  test('an upload the background scan also measured is not counted twice', async () => {
+    const m = new QuotaManager(db);
+    const u = db.getUser('u')!;
+    await m.usage(u); // 3300
+    age(m, 'u');
+    let release!: (n: number) => void;
+    spyMeasure(m).mockImplementation(() => new Promise<number>(r => { release = r; }));
+    await m.usage(u); // starts the background refresh
+    m.adjust('u', 1000); // an upload during the walk...
+    release(4300); // ...that the walk stat'ed in full
+    await (m as any).scans.get('u')?.promise;
+    await new Promise(r => setImmediate(r));
+    expect((await m.usage(u)).usedBytes).toBe(4300); // not 5300
+  });
+
   test('invalidate during a scan makes the next usage() measure again', async () => {
     const m = new QuotaManager(db);
     const u = db.getUser('u')!;

@@ -132,7 +132,18 @@ export class QuotaManager {
 
     const scan: Scan = { promise: Promise.resolve(0), delta: 0, generation };
     scan.promise = this.measure(user).then(measured => {
-      const used = Math.max(0, measured + scan.delta);
+      // Bytes adjusted during the walk: it may have seen all, some or none of
+      // them (a file being uploaded is stat'ed partway), so the truth lies
+      // between measured and measured + delta. The running figure, which
+      // counted each byte once, is the best estimate in that range; on a first
+      // measurement there is none, and the upper end is the safe guess.
+      const low = measured + Math.min(0, scan.delta);
+      const high = measured + Math.max(0, scan.delta);
+      const running = this.cache.get(user.username)?.used;
+      const estimate = scan.delta === 0 ? measured
+        : running === undefined ? measured + scan.delta
+        : Math.min(high, Math.max(low, running));
+      const used = Math.max(0, estimate);
       if (this.scans.get(user.username) === scan) this.scans.delete(user.username);
       // invalidated while measuring: keep the figure but measure again next time
       this.cache.set(user.username, { used, at: Date.now(), dirty: this.generation(user.username) !== generation });

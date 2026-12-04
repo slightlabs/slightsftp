@@ -130,6 +130,15 @@ describe('SFTP asynchronous file I/O', () => {
     }
   });
 
+  test('a mapped folder deleted mid-session is created again by the next upload', async () => {
+    await call<any>(cb => sftp.stat('/', cb)); // the session has used the folder
+    fs.rmSync(root, { recursive: true, force: true });
+    const handle = await call<Buffer>(cb => sftp.open('/again.txt', 'w', cb));
+    await call<void>(cb => sftp.write(handle, Buffer.from('back'), 0, 4, 0, cb));
+    await call<void>(cb => sftp.close(handle, cb));
+    expect(fs.readFileSync(path.join(root, 'again.txt'), 'utf8')).toBe('back');
+  });
+
   test('READ, FSTAT and CLOSE refuse a handle the session never opened', async () => {
     // a file the server process has open for its own reasons (like its database)
     const secret = path.join(dir, 'secret.txt');

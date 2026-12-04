@@ -632,6 +632,58 @@ describe('requests take effect in the order the SFTP spec requires', () => {
     expect((fs.read as unknown as jest.Mock).mock.calls.map(c => c[4])).toEqual([500, 500, 0]);
   });
 
+  test('a file opened with APPEND gets its WRITEs one at a time, in the order received', async () => {
+    const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
+    sftp.emit('OPEN', 0, '/file.txt', 0x02 | 0x04 | 0x08, {}); // WRITE | APPEND | CREAT
+    await flush();
+    const handle = (sftp.handle as jest.Mock).mock.calls[0][1];
+    const held: Array<() => void> = [];
+    (fs.write as unknown as jest.Mock).mockImplementation((_fd: number, _b: Buffer, _o: number, l: number, _pos: number, cb: any) => {
+      held.push(() => cb(null, l));
+    });
+    // disjoint offsets, but O_APPEND puts every write at the end of the file
+    sftp.emit('WRITE', 1, handle, 0, Buffer.from('first'));
+    sftp.emit('WRITE', 2, handle, 5, Buffer.from('second'));
+    await flush();
+    expect((fs.write as unknown as jest.Mock).mock.calls.map(c => c[1].toString())).toEqual(['first']);
+    held.shift()!();
+    await flush();
+    expect((fs.write as unknown as jest.Mock).mock.calls.map(c => c[1].toString())).toEqual(['first', 'second']);
+  });
+
+  test('a failed WRITE does not move the end of the file (an append-only retry is allowed)', async () => {
+    mockDb.getPermission.mockReturnValue({ ...FULL_PERM, canCreate: false, canEdit: false, canAppend: true });
+    const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
+    sftp.emit('OPEN', 0, '/file.txt', 0x02 | 0x04, {}); // WRITE | APPEND on an existing file
+    await flush();
+    const handle = (sftp.handle as jest.Mock).mock.calls[0][1];
+    (fs.write as unknown as jest.Mock)
+      .mockImplementationOnce((_fd: number, _b: Buffer, _o: number, _l: number, _pos: number, cb: any) => cb(Object.assign(new Error('EIO'), { code: 'EIO' })))
+      .mockImplementation((_fd: number, _b: Buffer, _o: number, l: number, _pos: number, cb: any) => cb(null, l));
+    sftp.emit('WRITE', 1, handle, 0, Buffer.from('data'));
+    await flush();
+    sftp.emit('WRITE', 2, handle, 0, Buffer.from('data')); // the client retries
+    await flush();
+    const statusOf = (id: number) => (sftp.status as jest.Mock).mock.calls.find(([r]: any[]) => r === id)?.[1];
+    expect(statusOf(1)).toBe(4); // FAILURE
+    expect(statusOf(2)).toBe(0); // OK, not "You may only append"
+  });
+
+  test('a client that leaves during OPENDIR leaves no directory handle behind', async () => {
+    const { sftp, client } = simulateFullSession(mockSSHSrv._clientHandler, mockDb) as any;
+    let release!: (files: string[]) => void;
+    (fs.promises.readdir as unknown as jest.Mock).mockImplementation(() => new Promise(r => { release = r; }));
+    sftp.emit('OPENDIR', 1, '/');
+    await flush();
+    sftp.emit('close');
+    client.emit('end');
+    release(['a.txt', 'b.txt']);
+    await flush();
+    const handles: Map<string, any> = (server as any).dirHandles ?? new Map();
+    expect([...handles.values()].filter(h => h.client === client)).toHaveLength(0);
+    expect(sftp.handle).not.toHaveBeenCalled();
+  });
+
   test('a STAT sent after a MKDIR runs after it; STATs run side by side', async () => {
     const { sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
     let releaseMkdir!: () => void;

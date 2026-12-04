@@ -1297,11 +1297,17 @@ export class DatabaseManager {
     this.pendingActivities = [];
     const conn = this.conn;
     if (!conn || rows.length === 0) return;
+    if (conn.inTransaction) {
+      // never join a caller's transaction: its rollback would take these rows
+      // with it. Statements are synchronous, so it ends within this turn and
+      // the scheduled flush writes them right after.
+      this.pendingActivities = rows.concat(this.pendingActivities);
+      if (!this.activityFlush) this.activityFlush = setImmediate(() => this.flushActivities());
+      return;
+    }
     const insertAll = () => { for (const row of rows) conn.run(INSERT_ACTIVITY, row); };
     try {
-      // inside a caller's transaction the rows simply join it
-      if (conn.inTransaction) insertAll();
-      else conn.transaction(insertAll);
+      conn.transaction(insertAll);
     } catch (err) {
       logger.error(`Could not save ${rows.length} activity entries:`, err);
     }

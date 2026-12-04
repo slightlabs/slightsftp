@@ -88,6 +88,8 @@ interface OpenFile {
   drained: Array<() => void>;
   /** byte ranges of READs / WRITEs in flight (see rangeTurn) */
   ranges: Set<InFlightRange>;
+  /** opened with O_APPEND: the kernel writes at the end, whatever the offset */
+  appendMode?: boolean;
 }
 
 interface InFlightRange { start: number; end: number; write: boolean; done: Promise<void> }
@@ -115,7 +117,10 @@ function onFd<T>(open: OpenFile, op: (done: (err: NodeJS.ErrnoException | null, 
 function rangeTurn(open: OpenFile, start: number, end: number, write: boolean): { after: Promise<void> | null; finish: () => void } {
   const blockers: Promise<void>[] = [];
   for (const r of open.ranges) {
-    if (r.start < end && start < r.end && (write || r.write)) blockers.push(r.done);
+    // with O_APPEND every write lands at the end of the file, so writes go
+    // one at a time in the order received (as they did when they were synchronous)
+    const overlaps = open.appendMode || (r.start < end && start < r.end);
+    if (overlaps && (write || r.write)) blockers.push(r.done);
   }
   let finished!: () => void;
   const entry: InFlightRange = { start, end, write, done: new Promise<void>(resolve => { finished = resolve; }) };
@@ -475,11 +480,14 @@ export class SFTPServer extends EventEmitter {
               // lead out of them throw PathEscapeError (answered PERMISSION_DENIED).
               // Real paths of the mapped folders, found on first use (see resolveUserPathAsync)
               const realRoots = new Map<string, string>();
-              const pathMapper = async (virtualPath: string): Promise<string> => {
+              // ensureRoot: check the mapped folder is there (and create it) even after
+              // the first request; used by requests that write or list, so a folder
+              // removed mid-session comes back when needed. Stats skip the check.
+              const pathMapper = async (virtualPath: string, ensureRoot = false): Promise<string> => {
                 const normalized = normalizeClientPath(virtualPath);
                 const vp = matchVirtualPath(virtualPaths, normalized);
                 if (!vp) throw new PathEscapeError(normalized);
-                if (!isCloudPath(vp.localPath) && !realRoots.has(path.resolve(vp.localPath))
+                if (!isCloudPath(vp.localPath) && (ensureRoot || !realRoots.has(path.resolve(vp.localPath)))
                   && !(await fs.promises.stat(vp.localPath).then(() => true, () => false))) {
                   // the mapped folder itself is created on first use (never anything below it)
                   await fs.promises.mkdir(vp.localPath, { recursive: true })
@@ -600,6 +608,7 @@ export class SFTPServer extends EventEmitter {
                 const writeFlag = flags & (SFTP_OPEN_MODE.WRITE | SFTP_OPEN_MODE.APPEND | SFTP_OPEN_MODE.CREAT);
                 const readFlag = flags & SFTP_OPEN_MODE.READ;
                 const truncate = !!(flags & SFTP_OPEN_MODE.TRUNC);
+                const appendFlag = !!(flags & SFTP_OPEN_MODE.APPEND);
                 const deny = () => {
                   logActivity('OPEN_DENIED', filename, false);
                   sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
@@ -696,10 +705,12 @@ export class SFTPServer extends EventEmitter {
                       bytes: 0,
                       end,
                       live: this.transfers.start(sessionId, filename, writeFlag ? 'upload' : 'download'),
-                      hasher: writeFlag && end === 0 ? uploadHasher(this.db) : undefined,
+                      // with O_APPEND bytes land in arrival order, not offset order: read the file back
+                      hasher: writeFlag && end === 0 && !appendFlag ? uploadHasher(this.db) : undefined,
                       pending: 0,
                       drained: [],
-                      ranges: new Set()
+                      ranges: new Set(),
+                      appendMode: appendFlag
                     });
                     replyHandle(handle);
                   } catch (err: any) {
@@ -717,7 +728,7 @@ export class SFTPServer extends EventEmitter {
                 };
 
                 return ordered(writeFlag ? 'change' : 'read', async () => {
-                  const realPath = await pathMapper(filename);
+                  const realPath = await pathMapper(filename, !!writeFlag);
                   await (isCloudPath(realPath) ? openCloud(realPath) : openLocal(realPath));
                 });
               });
@@ -795,7 +806,11 @@ export class SFTPServer extends EventEmitter {
                   if (uploadWait > 0) setTimeout(() => sftp.status(reqId, SFTP_STATUS_CODE.OK), uploadWait);
                   else sftp.status(reqId, SFTP_STATUS_CODE.OK);
                 }, err => {
-                  if (growth) quota.adjust(username!, -growth); // those bytes never landed
+                  if (growth) {
+                    quota.adjust(username!, -growth); // those bytes never landed
+                    // and the file did not grow, unless a later write has extended it since
+                    if (open.end === offset + data.length) open.end -= growth;
+                  }
                   open.hasher?.giveUp();
                   logger.warn('SFTP WRITE error:', err);
                   if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
@@ -878,16 +893,19 @@ export class SFTPServer extends EventEmitter {
                 }
 
                 return ordered('read', async () => {
-                  const realPath = await pathMapper(dirPath);
+                  const realPath = await pathMapper(dirPath, true);
                   const handleId = `dir_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
                   if (!this.dirHandles) this.dirHandles = new Map();
 
                   if (isCloudPath(realPath)) {
                     try {
                       const entries = await withCloud(this.db, realPath, t => t.backend.list(t.key));
+                      // the client left meanwhile: its handles are already cleaned up, add none
+                      if (channelClosed) return;
                       this.dirHandles.set(handleId, { path: realPath, files: [], entries, sentAll: false, client });
                     } catch (err: any) {
                       logActivity('OPENDIR_FAILED', dirPath, false);
+                      if (channelClosed) return;
                       return cloudStatus(reqId, err);
                     }
                   } else {
@@ -897,8 +915,10 @@ export class SFTPServer extends EventEmitter {
                     } catch (err) {
                       logger.warn('[OPENDIR] Error:', err);
                       logActivity('OPENDIR_FAILED', dirPath, false);
+                      if (channelClosed) return;
                       return sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
                     }
+                    if (channelClosed) return;
                     // entries are stat'ed and sent a page at a time by READDIR
                     this.dirHandles.set(handleId, { path: realPath, files, next: 0, sentAll: false, client });
                   }
@@ -997,7 +1017,7 @@ export class SFTPServer extends EventEmitter {
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
                 return ordered('change', async () => {
-                  const realPath = await pathMapper(filePath);
+                  const realPath = await pathMapper(filePath, true);
                   if (isCloudPath(realPath)) return sftp.status(reqId, SFTP_STATUS_CODE.OK); // object stores keep their own times
                   try {
                     await fs.promises.stat(realPath);
@@ -1054,7 +1074,7 @@ export class SFTPServer extends EventEmitter {
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
                 return ordered('change', async () => {
-                  const realPath = await pathMapper(filePath);
+                  const realPath = await pathMapper(filePath, true);
                   if (isCloudPath(realPath)) {
                     // cloud files are deleted directly (the recycle bin is for local folders)
                     try {
@@ -1089,7 +1109,7 @@ export class SFTPServer extends EventEmitter {
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
                 return ordered('change', async () => {
-                  const realPath = await pathMapper(dirPath);
+                  const realPath = await pathMapper(dirPath, true);
                   try {
                     if (isCloudPath(realPath)) await withCloud(this.db, realPath, t => t.backend.rmdir(t.key));
                     else await fs.promises.rmdir(realPath);
@@ -1109,7 +1129,7 @@ export class SFTPServer extends EventEmitter {
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
                 return ordered('change', async () => {
-                  const realPath = await pathMapper(dirPath);
+                  const realPath = await pathMapper(dirPath, true);
                   try {
                     if (isCloudPath(realPath)) await withCloud(this.db, realPath, t => t.backend.mkdir(t.key));
                     else await fs.promises.mkdir(realPath, { recursive: true });
@@ -1136,8 +1156,8 @@ export class SFTPServer extends EventEmitter {
                   sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED, 'A file with that name already exists');
                 };
                 return ordered('change', async () => {
-                  const realOldPath = await pathMapper(oldPath);
-                  const realNewPath = await pathMapper(newPath);
+                  const realOldPath = await pathMapper(oldPath, true);
+                  const realNewPath = await pathMapper(newPath, true);
                   if (isCloudPath(realOldPath) || isCloudPath(realNewPath)) {
                     const from = isCloudPath(realOldPath) ? cloudTarget(this.db, realOldPath) : null;
                     const to = isCloudPath(realNewPath) ? cloudTarget(this.db, realNewPath) : null;

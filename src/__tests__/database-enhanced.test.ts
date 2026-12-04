@@ -937,6 +937,18 @@ describe('activity rows are written in batches', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  test('a rolled-back transaction does not take queued activity entries with it', () => {
+    db.logActivity({ listenerId: 1, username: 'rollback-check', action: 'UPLOAD', path: '/kept.txt', success: true } as any);
+    const conn = (db as any).conn;
+    expect(() => conn.transaction(() => {
+      // any database use inside the transaction flushes the queue
+      (db as any).db.run("INSERT INTO settings (key, value) VALUES ('rollback-probe', 'x')");
+      throw new Error('abort');
+    })).toThrow('abort');
+    // still queued (not rolled back): written by the next access
+    expect(db.getRecentActivities(undefined, 1000).some(a => a.path === '/kept.txt')).toBe(true);
+  });
+
   test('entries logged in one turn are readable at once and written in one transaction', () => {
     const transaction = jest.spyOn((db as any).conn, 'transaction');
     for (let i = 0; i < 20; i++) db.logActivity({ listenerId: null, username: 'u', action: 'STAT', path: `/f${i}`, success: true });
