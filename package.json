@@ -171,7 +171,7 @@
     "jest-environment-jsdom": "^30.5.2",
     "ldapjs": "3.0.7",
     "png-to-ico": "^3.0.2",
-    "ssh2-sftp-client": "^12.1.1",
+    "ssh2-sftp-client": "^13.0.1",
     "supertest": "^7.3.2",
     "ts-jest": "^29.4.15",
     "typescript": "^5.3.3"
