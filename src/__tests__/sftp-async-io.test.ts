@@ -111,6 +111,25 @@ describe('SFTP asynchronous file I/O', () => {
     expect(entry.attrs.size).toBe(8);
   });
 
+  test('the server closes the SFTP channel once the client has ended it (sftp -b exits)', async () => {
+    const other = new Client();
+    const channel = await new Promise<SFTPWrapper>((resolve, reject) => {
+      other.on('ready', () => other.sftp((err, s) => err ? reject(err) : resolve(s)));
+      other.on('error', reject);
+      other.connect({ host: '127.0.0.1', port, username: 'alice', password: 'pw-alice' });
+    });
+    try {
+      const closed = new Promise<boolean>(resolve => {
+        channel.once('close', () => resolve(true));
+        setTimeout(() => resolve(false), 3000);
+      });
+      channel.end(); // EOF, as OpenSSH's sftp sends after its last command
+      expect(await closed).toBe(true);
+    } finally {
+      other.end();
+    }
+  });
+
   test('READ, FSTAT and CLOSE refuse a handle the session never opened', async () => {
     // a file the server process has open for its own reasons (like its database)
     const secret = path.join(dir, 'secret.txt');

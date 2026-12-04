@@ -18,6 +18,8 @@
   measurement, and folders are measured in parallel.
 
 ### Fixed
+- SFTP: scripted OpenSSH sessions (`sftp -b`) hung after their last command until the idle
+  timeout dropped them, because the server never closed its side of the SFTP channel.
 - SFTP: folders with more than about 3,000 entries could not be listed (clients reported
   "Received message too long" and disconnected). Listings are now sent in pages.
 - SFTP: READ, FSTAT and CLOSE accepted any file-descriptor number as a handle, so a signed-in

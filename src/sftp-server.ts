@@ -420,7 +420,13 @@ export class SFTPServer extends EventEmitter {
                 openFiles.clear();
                 writableHandles.clear();
               };
-              sftp.once('end', releaseHandles);
+              // The client is done (EOF on the channel): close our side too. OpenSSH's
+              // sftp waits for that before it exits, so without it `sftp -b` scripts
+              // hung after their last command until the idle timeout dropped them.
+              sftp.once('end', () => {
+                releaseHandles();
+                try { sftp.end(); } catch { /* channel already gone */ }
+              });
               sftp.once('close', releaseHandles);
               client.once('close', releaseHandles);
 
