@@ -75,6 +75,9 @@ describe('database file', () => {
     for (let i = 0; i < 50; i++) {
       db.logActivity({ listenerId: null, username: 'u', action: 'LOGIN_FAILED', path: '/', success: false });
     }
+    // activity rows are written together at the end of the event-loop turn
+    // that logged them (a busy SFTP session logs one per request)
+    await new Promise(resolve => setImmediate(resolve));
     // a second connection (as after a crash, before any close) sees everything
     const other = new DatabaseManager(dbPath);
     await other.init();

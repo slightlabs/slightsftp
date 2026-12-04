@@ -40,8 +40,35 @@ function normalizeTlsMode(mode: unknown): FtpTlsMode {
   return mode === 'optional' || mode === 'required' ? mode : 'none';
 }
 
+const INSERT_ACTIVITY = `
+  INSERT INTO server_activities (listenerId, username, action, path, success, bytes, checksum)
+  VALUES (?, ?, ?, ?, ?, ?, ?)
+`;
+
 export class DatabaseManager {
-  private db: SqliteDatabase | null = null;
+  private conn: SqliteDatabase | null = null;
+  /**
+   * Activity rows not written yet. A busy SFTP session logs an entry per
+   * request, and ssh2 handles every request that arrived in one network read
+   * in the same event-loop turn: logActivity() queues the rows and they are
+   * inserted together, in one transaction, at the end of that turn. Any other
+   * use of the database writes them first (see the db accessor), so reads
+   * always include them.
+   */
+  private pendingActivities: unknown[][] = [];
+  private activityFlush: NodeJS.Immediate | null = null;
+
+  /** The open database, with queued activity rows written first. */
+  private get db(): SqliteDatabase | null {
+    if (this.pendingActivities.length) this.flushActivities();
+    return this.conn;
+  }
+
+  private set db(value: SqliteDatabase | null) {
+    // queued rows belong to the database being closed or replaced
+    if (this.pendingActivities.length) this.flushActivities();
+    this.conn = value;
+  }
   private dbPath: string;
   private initialized: boolean = false;
   private activityListeners: Array<(activity: ServerActivity) => void> = [];
@@ -1238,12 +1265,9 @@ export class DatabaseManager {
 
   // Activity logging
   logActivity(activity: ServerActivity): void {
-    if (!this.db) throw new Error('Database not initialized');
-    
-    this.db.run(`
-      INSERT INTO server_activities (listenerId, username, action, path, success, bytes, checksum)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, [
+    if (!this.conn) throw new Error('Database not initialized');
+
+    this.pendingActivities.push([
       activity.listenerId,
       activity.username,
       activity.action,
@@ -1252,8 +1276,7 @@ export class DatabaseManager {
       activity.bytes ?? null,
       activity.checksum ?? null
     ]);
-    
-    this.scheduleSave();
+    if (!this.activityFlush) this.activityFlush = setImmediate(() => this.flushActivities());
 
     for (const listener of this.activityListeners) {
       try {
@@ -1264,7 +1287,27 @@ export class DatabaseManager {
     }
   }
 
-  /** Be notified of every activity entry after it is stored (used by webhooks). */
+  /** Write queued activity rows (one transaction for the lot). */
+  private flushActivities(): void {
+    if (this.activityFlush) {
+      clearImmediate(this.activityFlush);
+      this.activityFlush = null;
+    }
+    const rows = this.pendingActivities;
+    this.pendingActivities = [];
+    const conn = this.conn;
+    if (!conn || rows.length === 0) return;
+    const insertAll = () => { for (const row of rows) conn.run(INSERT_ACTIVITY, row); };
+    try {
+      // inside a caller's transaction the rows simply join it
+      if (conn.inTransaction) insertAll();
+      else conn.transaction(insertAll);
+    } catch (err) {
+      logger.error(`Could not save ${rows.length} activity entries:`, err);
+    }
+  }
+
+  /** Be notified of every activity entry as it is logged (used by webhooks). */
   onActivity(listener: (activity: ServerActivity) => void): () => void {
     this.activityListeners.push(listener);
     return () => { this.activityListeners = this.activityListeners.filter(l => l !== listener); };

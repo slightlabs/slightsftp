@@ -12,6 +12,10 @@
 - Upload checksums (SFTP, FTP, the portal, share links, cloud uploads) are computed as the
   bytes arrive instead of reading every finished file back from disk, halving the disk
   reads an upload costs.
+- The activity log no longer halves the rate of SFTP metadata requests (STAT, OPEN, folder
+  listings, each logged as an entry): database statements are prepared once and reused, and
+  the entries logged in one event-loop turn are written in a single transaction. STATs per
+  second with logging on went from about 6,900 to 10,700 (12,200 with no logging at all).
 - Storage quotas: usage is kept as a running figure and refreshed in the background, so
   users with a quota no longer have an upload freeze for a full walk of their folders every
   30 seconds (3 to 5 seconds each with 100,000 files). Simultaneous uploads share one

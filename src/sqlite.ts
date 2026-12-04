@@ -51,8 +51,16 @@ function bindable(params: readonly unknown[]): SQLInputValue[] {
   });
 }
 
+/** Prepared statements kept per database (the app runs a few dozen distinct ones). */
+const STATEMENT_CACHE_SIZE = 256;
+
 export class SqliteDatabase {
   private readonly db: DatabaseSyncType;
+  /**
+   * Prepared statements by SQL text: preparing costs more than running a small
+   * statement. SQLite re-prepares a cached statement itself after a schema change.
+   */
+  private statements = new Map<string, StatementSync>();
 
   /**
    * @param file a path, or ':memory:'
@@ -73,25 +81,45 @@ export class SqliteDatabase {
     }
   }
 
+  private prepare(sql: string): StatementSync {
+    let statement = this.statements.get(sql);
+    if (statement) {
+      // most recently used last, so the oldest is evicted first
+      this.statements.delete(sql);
+    } else {
+      statement = this.db.prepare(sql);
+      if (this.statements.size >= STATEMENT_CACHE_SIZE) {
+        this.statements.delete(this.statements.keys().next().value!);
+      }
+    }
+    this.statements.set(sql, statement);
+    return statement;
+  }
+
   run(sql: string, params?: readonly unknown[]): void {
     if (!params || params.length === 0) {
       this.db.exec(sql); // may be a script of several statements
       return;
     }
-    this.db.prepare(sql).run(...bindable(params));
+    this.prepare(sql).run(...bindable(params));
   }
 
   /** Run one statement; returns how many rows it changed. */
   runChanges(sql: string, params: readonly unknown[] = []): number {
-    return Number(this.db.prepare(sql).run(...bindable(params)).changes);
+    return Number(this.prepare(sql).run(...bindable(params)).changes);
   }
 
   exec(sql: string, params: readonly unknown[] = []): QueryResult[] {
-    const statement = this.db.prepare(sql);
+    const statement = this.prepare(sql);
     const rows = statement.all(...bindable(params)) as Record<string, SqlValue>[];
     if (rows.length === 0) return [];
     const columns = columnNames(statement, rows[0]);
     return [{ columns, values: rows.map(row => columns.map(c => row[c])) }];
+  }
+
+  /** Whether a transaction is open (statements run now join it). */
+  get inTransaction(): boolean {
+    return this.db.isTransaction;
   }
 
   /** Run fn in one transaction: all of its changes are written, or none. */
@@ -133,6 +161,7 @@ export class SqliteDatabase {
   }
 
   close(): void {
+    this.statements.clear();
     this.db.close();
   }
 }

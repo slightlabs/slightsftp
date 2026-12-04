@@ -1,6 +1,9 @@
 import { DatabaseManager } from '../database';
 import { User, Listener, Permission, VirtualPath, ServerActivity } from '../types';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 describe('DatabaseManager - Enhanced Tests', () => {
   let db: DatabaseManager;
@@ -918,3 +921,47 @@ describe('DatabaseManager - Enhanced Tests', () => {
 });
 
 
+
+describe('activity rows are written in batches', () => {
+  let db: DatabaseManager;
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'activity-batch-'));
+    db = new DatabaseManager(path.join(dir, 'config.db'));
+    await db.init();
+  });
+
+  afterEach(() => {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('entries logged in one turn are readable at once and written in one transaction', () => {
+    const transaction = jest.spyOn((db as any).conn, 'transaction');
+    for (let i = 0; i < 20; i++) db.logActivity({ listenerId: null, username: 'u', action: 'STAT', path: `/f${i}`, success: true });
+    // reading flushes the queue first
+    expect(db.getActivityCount()).toBe(20);
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  test('queued entries are written before the database closes', () => {
+    const file = path.join(dir, 'config.db');
+    db.logActivity({ listenerId: null, username: 'u', action: 'UPLOAD', path: '/x', success: true });
+    db.close();
+    const reopened = new DatabaseManager(file);
+    return reopened.init().then(() => {
+      expect(reopened.getActivityCount()).toBe(1);
+      reopened.close();
+      db = new DatabaseManager(file); // for afterEach
+      return db.init();
+    });
+  });
+
+  test('activity listeners still hear of every entry immediately', () => {
+    const heard: string[] = [];
+    db.onActivity(a => heard.push(a.path));
+    db.logActivity({ listenerId: null, username: 'u', action: 'UPLOAD', path: '/now', success: true });
+    expect(heard).toEqual(['/now']);
+  });
+});
