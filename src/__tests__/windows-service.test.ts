@@ -79,7 +79,8 @@ describe('WindowsService', () => {
   let dir: string;
   let wrapper: string;
   let calls: string[];
-  let state: 'NonExistent' | 'Started' | 'Stopped';
+  let state: string;
+  let pendingPolls = 0;
   let fail: string | null;
 
   const run: CommandRunner = async (file, args) => {
@@ -87,7 +88,10 @@ describe('WindowsService', () => {
     calls.push(cmd);
     expect(file).toBe(path.join(dir, 'service', `${WRAPPER_NAME}.exe`));
     if (cmd === fail) return { code: 1, stdout: '', stderr: `2026-12-05 ERROR - Failed to ${cmd} the service: Access is denied.` };
-    if (cmd === 'status') return { code: 0, stdout: `${state}\r\n`, stderr: '' };
+    if (cmd === 'status') {
+      if (pendingPolls > 0) { pendingPolls--; return { code: 0, stdout: 'Active (stop pending)\r\n', stderr: '' }; }
+      return { code: 0, stdout: `${state}\r\n`, stderr: '' };
+    }
     if (cmd === 'install') state = 'Stopped';
     if (cmd === 'start' || cmd === 'restart') state = 'Started';
     if (cmd === 'stop') state = 'Stopped';
@@ -96,7 +100,7 @@ describe('WindowsService', () => {
   };
 
   const service = (platform: NodeJS.Platform = 'win32') =>
-    new WindowsService({ wrapperSource: wrapper, serviceDir: path.join(dir, 'service'), platform, run });
+    new WindowsService({ wrapperSource: wrapper, serviceDir: path.join(dir, 'service'), platform, run, pollMs: 1, stopWaitMs: 200 });
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slightsftp-winsvc-'));
@@ -105,6 +109,7 @@ describe('WindowsService', () => {
     calls = [];
     state = 'NonExistent';
     fail = null;
+    pendingPolls = 0;
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -136,7 +141,7 @@ describe('WindowsService', () => {
     await svc.install({ ...base, logDir: path.join(dir, 'logs') });
     calls = [];
     await svc.install({ ...base, webPort: 8080, logDir: path.join(dir, 'logs') });
-    expect(calls).toEqual(['status', 'stop', 'uninstall', 'install', 'start']);
+    expect(calls).toEqual(['status', 'stop', 'status', 'uninstall', 'install', 'start']);
     expect(fs.readFileSync(svc.configPath, 'utf8')).toContain('<env name="WEB_PORT" value="8080"/>');
   });
 
@@ -157,10 +162,23 @@ describe('WindowsService', () => {
     await svc.install({ ...base, logDir: path.join(dir, 'logs') });
     calls = [];
     await svc.uninstall();
-    expect(calls).toEqual(['status', 'stop', 'uninstall']);
+    expect(calls).toEqual(['status', 'stop', 'status', 'uninstall']);
     calls = [];
     await svc.uninstall();
     expect(calls).toEqual(['status']);
+  });
+
+  test('stop waits while Windows reports "stop pending" (the ports are not free yet)', async () => {
+    const svc = service();
+    await svc.install({ ...base, logDir: path.join(dir, 'logs') });
+    calls = [];
+    pendingPolls = 3;
+    await svc.stop();
+    expect(calls).toEqual(['stop', 'status', 'status', 'status', 'status']);
+    // a service that never stops is reported, not waited on forever
+    await svc.start();
+    pendingPolls = 1e9;
+    await expect(svc.stop()).rejects.toThrow(/did not stop in time/);
   });
 
   test('a failing wrapper command reports its last line', async () => {

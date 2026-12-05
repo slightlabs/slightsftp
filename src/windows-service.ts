@@ -131,6 +131,9 @@ export interface WindowsServiceOptions {
   serviceDir: string;
   platform?: NodeJS.Platform;
   run?: CommandRunner;
+  /** how long stop() waits for the process to exit (default 60 s), and how often it looks */
+  stopWaitMs?: number;
+  pollMs?: number;
 }
 
 export class WindowsService {
@@ -156,7 +159,8 @@ export class WindowsService {
     const out = r.stdout.trim();
     // WinSW prints "Started" (also "Active (running)" in some versions), "Stopped", or "NonExistent"
     if (/NonExistent|not installed/i.test(out)) return 'not-installed';
-    if (/Started|running/i.test(out)) return 'running';
+    // "stop pending": the process is still running (and holding its ports)
+    if (/Started|running|pending/i.test(out)) return 'running';
     if (/Stopped|stop/i.test(out)) return 'stopped';
     throw new Error(`Unexpected service status: ${out || r.stderr || `exit code ${r.code}`}`);
   }
@@ -165,7 +169,7 @@ export class WindowsService {
   async install(config: ServiceConfigOptions): Promise<void> {
     if (!this.supported) throw new Error('Running as a Windows service is only available in the installed Windows app');
     const state = await this.status();
-    if (state === 'running') await this.call('stop');
+    if (state === 'running') await this.stop();
     if (state !== 'not-installed') await this.call('uninstall');
     fs.mkdirSync(this.options.serviceDir, { recursive: true });
     fs.mkdirSync(config.logDir, { recursive: true });
@@ -179,12 +183,26 @@ export class WindowsService {
   async uninstall(): Promise<void> {
     const state = await this.status();
     if (state === 'unsupported' || state === 'not-installed') return;
-    if (state === 'running') await this.call('stop');
+    if (state === 'running') await this.stop();
     await this.call('uninstall');
   }
 
   async start(): Promise<void> { await this.call('start'); }
-  async stop(): Promise<void> { await this.call('stop'); }
+  /**
+   * Stop, and return once Windows reports the service stopped: WinSW may return
+   * while the server is still shutting down, and whoever takes over the listeners
+   * (the desktop app) needs their ports free.
+   */
+  async stop(): Promise<void> {
+    await this.call('stop');
+    const deadline = Date.now() + (this.options.stopWaitMs ?? 60_000);
+    for (;;) {
+      const state = await this.status();
+      if (state !== 'running') return;
+      if (Date.now() > deadline) throw new Error('The service did not stop in time; see the service logs');
+      await new Promise(r => setTimeout(r, this.options.pollMs ?? 500));
+    }
+  }
   async restart(): Promise<void> { await this.call('restart'); }
 
   private async call(command: string): Promise<void> {

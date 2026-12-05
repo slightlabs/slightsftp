@@ -52,9 +52,13 @@ maybe('ACME against Pebble', () => {
     const manager = new AcmeManager(db);
     expect(manager.isDue()).toBe(true);
     await manager.issueNow();
-    expect(describeCertificate(fs.readFileSync(db.getSetting('tlsCertPath')!, 'utf8')).domains).toEqual(['files.example.com']);
+    const issued = describeCertificate(fs.readFileSync(db.getSetting('tlsCertPath')!, 'utf8'));
+    expect(issued.domains).toEqual(['files.example.com']);
+    expect(issued.notAfter.getTime()).toBeGreaterThan(Date.now());
     expect(fs.readFileSync(path.join(dir, 'acme-account.key'), 'utf8')).toBe(accountKey);
-    expect(manager.isDue()).toBe(false);
+    expect(readAcmeStatus(db).state).toBe('valid');
+    // (not isDue() === false: Pebble's certificates last days, inside the 30-day
+    // renewal window; acme.test.ts covers that with a 90-day certificate)
   });
 });
 
