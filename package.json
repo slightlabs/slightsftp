@@ -184,6 +184,10 @@
   "overrides": {
     "uuid": "^11.1.1",
     "brace-expansion@1": "^1.1.22",
-    "ip": "$ip"
+    "ip": "$ip",
+    "tar": "^8.0.2",
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8",
+    "@opentelemetry/instrumentation-http": "^0.222.0"
   }
 }
