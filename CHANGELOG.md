@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.13.0 — 2026-12-05
+## v1.13.0 — 2026-12-06
 
 ### Security
 - The web GUI sends `Strict-Transport-Security` (HSTS) when it uses a trusted certificate,
@@ -19,6 +19,8 @@
 
 ### Fixed
 - Portal: signing out now clears the user's name from the page.
+- Tests: the benchmark and SSH-key end-to-end tests failed about 1 run in 256, because ssh2's key
+  generator sometimes writes an Ed25519 key it can't read back. The product doesn't use it.
 - Admin GUI: checkboxes placed inside their label rendered as a full-width box on a line of
   their own. This affected "Enable single sign-on", "Send email notifications", the Let's
   Encrypt and scheduled-backup switches, and the terms checkbox.

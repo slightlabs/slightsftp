@@ -9,12 +9,11 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  DialogLog, RunningServer, allListenerPerms, fullVirtualPath, getFreePort, openPanel, seedAndStart,
+  DialogLog, RunningServer, allListenerPerms, fullVirtualPath, generateSshKeyPair, getFreePort, openPanel, seedAndStart,
   sftpCanLogin, sftpClient, signInAdmin, startRecorder, tableRow,
 } from './helpers';
 
 const ftp = require('basic-ftp');
-const { utils: sshUtils } = require('ssh2');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -184,7 +183,7 @@ test.describe('FTP and FTPS listeners', () => {
 
 test.describe('user options', () => {
   test('a key-only user signs in with the SSH key from Add User, not with a password', async () => {
-    const keys = sshUtils.generateKeyPairSync('ed25519');
+    const keys = generateSshKeyPair();
     await openPanel(page, 'users');
     await page.getByRole('button', { name: 'Add User' }).click();
     const form = page.locator('#addUserForm');

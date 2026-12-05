@@ -11,6 +11,19 @@ import { getFreePort, makeTempDir, removeDir } from './helpers/test-env';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const bench = require(path.join(__dirname, '..', '..', 'tools', 'bench', 'bench.js'));
 
+describe('benchmark client key', () => {
+  test('ssh2 can always read the generated key back (ssh2 itself writes a broken key 1 time in 256)', () => {
+    const { utils } = require('ssh2');
+    // 1500 keys: the chance that ssh2's bug never shows up in them is under 0.3%,
+    // so this would almost surely catch a regression to the plain generator
+    for (let i = 0; i < 1500; i++) {
+      const key = bench.generateEd25519();
+      expect(utils.parseKey(key.private)).not.toBeInstanceOf(Error);
+      expect(utils.parseKey(key.public)).not.toBeInstanceOf(Error);
+    }
+  });
+});
+
 describe('benchmark scripts', () => {
   let dir: string;
   let stop: () => Promise<void>;

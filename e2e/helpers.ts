@@ -214,3 +214,16 @@ export async function stopProcess(child: ChildProcess | undefined): Promise<void
   await Promise.race([exited, new Promise(r => setTimeout(r, 5000))]);
   if (child.exitCode === null) child.kill('SIGKILL');
 }
+
+/**
+ * An Ed25519 key pair (OpenSSH format) that ssh2 can read back. ssh2's own
+ * generateKeyPairSync drops the leading zero byte of a public key that starts
+ * with one (about 1 key in 256), and such a key is then rejected as malformed.
+ */
+export function generateSshKeyPair(): { private: string; public: string } {
+  const { utils } = require('ssh2');
+  for (;;) {
+    const key = utils.generateKeyPairSync('ed25519');
+    if (!(utils.parseKey(key.private) instanceof Error) && !(utils.parseKey(key.public) instanceof Error)) return key;
+  }
+}

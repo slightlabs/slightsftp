@@ -36,6 +36,18 @@ const SCENARIOS = ['download', 'upload', 'parallel', 'stat', 'small', 'list'];
 
 // ── data and server ────────────────────────────────────────────────────
 
+/**
+ * An Ed25519 key pair that ssh2 can read back. ssh2's generateKeyPairSync drops
+ * the leading zero byte of a public key that starts with one (about 1 key in
+ * 256), writing a 31-byte key that parseKey then rejects as malformed.
+ */
+function generateEd25519() {
+  for (;;) {
+    const key = utils.generateKeyPairSync('ed25519');
+    if (!(utils.parseKey(key.private) instanceof Error) && !(utils.parseKey(key.public) instanceof Error)) return key;
+  }
+}
+
 /** A temporary folder with the files the scenarios use, and a client key. */
 function prepareData(dir, sizeMb) {
   const root = path.join(dir, 'root');
@@ -52,7 +64,7 @@ function prepareData(dir, sizeMb) {
     fs.writeFileSync(path.join(d, `f${n}`), 'x');
   }
   for (let n = 0; n < 2000; n++) fs.writeFileSync(path.join(root, 'many', `e${n}.txt`), 'e');
-  const key = utils.generateKeyPairSync('ed25519');
+  const key = generateEd25519();
   fs.writeFileSync(path.join(dir, 'userkey'), key.private);
   fs.writeFileSync(path.join(dir, 'userkey.pub'), key.public);
   return { root, privateKey: key.private, publicKey: key.public };
@@ -288,4 +300,4 @@ if (require.main === module) {
   main().catch(err => { console.error(err.message || err); process.exit(1); });
 }
 
-module.exports = { SCENARIOS, prepareData, startServer, runScenarios };
+module.exports = { SCENARIOS, prepareData, startServer, runScenarios, generateEd25519 };
