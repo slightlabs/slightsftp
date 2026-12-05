@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>How to set up an SFTP server on Windows (free, in 5 minutes) - SLightSFTP</title>
+    <meta name="description" content="Step-by-step: install a free SFTP server on Windows 10, 11 or Windows Server, create users and folders, open the firewall, connect with WinSCP or OpenSSH, and run it as a service.">
+    <link rel="canonical" href="https://slightsftp.download/guides/windows-sftp-server.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="SLightSFTP">
+    <meta property="og:title" content="How to set up an SFTP server on Windows (free, in 5 minutes) - SLightSFTP">
+    <meta property="og:description" content="Step-by-step: install a free SFTP server on Windows 10, 11 or Windows Server, create users and folders, open the firewall, connect with WinSCP or OpenSSH, and run it as a service.">
+    <meta property="og:url" content="https://slightsftp.download/guides/windows-sftp-server.html">
+    <meta property="og:image" content="https://slightsftp.download/images/listeners.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="../css/styles.css?v=1.12.0">
+</head>
+<body>
+    <header>
+        <nav class="navbar">
+            <div class="container">
+                <div class="logo"><a href="../index.html">SLightSFTP</a></div>
+                <ul class="nav-links">
+                    <li><a href="../index.html#features">Features</a></li>
+                    <li><a href="../compare.html">Compare</a></li>
+                    <li><a href="../guides/index.html">Guides</a></li>
+                    <li><a href="../index.html#documentation">Documentation</a></li>
+                    <li><a href="../index.html#installation">Download</a></li>
+                    <li><a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a></li>
+                </ul>
+            </div>
+        </nav>
+    </header>
+
+    <section class="page-header">
+        <div class="container">
+            <h1>Set up an SFTP server on Windows in 5 minutes</h1>
+            <p>Free, secure, and no configuration files</p>
+        </div>
+    </section>
+
+    <main class="guide">
+        <div class="container guide-body">
+
+            <p class="guide-lead">This guide sets up a secure SFTP server on a Windows PC or Windows Server, with a user who can upload and
+            download files, in about five minutes. It uses SLightSFTP, which is free and open source. Nothing needs to be typed into a
+            configuration file.</p>
+
+            <div class="guide-toc">
+                <strong>Steps</strong>
+                <ol>
+                    <li><a href="#install">Install SLightSFTP</a></li>
+                    <li><a href="#sign-in">Sign in and set the admin password</a></li>
+                    <li><a href="#listener">Create an SFTP listener</a></li>
+                    <li><a href="#user">Create a user and give them a folder</a></li>
+                    <li><a href="#firewall">Allow the port in Windows Firewall</a></li>
+                    <li><a href="#connect">Connect with WinSCP, FileZilla or OpenSSH</a></li>
+                    <li><a href="#service">Keep it running as a Windows service</a></li>
+                </ol>
+            </div>
+
+            <h2 id="install">1. Install SLightSFTP</h2>
+            <p>Download <code>SLightSFTP-&lt;version&gt;-setup.msi</code> from the
+            <a href="https://github.com/slightlabs/slightsftp/releases/latest">latest release</a> and run it.</p>
+            <p class="guide-note">If Windows shows "Windows protected your PC", click <em>More info</em>, then <em>Run anyway</em>. The installer
+            is not code-signed yet. You can check the download against <code>SHA256SUMS</code> on the release page:
+            <code>Get-FileHash .\SLightSFTP-&lt;version&gt;-setup.msi</code> in PowerShell.</p>
+
+            <h2 id="sign-in">2. Sign in and set the admin password</h2>
+            <p>Start SLightSFTP from the Start menu. Sign in as <code>admin</code> with the password <code>admin123</code>. You are asked to
+            choose a new password straight away. Pick a strong one, because this account controls the server.</p>
+
+            <h2 id="listener">3. Create an SFTP listener</h2>
+            <p>A <em>listener</em> is a port the server accepts connections on. Open <em>Listeners</em> and click <em>Add Listener</em>:</p>
+            <ul>
+                <li><strong>Name:</strong> anything, for example <code>Office SFTP</code></li>
+                <li><strong>Protocol:</strong> SFTP</li>
+                <li><strong>Binding IP:</strong> <code>0.0.0.0</code> to accept connections on every network interface</li>
+                <li><strong>Port:</strong> <code>22</code> is the standard SFTP port. If something else already uses it (for example Windows'
+                    own OpenSSH server), use <code>2222</code>.</li>
+            </ul>
+            <p>Click <em>Create Listener</em>. It starts at once, and its card shows the server's <strong>host key fingerprint</strong>.
+            Give it to your users so their SFTP client can confirm they reached the right server the first time they connect.</p>
+            <figure class="guide-shot"><a href="../images/listeners.png"><img src="../images/listeners.png" alt="The Listeners panel with an SFTP and an FTP listener" loading="lazy" width="1440" height="900"></a><figcaption>Listeners, each with its port, status and host key</figcaption></figure>
+
+            <h2 id="user">4. Create a user and give them a folder</h2>
+            <p>Open <em>Users</em> and click <em>Add User</em>. Enter a username and a password, and click <em>Create User</em>.
+            Then click <em>Edit</em> next to the new user:</p>
+            <ol>
+                <li>Under <em>Subscribed Listeners &amp; Permissions</em>, tick your SFTP listener and the permissions they need
+                    (read, upload, delete and so on).</li>
+                <li>Under <em>Virtual Paths</em>, click <em>Add Virtual Path</em>. Enter <code>/</code> as the virtual path and choose a
+                    folder on this computer as the real path, for example <code>D:\Shares\alice</code>. The user sees that folder as their
+                    root and cannot go above it.</li>
+                <li>Click <em>Update User</em>.</li>
+            </ol>
+            <p>Users can also sign in with SSH keys: paste their public key into <em>SSH public keys</em>. You can set a storage quota,
+            speed limits and the IP addresses they may connect from on the same form.</p>
+            <figure class="guide-shot"><a href="../images/edit-user.png"><img src="../images/edit-user.png" alt="Editing a user: SSH keys, quota, IP allow-list and speed limits" loading="lazy" width="1440" height="900"></a><figcaption>Per-user settings</figcaption></figure>
+            <p class="guide-note">Many users with the same access? Create a <a href="../configuration.html#groups">group</a> with the
+            listener, permissions and folders once, and add the users to it.</p>
+
+            <h2 id="firewall">5. Allow the port in Windows Firewall</h2>
+            <p>Windows may ask whether to allow SLightSFTP on the network the first time a listener starts. If it doesn't, or other computers
+            can't connect, open the port in PowerShell as administrator (change <code>22</code> if you chose another port):</p>
+            <pre><code>New-NetFirewallRule -DisplayName "SLightSFTP SFTP" -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow</code></pre>
+            <p>To reach the server from the internet, also forward the port on your router to this computer.</p>
+
+            <h2 id="connect">6. Connect</h2>
+            <p>From another computer, use any SFTP client with the server's address, the port, and the user's name and password:</p>
+            <ul>
+                <li><strong>WinSCP</strong> or <strong>FileZilla</strong> (client): choose SFTP as the protocol.</li>
+                <li><strong>Command line</strong> (Windows, macOS, Linux): <code>sftp -P 22 alice@192.168.1.20</code></li>
+            </ul>
+            <p>The client shows the server's host key fingerprint on the first connection. Check that it matches the one on the listener's
+            card.</p>
+            <p class="guide-note">Users can also reach their files in a web browser at <code>http://&lt;server&gt;:3000/files</code> once you
+            tick <em>Enable web file access</em> for them and start the <em>Web GUI Server</em> under <em>Listeners</em>. See <a href="share-files-with-clients.html">sharing files with clients</a>.</p>
+
+            <h2 id="service">7. Keep it running as a Windows service</h2>
+            <p>So far the server runs while the app is open and you are signed in. To keep it running after you sign out, and start it with
+            Windows, open <em>Listeners</em> and click <em>Install and start service</em> on the <em>Windows service</em> card
+            (Windows asks for administrator permission). The app then hands the listeners to the service. You keep managing users and their folders in the app,
+            and the service uses the changes straight away.</p>
+
+            <h2>Next steps</h2>
+            <ul>
+                <li><a href="../configuration.html#lets-encrypt">Get a free Let's Encrypt certificate</a> for HTTPS and FTPS.</li>
+                <li><a href="microsoft-365-google-sign-in.html">Let staff sign in with Microsoft 365 or Google</a>.</li>
+                <li><a href="../configuration.html#email">Get email alerts</a> when a listener stops or a backup fails.</li>
+                <li><a href="../operations.html">Running in production</a>: backups, monitoring and hardening.</li>
+            </ul>
+
+        </div>
+    </main>
+
+    <footer>
+        <div class="container">
+            <p>&copy; 2024–2026 SLightSFTP. Free & Open Source MIT License.</p>
+            <div class="footer-links">
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a>
+                <a href="https://github.com/slightlabs/slightsftp/issues" target="_blank">Issues</a>
+                <a href="https://github.com/slightlabs/slightsftp/blob/master/LICENSE" target="_blank">MIT License</a>
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">⭐ Star on GitHub</a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>

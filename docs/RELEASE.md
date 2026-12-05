@@ -86,6 +86,12 @@ cosign verify ghcr.io/slightlabs/slightsftp:1.12.0 \
 
 You can also trigger builds manually from GitHub Actions tab in your repository.
 
+### Website stylesheet
+
+After changing `docs/css/styles.css`, bump the `?v=` on its `<link>` in every `docs/*.html` page
+(for example to the next version). Otherwise browsers that visited before keep the old
+stylesheet cached and show the new pages without their styles.
+
 ### Before pushing: `npm run ci:local`
 
 Runs the CI test job's checks on your machine: the lockfile check (`npm ci --ignore-scripts` in a

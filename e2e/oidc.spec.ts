@@ -36,6 +36,25 @@ test.afterEach(() => {
   expect(errors).toEqual([]);
 });
 
+test('checkboxes inside their labels sit on the same line as the text', async () => {
+  // .form-group inputs are full width; a checkbox inside a <label> must not be
+  for (const [panel, card] of [['security', '#oidc-card'], ['security', '#acme-card'], ['webhooks', '#email-card'], ['security', '#backupScheduleForm']] as const) {
+    await openPanel(page, panel);
+    const boxes = page.locator(`${card} .form-group label > input[type="checkbox"]`);
+    const n = await boxes.count();
+    expect(n).toBeGreaterThan(0);
+    for (let i = 0; i < n; i++) {
+      const box = boxes.nth(i);
+      if (!(await box.isVisible())) continue;
+      const b = (await box.boundingBox())!;
+      const l = (await box.locator('xpath=..').boundingBox())!;
+      expect(b.width, `${card} checkbox ${i} width`).toBeLessThan(40);
+      expect(b.x - l.x, `${card} checkbox ${i} starts its label`).toBeLessThan(5);
+      expect(b.y, `${card} checkbox ${i} on the first line`).toBeLessThan(l.y + 20);
+    }
+  }
+});
+
 test('set up single sign-on in the Security panel', async () => {
   await openPanel(page, 'security');
   const card = page.locator('#oidc-card');

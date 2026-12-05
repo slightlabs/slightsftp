@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an idea or a missing feature
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem or the situation, rather than the solution. "I need to give 50 contractors upload-only access that expires" is more useful than "add expiring users".
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: How do you do it today, or with another server?

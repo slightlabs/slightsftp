@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SLightSFTP vs FileZilla Server, SFTPGo and commercial SFTP servers</title>
+    <meta name="description" content="An honest comparison of SLightSFTP with FileZilla Server, SFTPGo, Serv-U, Cerberus and CompleteFTP: price, SFTP, WebDAV, GUI, Let's Encrypt, single sign-on and more.">
+    <link rel="canonical" href="https://slightsftp.download/compare.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="SLightSFTP">
+    <meta property="og:title" content="SLightSFTP vs FileZilla Server, SFTPGo and commercial SFTP servers">
+    <meta property="og:description" content="An honest comparison of SLightSFTP with FileZilla Server, SFTPGo, Serv-U, Cerberus and CompleteFTP: price, SFTP, WebDAV, GUI, Let's Encrypt, single sign-on and more.">
+    <meta property="og:url" content="https://slightsftp.download/compare.html">
+    <meta property="og:image" content="https://slightsftp.download/images/dashboard.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="css/styles.css?v=1.12.0">
+</head>
+<body>
+    <header>
+        <nav class="navbar">
+            <div class="container">
+                <div class="logo"><a href="index.html">SLightSFTP</a></div>
+                <ul class="nav-links">
+                    <li><a href="index.html#features">Features</a></li>
+                    <li><a href="compare.html">Compare</a></li>
+                    <li><a href="guides/index.html">Guides</a></li>
+                    <li><a href="index.html#documentation">Documentation</a></li>
+                    <li><a href="index.html#installation">Download</a></li>
+                    <li><a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a></li>
+                </ul>
+            </div>
+        </nav>
+    </header>
+
+    <section class="page-header">
+        <div class="container">
+            <h1>How SLightSFTP compares</h1>
+            <p>With FileZilla Server, SFTPGo and commercial SFTP servers</p>
+        </div>
+    </section>
+
+    <main class="guide">
+        <div class="container guide-body">
+
+            <p class="guide-lead">SLightSFTP is for people who want a secure file server running in minutes, with a point-and-click interface,
+            without paying per server. Here is an honest comparison with the servers people usually consider.</p>
+
+            <div class="table-scroll">
+            <table class="compare-table">
+                <thead>
+                    <tr><th></th><th class="us">SLightSFTP</th><th>FileZilla Server<br><small>(free edition)</small></th><th>SFTPGo</th><th>Serv-U, Cerberus,<br>CompleteFTP<br><small>(commercial)</small></th></tr>
+                </thead>
+                <tbody>
+                                        <tr><th scope="row">Price</th><td class="yes">Free</td><td class="yes">Free</td><td>Free; paid enterprise edition</td><td>Paid licence, often per year</td></tr>
+                    <tr><th scope="row">Licence</th><td>MIT (open source)</td><td>GPL (open source)</td><td>AGPL-3.0 (open source)</td><td>Closed source</td></tr>
+                    <tr><th scope="row">SFTP</th><td class="yes">Yes</td><td class="no">No (paid Pro Enterprise edition)</td><td class="yes">Yes</td><td>Yes (some editions only)</td></tr>
+                    <tr><th scope="row">FTP and FTPS</th><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td>Yes</td></tr>
+                    <tr><th scope="row">WebDAV</th><td class="yes">Yes</td><td class="no">No</td><td class="yes">Yes</td><td>Some products</td></tr>
+                    <tr><th scope="row">Desktop admin app</th><td class="yes">Yes (Windows, macOS, Linux)</td><td class="yes">Yes (Windows, Linux)</td><td class="no">No</td><td>Usually Windows only</td></tr>
+                    <tr><th scope="row">Browser admin GUI</th><td class="yes">Yes</td><td class="no">No</td><td class="yes">Yes</td><td>Usually</td></tr>
+                    <tr><th scope="row">Runs on macOS</th><td class="yes">Yes</td><td class="no">No</td><td class="yes">Yes</td><td>Rarely</td></tr>
+                    <tr><th scope="row">Docker image</th><td class="yes">Yes</td><td class="no">No</td><td class="yes">Yes</td><td>Rarely</td></tr>
+                    <tr><th scope="row">Let's Encrypt certificates</th><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td>Some products</td></tr>
+                    <tr><th scope="row">Single sign-on (OpenID Connect)</th><td class="yes">Yes</td><td class="no">No</td><td class="yes">Yes</td><td>Higher editions</td></tr>
+                    <tr><th scope="row">LDAP / Active Directory</th><td class="yes">Yes</td><td class="no">No</td><td class="yes">Yes</td><td>Yes</td></tr>
+                    <tr><th scope="row">Browser file portal and share links</th><td class="yes">Yes</td><td class="no">No</td><td class="yes">Yes</td><td>Higher editions</td></tr>
+                    <tr><th scope="row">Cloud storage (S3, Azure Blob)</th><td class="yes">Yes</td><td class="no">No</td><td class="yes">Yes (also Google Cloud Storage and more)</td><td>Some products</td></tr>
+                    <tr><th scope="row">User groups</th><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td>Yes</td></tr>
+                    <tr><th scope="row">Runs as a Windows service</th><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td>Yes</td></tr>
+                    <tr><th scope="row">Vendor support contract</th><td class="no">No</td><td class="no">No</td><td>Paid</td><td class="yes">Yes</td></tr>
+                </tbody>
+            </table>
+            </div>
+            <p class="compare-note">Based on each project's public documentation, December 2026. Products change. If something here is wrong or out of date,
+            please <a href="https://github.com/slightlabs/slightsftp/issues/new">open an issue</a> and we will correct it.</p>
+
+            <h2>When SLightSFTP is a good fit</h2>
+            <ul>
+                <li>You want SFTP (not only FTP) without a licence fee, and a GUI instead of configuration files.</li>
+                <li>You run it on a Windows PC or server, a Mac, a Linux box or in Docker, and want the same app everywhere.</li>
+                <li>You share files with clients or colleagues and want a browser portal, upload links and expiring download links.</li>
+                <li>Your staff sign in with Microsoft 365 or Google Workspace and should use those accounts.</li>
+            </ul>
+
+            <h2>When something else may be better</h2>
+            <ul>
+                <li><strong>SFTPGo</strong> is a mature, capable open-source server. Choose it if you need more storage back ends
+                    (Google Cloud Storage, another SFTP server, encrypted storage), event-driven automation, or a server built to scale out
+                    across many machines, and you are comfortable with its web console and configuration files. Note its AGPL licence if you
+                    plan to modify and offer it as a service.</li>
+                <li><strong>Commercial servers</strong> (Serv-U, Cerberus FTP Server, CompleteFTP, JSCAPE and others) make sense when you need
+                    a vendor support contract, compliance features such as FIPS-validated cryptography, AS2, or high-availability clustering.</li>
+                <li><strong>FileZilla Server</strong> is fine if plain FTP and FTPS on Windows or Linux are all you need and you already know it.</li>
+                <li><strong>OpenSSH</strong> already gives you SFTP on any Linux server. If your users are system accounts and you are happy
+                    managing them on the command line, you may not need a separate server at all.</li>
+            </ul>
+
+            <h2>Try it</h2>
+            <p>It takes about five minutes: <a href="guides/windows-sftp-server.html">set up an SFTP server on Windows</a>, or run
+            <code>docker run -p 3000:3000 -p 2222:2222 ghcr.io/slightlabs/slightsftp</code> and open <code>http://localhost:3000</code>.
+            <a href="https://github.com/slightlabs/slightsftp/releases/latest">Download SLightSFTP</a>.</p>
+
+        </div>
+    </main>
+
+    <footer>
+        <div class="container">
+            <p>&copy; 2024–2026 SLightSFTP. Free & Open Source MIT License.</p>
+            <div class="footer-links">
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a>
+                <a href="https://github.com/slightlabs/slightsftp/issues" target="_blank">Issues</a>
+                <a href="https://github.com/slightlabs/slightsftp/blob/master/LICENSE" target="_blank">MIT License</a>
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">⭐ Star on GitHub</a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>

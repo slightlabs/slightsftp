@@ -3,8 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SLightSFTP - Multi-user FTP/SFTP Server with GUI</title>
-    <link rel="stylesheet" href="css/styles.css">
+    <title>SLightSFTP: free, open-source SFTP, FTPS and WebDAV server with a GUI</title>
+    <meta name="description" content="Free, open-source SFTP, FTPS and WebDAV server for Windows, macOS, Linux and Docker. Point-and-click setup, Let's Encrypt, single sign-on, user groups, a file portal and share links.">
+    <link rel="canonical" href="https://slightsftp.download/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="SLightSFTP">
+    <meta property="og:title" content="SLightSFTP: free, open-source SFTP, FTPS and WebDAV server with a GUI">
+    <meta property="og:description" content="Free, open-source SFTP, FTPS and WebDAV server for Windows, macOS, Linux and Docker. Point-and-click setup, Let's Encrypt, single sign-on, user groups, a file portal and share links.">
+    <meta property="og:url" content="https://slightsftp.download/">
+    <meta property="og:image" content="https://slightsftp.download/images/dashboard.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="css/styles.css?v=1.12.0">
 </head>
 <body>
     <header>
@@ -13,9 +22,10 @@
                 <div class="logo">SLightSFTP</div>
                 <ul class="nav-links">
                     <li><a href="#features">Features</a></li>
-                    <li><a href="#screenshots">Screenshots</a></li>
-                    <li><a href="#installation">Installation</a></li>
+                    <li><a href="compare.html">Compare</a></li>
+                    <li><a href="guides/index.html">Guides</a></li>
                     <li><a href="#documentation">Documentation</a></li>
+                    <li><a href="#installation">Download</a></li>
                     <li><a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a></li>
                 </ul>
             </div>
@@ -24,14 +34,14 @@
 
     <section class="hero">
         <div class="container">
-            <h1>Multi-user FTP/SFTP Server with GUI Management Interface</h1>
-            <p class="hero-subtitle">Lightweight, secure, and easy to manage file transfer server with a beautiful Electron-based GUI</p>
-            <p class="open-source-badge">🚀 100% Free & Open Source (MIT License)</p>
+            <h1>The free SFTP server with a GUI</h1>
+            <p class="hero-subtitle">SFTP, FTPS and WebDAV for Windows, macOS, Linux and Docker. Point-and-click setup, with what paid servers charge for: Let's Encrypt certificates, single sign-on with Microsoft 365 or Google, user groups, a file portal and share links.</p>
+            <p class="open-source-badge">100% free and open source (MIT license)</p>
             <div class="cta-buttons">
-                <a href="#installation" class="btn btn-primary">Get Started</a>
-                <a href="https://github.com/slightlabs/slightsftp" target="_blank" class="btn btn-secondary">View on GitHub</a>
+                <a href="https://github.com/slightlabs/slightsftp/releases/latest" class="btn btn-primary">Download v1.12.0</a>
+                <a href="guides/windows-sftp-server.html" class="btn btn-secondary">5-minute setup guide</a>
             </div>
-            <img class="hero-shot" src="images/dashboard.png" alt="The SLightSFTP admin dashboard" width="1440" height="900">
+            <img class="hero-shot" src="images/demo.gif" alt="A short tour: adding a user, putting them in a group, then signing in to the file portal" width="1100" height="690">
         </div>
     </section>
 
@@ -39,6 +49,7 @@
         <div class="container">
             <h2>See it in action</h2>
             <div class="shots-grid">
+                <figure><a href="images/dashboard.png"><img src="images/dashboard.png" alt="Admin dashboard" loading="lazy" width="1440" height="900"></a><figcaption>Dashboard with live activity</figcaption></figure>
                 <figure><a href="images/users.png"><img src="images/users.png" alt="Users panel" loading="lazy" width="1440" height="900"></a><figcaption>Users and their access</figcaption></figure>
                 <figure><a href="images/edit-user.png"><img src="images/edit-user.png" alt="Editing a user" loading="lazy" width="1440" height="900"></a><figcaption>SSH keys, quotas, IP allow-lists and speed limits per user</figcaption></figure>
                 <figure><a href="images/portal.png"><img src="images/portal.png" alt="Browser file portal" loading="lazy" width="1440" height="900"></a><figcaption>Browser file portal for your users</figcaption></figure>

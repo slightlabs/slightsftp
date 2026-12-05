@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Admin GUI: checkboxes placed inside their label rendered as a full-width box on a line of
+  their own. This affected "Enable single sign-on", "Send email notifications", the Let's
+  Encrypt and scheduled-backup switches, and the terms checkbox.
+
+### Website and docs
+- New comparison page (vs FileZilla Server, SFTPGo and commercial servers) and guides:
+  set up an SFTP server on Windows, share files with clients, and sign in with Microsoft 365
+  or Google.
+- New home page headline, an animated demo, search and link-preview metadata, a sitemap and
+  robots.txt. The stylesheet link is versioned, so returning visitors get the current styles.
+- README: a clearer introduction, badges and the demo GIF.
+- GitHub issue templates for bug reports and feature requests.
+
+### Tooling
+- `npm run screenshots` also records the README demo GIF (`tools/png-to-gif.js`) and the
+  guides' screenshots.
+- Tests for the website: links, anchors, images, metadata, navigation and the sitemap.
+
 ## v1.12.0 — 2026-12-05
 
 ### Added

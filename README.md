@@ -1,6 +1,31 @@
 # SLightSFTP
 
-Multi-user FTP/SFTP server with GUI management interface.
+**A free, open-source SFTP, FTPS and WebDAV server with a point-and-click GUI.**
+Install it, create users, share files, all without config files. It covers what usually needs
+a paid server (Serv-U, Cerberus, CompleteFTP): Let's Encrypt certificates, single sign-on with
+Microsoft Entra ID or Google, user groups, a browser file portal with share links, and running as a
+Windows service.
+
+[![CI](https://github.com/slightlabs/slightsftp/actions/workflows/ci.yml/badge.svg)](https://github.com/slightlabs/slightsftp/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/slightlabs/slightsftp)](https://github.com/slightlabs/slightsftp/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+**[Download](https://github.com/slightlabs/slightsftp/releases/latest)** for Windows, macOS
+or Linux · [Docker](#docker) · [Website](https://slightsftp.download/) ·
+[Set up an SFTP server on Windows in 5 minutes](https://slightsftp.download/guides/windows-sftp-server.html) ·
+[How it compares](https://slightsftp.download/compare.html)
+
+![A short tour: adding a user, putting them in a group, then signing in to the file portal](docs/images/demo.gif)
+
+## Why SLightSFTP
+
+- **Point and click.** A desktop app and a browser admin GUI. There's no YAML and no command line
+  unless you want one (Docker, headless, REST API).
+- **Secure by default.** Modern SSH algorithms, scrypt password hashing, a forced password change on
+  first sign-in, two-factor sign-in, brute-force bans, and users confined to their folders.
+- **Free and open source (MIT)**, including the features others put in paid editions.
+- **Tested.** More than 1,500 unit and integration tests plus a browser and Electron end-to-end suite
+  run on every change. Releases ship with SHA-256 checksums, build attestations and an SBOM.
 
 ![SLightSFTP dashboard](docs/images/dashboard.png)
 

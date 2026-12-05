@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sign in to your file server with Microsoft 365 or Google - SLightSFTP</title>
+    <meta name="description" content="Set up single sign-on with Microsoft Entra ID or Google Workspace for the SLightSFTP web admin GUI and file portal, using OpenID Connect.">
+    <link rel="canonical" href="https://slightsftp.download/guides/microsoft-365-google-sign-in.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="SLightSFTP">
+    <meta property="og:title" content="Sign in to your file server with Microsoft 365 or Google - SLightSFTP">
+    <meta property="og:description" content="Set up single sign-on with Microsoft Entra ID or Google Workspace for the SLightSFTP web admin GUI and file portal, using OpenID Connect.">
+    <meta property="og:url" content="https://slightsftp.download/guides/microsoft-365-google-sign-in.html">
+    <meta property="og:image" content="https://slightsftp.download/images/sso-settings.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="../css/styles.css?v=1.12.0">
+</head>
+<body>
+    <header>
+        <nav class="navbar">
+            <div class="container">
+                <div class="logo"><a href="../index.html">SLightSFTP</a></div>
+                <ul class="nav-links">
+                    <li><a href="../index.html#features">Features</a></li>
+                    <li><a href="../compare.html">Compare</a></li>
+                    <li><a href="../guides/index.html">Guides</a></li>
+                    <li><a href="../index.html#documentation">Documentation</a></li>
+                    <li><a href="../index.html#installation">Download</a></li>
+                    <li><a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a></li>
+                </ul>
+            </div>
+        </nav>
+    </header>
+
+    <section class="page-header">
+        <div class="container">
+            <h1>Sign in with Microsoft 365 or Google</h1>
+            <p>Single sign-on for the admin GUI and the file portal</p>
+        </div>
+    </section>
+
+    <main class="guide">
+        <div class="container guide-body">
+
+            <p class="guide-lead">If your organisation uses Microsoft 365 or Google Workspace, staff can sign in to SLightSFTP's web admin GUI
+            and file portal with those accounts. Their passwords and multi-factor sign-in stay with Microsoft or Google, and when someone leaves,
+            disabling their account there also stops their sign-in here.</p>
+
+            <h2>How it works</h2>
+            <ul>
+                <li>SLightSFTP uses OpenID Connect, the standard behind "Sign in with Microsoft" and "Sign in with Google". Okta, Keycloak and
+                    Authentik work the same way.</li>
+                <li>A sign-in never creates an account. Each person needs a SLightSFTP user with the same name, with <em>GUI access</em>
+                    (for the admin GUI) or <em>web file access</em> (for the portal).</li>
+                <li>SFTP and FTP clients, WebDAV and the desktop app's own sign-in keep using passwords or SSH keys.</li>
+            </ul>
+            <p>First, under <em>Security → Single Sign-On</em>, note the <strong>Redirect URI</strong>. If people reach the server through a
+            reverse proxy or a public name, enter that address as <em>Public address of this server</em> first, so the URI is right.
+            Use HTTPS for anything reachable from the internet.</p>
+
+            <h2 id="entra">Microsoft Entra ID (Microsoft 365)</h2>
+            <ol>
+                <li>In the <a href="https://entra.microsoft.com/">Microsoft Entra admin center</a>, go to <em>Applications → App registrations
+                    → New registration</em>.</li>
+                <li>Name it <code>SLightSFTP</code>, choose <em>Accounts in this organizational directory only</em>, and under
+                    <em>Redirect URI</em> choose <em>Web</em> and paste the redirect URI. Click <em>Register</em>.</li>
+                <li>Copy the <em>Application (client) ID</em> and the <em>Directory (tenant) ID</em> from the overview page.</li>
+                <li>Under <em>Certificates &amp; secrets</em>, create a <em>New client secret</em> and copy its <em>Value</em>.</li>
+                <li>In SLightSFTP, fill in the card:
+                    <ul>
+                        <li><strong>Issuer URL:</strong> <code>https://login.microsoftonline.com/&lt;Directory (tenant) ID&gt;/v2.0</code></li>
+                        <li><strong>Client (application) ID</strong> and <strong>Client secret:</strong> the values you copied</li>
+                        <li><strong>Username from claim:</strong> <code>preferred_username</code>, which is the user's sign-in name, such as
+                            <code>alice@contoso.com</code></li>
+                        <li>Tick <strong>Ignore the domain</strong> if the SLightSFTP user is called <code>alice</code> rather than
+                            <code>alice@contoso.com</code>.</li>
+                    </ul>
+                </li>
+                <li>Tick <em>Enable single sign-on</em>, set a button label such as <em>Sign in with Microsoft</em>, and click <em>Save</em>.</li>
+            </ol>
+            <figure class="guide-shot"><a href="../images/sso-settings.png"><img src="../images/sso-settings.png" alt="The single sign-on settings filled in for Microsoft Entra ID" loading="lazy" width="1200" height="637"></a><figcaption>Security → Single Sign-On, set up for Microsoft Entra ID</figcaption></figure>
+
+            <h2 id="google">Google Workspace</h2>
+            <ol>
+                <li>In the <a href="https://console.cloud.google.com/">Google Cloud console</a>, open <em>APIs &amp; Services → OAuth consent
+                    screen</em> and choose <em>Internal</em>, so only your organisation's accounts can sign in.</li>
+                <li>Under <em>Credentials → Create credentials → OAuth client ID</em>, choose <em>Web application</em> and add the redirect URI
+                    under <em>Authorized redirect URIs</em>.</li>
+                <li>Copy the client ID and client secret into SLightSFTP, with:
+                    <ul>
+                        <li><strong>Issuer URL:</strong> <code>https://accounts.google.com</code></li>
+                        <li><strong>Username from claim:</strong> <code>email</code> (only verified addresses are accepted), and tick
+                            <strong>Ignore the domain</strong> if your SLightSFTP usernames don't include it.</li>
+                    </ul>
+                </li>
+                <li>Enable single sign-on and save.</li>
+            </ol>
+
+            <h2>Try it</h2>
+            <p>Open the sign-in page (<code>/login</code> for the admin GUI, <code>/files</code> for the portal) in a private window. Below
+            the password form there is now a button with your label. If a sign-in is refused, the page says why, for example that the
+            person has no SLightSFTP account, and the attempt is in the <em>Activity Log</em>. See
+            <a href="../troubleshooting.html">Troubleshooting</a> for common problems such as a redirect URI mismatch.</p>
+
+        </div>
+    </main>
+
+    <footer>
+        <div class="container">
+            <p>&copy; 2024–2026 SLightSFTP. Free & Open Source MIT License.</p>
+            <div class="footer-links">
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a>
+                <a href="https://github.com/slightlabs/slightsftp/issues" target="_blank">Issues</a>
+                <a href="https://github.com/slightlabs/slightsftp/blob/master/LICENSE" target="_blank">MIT License</a>
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">⭐ Star on GitHub</a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>

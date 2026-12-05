@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Share large files with clients: download links and upload links - SLightSFTP</title>
+    <meta name="description" content="Send large files with expiring, password-protected download links, and collect files from clients with upload links, from your own server with SLightSFTP.">
+    <link rel="canonical" href="https://slightsftp.download/guides/share-files-with-clients.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="SLightSFTP">
+    <meta property="og:title" content="Share large files with clients: download links and upload links - SLightSFTP">
+    <meta property="og:description" content="Send large files with expiring, password-protected download links, and collect files from clients with upload links, from your own server with SLightSFTP.">
+    <meta property="og:url" content="https://slightsftp.download/guides/share-files-with-clients.html">
+    <meta property="og:image" content="https://slightsftp.download/images/share-link.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="../css/styles.css?v=1.12.0">
+</head>
+<body>
+    <header>
+        <nav class="navbar">
+            <div class="container">
+                <div class="logo"><a href="../index.html">SLightSFTP</a></div>
+                <ul class="nav-links">
+                    <li><a href="../index.html#features">Features</a></li>
+                    <li><a href="../compare.html">Compare</a></li>
+                    <li><a href="../guides/index.html">Guides</a></li>
+                    <li><a href="../index.html#documentation">Documentation</a></li>
+                    <li><a href="../index.html#installation">Download</a></li>
+                    <li><a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a></li>
+                </ul>
+            </div>
+        </nav>
+    </header>
+
+    <section class="page-header">
+        <div class="container">
+            <h1>Share files with clients</h1>
+            <p>Download links, upload links and a browser portal, from your own server</p>
+        </div>
+    </section>
+
+    <main class="guide">
+        <div class="container guide-body">
+
+            <p class="guide-lead">Email attachments are too small for most real files, and handing out SFTP accounts to every client is overkill.
+            SLightSFTP gives you three lighter ways to exchange files: a browser portal, expiring download links, and upload links ("drop boxes")
+            that let a client send you files without an account.</p>
+
+            <h2>Before you start</h2>
+            <p>SLightSFTP's web server must be reachable by the people you share with. On a local network that is
+            <code>http://&lt;server&gt;:3000</code>. Over the internet, use HTTPS: turn it on under <em>Listeners → Web GUI Server</em> and get a
+            <a href="../configuration.html#lets-encrypt">free Let's Encrypt certificate</a>, or put the server behind a reverse proxy
+            (see <a href="../operations.html">Running in production</a>).</p>
+
+            <h2>1. Give a user the browser portal</h2>
+            <p>Edit the user and tick <em>Enable web file access</em>. They can now sign in at <code>/files</code> and browse, upload
+            (drag and drop), download, rename and delete, with exactly the same folders and permissions as over SFTP.</p>
+            <figure class="guide-shot"><a href="../images/portal.png"><img src="../images/portal.png" alt="The browser file portal" loading="lazy" width="1440" height="900"></a><figcaption>The file portal at /files</figcaption></figure>
+
+            <h2>2. Share a download link</h2>
+            <p>In the portal, click <em>Share</em> next to a file or folder. Choose how many days the link lasts, an optional download limit
+            and an optional password, then click <em>Create link</em>. Send the link (or let them scan the QR code). For a folder, the
+            recipient can browse it and download the files in it.</p>
+            <figure class="guide-shot"><a href="../images/share-dialog.png"><img src="../images/share-dialog.png" alt="The share dialog with a link and a QR code" loading="lazy" width="440" height="386"></a><figcaption>A link with an expiry date, a download limit and a password</figcaption></figure>
+            <p>The recipient doesn't need an account. They see a simple download page, and enter the password if you set one:</p>
+            <figure class="guide-shot"><a href="../images/share-link.png"><img src="../images/share-link.png" alt="A share link as the recipient sees it" loading="lazy" width="1100" height="380"></a><figcaption>What the recipient sees</figcaption></figure>
+
+            <h2>3. Ask someone to send you files</h2>
+            <p>In a folder you can upload to, use <em>Request files</em> to create an upload link. Whoever has the link can upload into that
+            folder, but cannot see what is already there. It suits clients sending documents, photographers delivering pictures, or scanners
+            and other devices.</p>
+
+            <h2>4. Keep control</h2>
+            <ul>
+                <li><strong>My links</strong> in the portal lists a user's links, with download counts. <em>Revoke</em> disables a link at once.</li>
+                <li>Administrators see and revoke every link under <em>Shared Links</em>.</li>
+                <li>Every download and upload is in the <em>Activity Log</em>, and can trigger a <a href="../configuration.html">webhook</a>
+                    or an <a href="../configuration.html#email">email</a>.</li>
+                <li>Uploads count towards the user's quota, and deleted files go to the recycle bin first.</li>
+            </ul>
+
+        </div>
+    </main>
+
+    <footer>
+        <div class="container">
+            <p>&copy; 2024–2026 SLightSFTP. Free & Open Source MIT License.</p>
+            <div class="footer-links">
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a>
+                <a href="https://github.com/slightlabs/slightsftp/issues" target="_blank">Issues</a>
+                <a href="https://github.com/slightlabs/slightsftp/blob/master/LICENSE" target="_blank">MIT License</a>
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">⭐ Star on GitHub</a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>

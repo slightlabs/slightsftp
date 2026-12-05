@@ -4,7 +4,9 @@
  * Not part of the test run: `npm run screenshots` builds and runs only this
  * project. It seeds a realistic server (listeners, users, folders, shared
  * links), generates real activity with SFTP and FTP clients, then captures the
- * admin GUI (light and dark), the file portal and a share-link page.
+ * admin GUI (light and dark), the file portal and a share-link page, and
+ * records the README's demo GIF (docs/images/demo.gif): add a user, put them in
+ * a group, and sign in to the file portal as them.
  */
 import { test, expect, Page } from '@playwright/test';
 import * as crypto from 'crypto';
@@ -16,6 +18,7 @@ import {
 } from './helpers';
 
 const ftp = require('basic-ftp');
+const { encodeGif } = require('../tools/png-to-gif');
 
 const OUT = path.join(ROOT, 'docs', 'images');
 const VIEWPORT = { width: 1440, height: 900 };
@@ -89,6 +92,12 @@ test.beforeAll(async () => {
     const staff = db.createGroup({ name: 'Office staff', description: 'Shared office folders' });
     db.setGroupMembers(staff, ['alice', 'bob', 'carol'].map(u => db.getUser(u).id));
     db.subscribeGroupToListener(staff, sftp);
+    const shared = path.join(workDir, 'data', 'shared');
+    for (const [folder, files] of Object.entries({ 'Price lists': ['2027-retail.xlsx', '2027-wholesale.xlsx'], Templates: ['letterhead.docx', 'quote.docx', 'invoice.xlsx'], Logos: ['logo.svg', 'logo-dark.png'] })) {
+      fs.mkdirSync(path.join(shared, folder), { recursive: true });
+      for (const f of files) fs.writeFileSync(path.join(shared, folder, f), crypto.randomBytes(15_000 + crypto.randomInt(300_000)));
+    }
+    db.addGroupVirtualPath({ groupId: staff, virtualPath: '/Shared', localPath: shared, canRead: true, canWrite: false, canAppend: false, canDelete: false, canList: true, canCreateDir: false, canRename: false, applyToSubdirs: true });
     db.createShare({ token: crypto.randomBytes(16).toString('hex'), owner: 'alice', type: 'download', virtualPath: '/Projects/Annual report/report-draft.docx', expiresAt: new Date(Date.now() + 7 * 864e5).toISOString(), maxDownloads: 10 });
     db.createShare({ token: crypto.randomBytes(16).toString('hex'), owner: 'alice', type: 'upload', virtualPath: '/Invoices', expiresAt: new Date(Date.now() + 30 * 864e5).toISOString() });
   });
@@ -143,6 +152,22 @@ test('admin GUI', async ({ browser }) => {
   await openPanel(page, 'sessions');
   await shot(page, 'sessions');
 
+  // the single sign-on card, filled in for Microsoft Entra ID (for the guide)
+  await openPanel(page, 'security');
+  const sso = page.locator('#oidc-card');
+  await sso.getByLabel('Issuer URL').fill('https://login.microsoftonline.com/8a1f0c3e-6b2d-4e57-9c11-2f7d3a9b5e40/v2.0');
+  await sso.getByLabel('Client (application) ID').fill('3c9e1b7a-52d4-4f0e-a6b8-91d2c7e4f053');
+  await sso.getByLabel(/Ignore the domain/).check();
+  await sso.getByLabel('Button label').fill('Sign in with Microsoft');
+  await sso.getByLabel(/Public address of this server/).fill('https://files.contoso.com');
+  await sso.getByRole('button', { name: 'Save' }).click(); // (enabled stays off; this shows the redirect URI)
+  await expect(sso.locator('#oidcRedirect')).toHaveValue('https://files.contoso.com/auth/oidc/callback');
+  // the panel's sticky tab bar would cover the card's heading in an element shot
+  await page.addStyleTag({ content: '.panel-nav { position: static !important; }' });
+  await sso.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  await sso.screenshot({ path: path.join(OUT, 'sso-settings.png') });
+
   await openPanel(page, 'activity');
   await shot(page, 'activity');
 
@@ -166,6 +191,17 @@ test('file portal and share link', async ({ browser }) => {
   await expect(page.getByText('hero-video.mp4')).toBeVisible();
   await shot(page, 'portal');
 
+  // the share dialog, with a link created (for the share-links guide)
+  await page.locator('.row', { hasText: 'brief.pdf' }).getByRole('button', { name: 'Share' }).click();
+  await expect(page.locator('#shareDialog')).toBeVisible();
+  await page.fill('#shareLimit', '5');
+  await page.fill('#sharePassword', 'Client-2026');
+  await page.click('#shareCreate');
+  await expect(page.locator('#shareLink')).not.toHaveValue('');
+  await page.waitForTimeout(300);
+  await page.locator('#shareDialog').screenshot({ path: path.join(OUT, 'share-dialog.png') });
+  await page.click('#shareClose');
+
   const visitor = await browser.newContext({ baseURL: srv.baseURL, viewport: { width: 1100, height: 380 } });
   const shares: { url: string; type: string }[] = await (await page.request.get('/portal/api/shares')).json();
   const download = shares.find(s => s.type === 'download');
@@ -175,4 +211,92 @@ test('file portal and share link', async ({ browser }) => {
   await shot(vp, 'share-link');
   await visitor.close();
   await context.close();
+});
+
+// ── README demo GIF ──────────────────────────────────────────────────────
+const DEMO_VIEWPORT = { width: 1100, height: 690 };
+
+/** Frames for the demo GIF: each is a screenshot held for a while. */
+class Recorder {
+  frames: { png: Buffer; delayMs: number }[] = [];
+  constructor(private page: Page) {}
+  async hold(ms: number): Promise<void> {
+    await this.page.waitForTimeout(250); // let animations finish
+    this.frames.push({ png: await this.page.screenshot(), delayMs: ms });
+  }
+  /** type text a few characters per frame, so it reads as typing */
+  async type(selector: string, text: string, hold = 200): Promise<void> {
+    const field = this.page.locator(selector);
+    await field.click();
+    for (let i = 3; i < text.length + 3; i += 3) {
+      await field.fill(text.slice(0, i));
+      this.frames.push({ png: await this.page.screenshot(), delayMs: hold });
+    }
+  }
+}
+
+test('demo GIF', async ({ browser }) => {
+  const { page } = await signInAdmin(browser, srv.baseURL);
+  await page.setViewportSize(DEMO_VIEWPORT);
+  const rec = new Recorder(page);
+
+  await openPanel(page, 'users');
+  await expect(page.locator('#users-table tbody tr', { hasText: 'alice' })).toBeVisible();
+  await rec.hold(1800);
+
+  // add a user with web file access
+  await page.getByRole('button', { name: 'Add User' }).click();
+  await expect(page.locator('#addUserModal')).toHaveClass(/active/);
+  await rec.hold(700);
+  await rec.type('#addUserForm input[name="username"]', 'dana');
+  await rec.type('#addUserForm input[name="password"]', 'Dana-Pass-2026', 120);
+  await page.locator('#addUserForm input[name="portalEnabled"]').check();
+  await rec.hold(1200);
+  await page.getByRole('button', { name: 'Create User' }).click();
+  await expect(page.locator('#users-table tbody tr', { hasText: 'dana' })).toBeVisible();
+  await rec.hold(1500);
+
+  // put her in the "Office staff" group, which has the shared folder
+  const groupRow = page.locator('#groups-table tr', { hasText: 'Office staff' });
+  await groupRow.scrollIntoViewIfNeeded();
+  await rec.hold(1000);
+  await groupRow.getByRole('button', { name: 'Edit' }).click();
+  await expect(page.locator('#groupModal')).toHaveClass(/active/);
+  await rec.hold(1200);
+  await page.locator('#groupMembers label', { hasText: /^dana$/ }).click();
+  await rec.hold(1500);
+  await page.getByRole('button', { name: 'Save group' }).click();
+  await expect(page.locator('#groupModal')).not.toHaveClass(/active/);
+  await expect(groupRow).toContainText('4');
+  await rec.hold(1500);
+  await page.context().close();
+
+  // dana signs in to the file portal and finds the shared folder
+  const portal = await browser.newContext({ baseURL: srv.baseURL, viewport: DEMO_VIEWPORT });
+  const p = await portal.newPage();
+  const prec = new Recorder(p);
+  await p.goto('/files');
+  await prec.hold(1000);
+  await prec.type('#username', 'dana');
+  await prec.type('#password', 'Dana-Pass-2026', 120);
+  await p.click('#loginBtn');
+  await expect(p.locator('#filesView')).toBeVisible();
+  await prec.hold(1500);
+  await p.getByText('Shared', { exact: true }).first().click();
+  await expect(p.getByText('Templates', { exact: true })).toBeVisible();
+  await prec.hold(1500);
+  await p.getByText('Templates', { exact: true }).first().click();
+  await expect(p.getByText('letterhead.docx')).toBeVisible();
+  await prec.hold(3500);
+  await portal.close();
+
+  const frames = [...rec.frames, ...prec.frames];
+  // DEMO_FRAMES_DIR=/some/dir: also keep the frames as PNGs, to review them
+  if (process.env.DEMO_FRAMES_DIR) {
+    fs.mkdirSync(process.env.DEMO_FRAMES_DIR, { recursive: true });
+    frames.forEach((f, i) => fs.writeFileSync(path.join(process.env.DEMO_FRAMES_DIR!, `frame-${String(i).padStart(3, '0')}.png`), f.png));
+  }
+  const gif = encodeGif(frames);
+  fs.writeFileSync(path.join(OUT, 'demo.gif'), gif);
+  expect(gif.length).toBeLessThan(6 * 1024 * 1024); // keep the README light
 });

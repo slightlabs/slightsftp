@@ -1,0 +1,70 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! For security problems, please **don't** open an issue: use
+        [private vulnerability reporting](https://github.com/slightlabs/slightsftp/security/advisories/new) instead.
+  - type: input
+    id: version
+    attributes:
+      label: SLightSFTP version
+      description: The release you installed, e.g. from the installer's file name or the Docker image tag.
+      placeholder: "1.12.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How do you run it?
+      options:
+        - Desktop app (Windows)
+        - Desktop app (macOS)
+        - Desktop app (Linux)
+        - Windows service
+        - Docker
+        - Headless (web-only.js / systemd)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part?
+      multiple: true
+      options:
+        - SFTP
+        - FTP / FTPS
+        - WebDAV
+        - Admin GUI
+        - File portal / share links
+        - Single sign-on / LDAP
+        - Let's Encrypt / certificates
+        - Email / webhooks
+        - Installation / upgrade
+        - Other
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create an SFTP listener on port 2222
+        2. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: From `combined.log` / `error.log` (or `docker logs`). Remove passwords and addresses you don't want to share.
+      render: text
+  - type: input
+    id: client
+    attributes:
+      label: Client used (if relevant)
+      placeholder: WinSCP 6.3, FileZilla 3.68, OpenSSH 9.6, Windows Explorer...
