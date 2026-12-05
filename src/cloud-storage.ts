@@ -10,7 +10,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { Readable } from 'stream';
+import { PassThrough, Readable, Transform } from 'stream';
+import { pipeline } from 'stream/promises';
+import { RateLimiter, throttle } from './bandwidth';
 import type { DatabaseManager } from './database';
 import { StorageConnection, StorageType } from './types';
 
@@ -314,10 +316,8 @@ export async function sendCloudFile(
   backend: CloudBackend,
   key: string,
   entry: CloudEntry,
-  limiter: import('./bandwidth').RateLimiter | null
+  limiter: RateLimiter | null
 ): Promise<void> {
-  const { pipeline } = await import('stream/promises');
-  const { throttle } = await import('./bandwidth');
   const source = await backend.read(key);
   res.attachment(entry.name || 'download');
   res.setHeader('Content-Length', String(entry.size));
@@ -336,8 +336,6 @@ export async function receiveCloudFile(
   backend: CloudBackend,
   key: string
 ): Promise<{ size: number; sha256: string }> {
-  const { pipeline } = await import('stream/promises');
-  const { PassThrough, Transform } = await import('stream');
   const hash = crypto.createHash('sha256');
   let size = 0;
   const measure = new Transform({
@@ -388,6 +386,9 @@ export function connectionUsage(db: DatabaseManager, id: number): string[] {
     for (const vp of db.getVirtualPaths(user.id!)) {
       if (parseCloudPath(vp.localPath)?.connectionId === id) out.push(`${user.username} → ${vp.virtualPath}`);
     }
+  }
+  for (const vp of db.getAllGroupVirtualPaths()) {
+    if (parseCloudPath(vp.localPath)?.connectionId === id) out.push(`group ${vp.groupName} → ${vp.virtualPath}`);
   }
   return out;
 }

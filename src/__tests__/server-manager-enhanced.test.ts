@@ -41,6 +41,44 @@ describe('ServerManager - Enhanced Tests', () => {
     });
   });
 
+  describe('Listeners run by another process (the Windows service)', () => {
+    const reason = 'The listeners run in the SLightSFTP Windows service';
+
+    test('starting refuses with the reason, and start-all starts nothing', async () => {
+      const listenerId = db.createListener({ name: 'Svc SFTP', protocol: 'SFTP', bindingIp: '127.0.0.1', port: 0, enabled: true });
+      serverManager.setManagedElsewhere(reason);
+      expect(serverManager.isManagedElsewhere).toBe(true);
+      await expect(serverManager.startListener(listenerId)).rejects.toThrow(reason);
+      await expect(serverManager.restartListener(listenerId)).rejects.toThrow(reason);
+      await serverManager.startAllEnabledListeners();
+      expect(serverManager.getRunningListeners()).toEqual([]);
+    });
+
+    test('taken back, listeners start again', async () => {
+      const listenerId = db.createListener({ name: 'Svc SFTP', protocol: 'SFTP', bindingIp: '127.0.0.1', port: 0, enabled: true });
+      serverManager.setManagedElsewhere(reason);
+      serverManager.setManagedElsewhere(null);
+      expect(serverManager.isManagedElsewhere).toBe(false);
+      await serverManager.startAllEnabledListeners();
+      expect(serverManager.isListenerRunning(listenerId)).toBe(true);
+    });
+  });
+
+  test('a listener that cannot start at boot is recorded in the activity log (for alerts)', async () => {
+    const blocker = require('net').createServer().listen(0, '127.0.0.1');
+    await new Promise(r => blocker.once('listening', r));
+    try {
+      const port = blocker.address().port;
+      const id = db.createListener({ name: 'Clashing SFTP', protocol: 'SFTP', bindingIp: '127.0.0.1', port, enabled: true });
+      await serverManager.startAllEnabledListeners();
+      const entry = db.getRecentActivities(undefined, 10).find(a => a.action === 'LISTENER_START_FAILED');
+      expect(entry).toMatchObject({ listenerId: id, username: 'system', success: false });
+      expect(entry!.path).toMatch(/^Clashing SFTP: .*EADDRINUSE|address already in use/i);
+    } finally {
+      blocker.close();
+    }
+  });
+
   describe('Listener Management - Start', () => {
     test('should start SFTP listener', async () => {
       const listenerId = db.createListener({

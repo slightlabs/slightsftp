@@ -491,6 +491,7 @@
     /* Dark theme: follows the system unless the user picked a theme (data-theme on <html>) */
     @media (prefers-color-scheme: dark) {
       html:not([data-theme="light"]) body { background: #15171d; color: #e3e6ee; }
+      html:not([data-theme="light"]) .card h2, html:not([data-theme="light"]) .listener-card h3, html:not([data-theme="light"]) .modal-header h2, html:not([data-theme="light"]) .file-name { color: #e3e6ee; }
       html:not([data-theme="light"]) .header, html:not([data-theme="light"]) .card, html:not([data-theme="light"]) .listener-card, html:not([data-theme="light"]) .modal-content { background: #1e212a; color: #e3e6ee; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
       html:not([data-theme="light"]) .sidebar { background: #10131a; }
       html:not([data-theme="light"]) .sidebar-item:hover { background: #1f2533; }
@@ -511,6 +512,7 @@
       html:not([data-theme="light"]) [style*="color: #666"], html:not([data-theme="light"]) [style*="color: #555"], html:not([data-theme="light"]) [style*="color: #888"] { color: #9aa1b1 !important; }
     }
       html[data-theme="dark"] body { background: #15171d; color: #e3e6ee; }
+      html[data-theme="dark"] .card h2, html[data-theme="dark"] .listener-card h3, html[data-theme="dark"] .modal-header h2, html[data-theme="dark"] .file-name { color: #e3e6ee; }
       html[data-theme="dark"] .header, html[data-theme="dark"] .card, html[data-theme="dark"] .listener-card, html[data-theme="dark"] .modal-content { background: #1e212a; color: #e3e6ee; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
       html[data-theme="dark"] .sidebar { background: #10131a; }
       html[data-theme="dark"] .sidebar-item:hover { background: #1f2533; }
@@ -577,10 +579,11 @@
               <div style="position: absolute; top: 15px; right: 15px; color: #888; font-size: 12px; font-family: monospace;">
                 <div id="chartMaxValue" style="text-align: right;">0 events/min</div>
               </div>
-              <div style="position: absolute; bottom: 15px; right: 15px; color: #888; font-size: 11px;">
-                <span style="display: inline-block; width: 12px; height: 12px; background: #e74c3c; border-radius: 2px; margin-right: 5px;"></span>Errors
-                <span style="display: inline-block; width: 12px; height: 12px; background: #27ae60; border-radius: 2px; margin: 0 5px 0 15px;"></span>Success
-              </div>
+            </div>
+            <!-- legend sits below the chart so it never covers the newest data at the right edge -->
+            <div id="chartLegend" style="margin-top: 6px; text-align: right; color: #888; font-size: 11px;">
+              <span style="display: inline-block; width: 12px; height: 12px; background: #e74c3c; border-radius: 2px; margin-right: 5px; vertical-align: -2px;"></span>Errors
+              <span style="display: inline-block; width: 12px; height: 12px; background: #27ae60; border-radius: 2px; margin: 0 5px 0 15px; vertical-align: -2px;"></span>Success
             </div>
           </div>
 
@@ -630,6 +633,19 @@
             <button class="btn btn-primary" onclick="showAddListenerModal()">Add Listener</button>
           </div>
 
+          <!-- desktop app on Windows only: run the server as a Windows service -->
+          <div id="windows-service-card" class="card" hidden></div>
+          <div id="webdav-card" class="card">
+            <h2>WebDAV</h2>
+            <div class="checkbox-group">
+              <input type="checkbox" id="webdavEnabled" onchange="setWebdav(this.checked)">
+              <label for="webdavEnabled">Serve users' files over WebDAV at <code>/webdav/</code> on the web server</label>
+            </div>
+            <p id="webdavHint" style="color: #666; margin-bottom: 0;">Users with web file access can map their files as a network drive
+              (Windows: <em>Map network drive</em>; macOS: <em>Go → Connect to Server</em>) with the same folders and permissions as over SFTP.
+              Use HTTPS: WebDAV sends the password with every request. Two-factor accounts cannot use it.</p>
+          </div>
+
           <div id="listeners-list"></div>
         </div>
 
@@ -648,10 +664,26 @@
                   <th>Password Auth</th>
                   <th>Public Key Auth</th>
                   <th>GUI Access</th>
+                  <th>Groups</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody></tbody>
+            </table>
+          </div>
+
+          <div class="card" id="groups-card">
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+              <h2>Groups</h2>
+              <button class="btn btn-primary" onclick="showGroupModal()">Add Group</button>
+            </div>
+            <p style="color: #666; margin-top: 0;">Members of a group get its listeners, permissions and folders in addition to their own.
+              A right granted by the user or any of their groups counts; a user's own folder overrides a group folder with the same path.</p>
+            <table class="table">
+              <thead>
+                <tr><th>Name</th><th>Description</th><th>Members</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="groups-table"></tbody>
             </table>
           </div>
         </div>
@@ -781,6 +813,98 @@
             </form>
           </div>
 
+          <div class="card" id="oidc-card">
+            <h2>Single Sign-On (OpenID Connect)</h2>
+            <p style="color: #666; margin-top: 0;">Let people sign in to the web GUI and the file portal with their Microsoft Entra ID, Google Workspace,
+              Okta or Keycloak account. They need a SLightSFTP user with the same name (and GUI access or web file access);
+              multi-factor sign-in is up to your identity provider. The desktop app's own sign-in keeps using passwords.</p>
+            <form id="oidcForm">
+              <div class="form-group"><label><input type="checkbox" name="enabled"> Enable single sign-on</label></div>
+              <div class="form-group">
+                <label for="oidcIssuer">Issuer URL</label>
+                <input type="url" id="oidcIssuer" name="issuer" placeholder="https://login.microsoftonline.com/&lt;tenant id&gt;/v2.0">
+              </div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <div class="form-group" style="flex: 1; min-width: 220px;">
+                  <label for="oidcClientId">Client (application) ID</label>
+                  <input type="text" id="oidcClientId" name="clientId" autocomplete="off">
+                </div>
+                <div class="form-group" style="flex: 1; min-width: 220px;">
+                  <label for="oidcClientSecret">Client secret</label>
+                  <input type="password" id="oidcClientSecret" name="clientSecret" autocomplete="new-password">
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="oidcRedirect">Redirect URI (register it with your identity provider)</label>
+                <input type="text" id="oidcRedirect" readonly>
+              </div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <div class="form-group">
+                  <label for="oidcClaim">Username from claim</label>
+                  <select id="oidcClaim" name="usernameClaim">
+                    <option value="preferred_username">preferred_username (Entra ID, Keycloak)</option>
+                    <option value="email">email (Google)</option>
+                    <option value="upn">upn</option>
+                    <option value="sub">sub</option>
+                  </select>
+                </div>
+                <div class="form-group" style="flex: 1; min-width: 220px;">
+                  <label for="oidcPublicUrl">Public address of this server (optional, behind a proxy)</label>
+                  <input type="url" id="oidcPublicUrl" name="publicUrl" placeholder="https://files.example.com">
+                </div>
+              </div>
+              <div class="form-group checkbox-group"><input type="checkbox" name="stripDomain" id="oidcStrip"><label for="oidcStrip">Ignore the domain (alice@contoso.com signs in as alice)</label></div>
+              <div class="form-group">
+                <label>Use it for</label>
+                <div class="permissions-grid">
+                  <div class="checkbox-group"><input type="checkbox" name="gui" id="oidcGui"><label for="oidcGui">Web GUI</label></div>
+                  <div class="checkbox-group"><input type="checkbox" name="portal" id="oidcPortal"><label for="oidcPortal">File portal</label></div>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="oidcButton">Button label</label>
+                <input type="text" id="oidcButton" name="buttonLabel" maxlength="80" placeholder="Sign in with Microsoft">
+              </div>
+              <button type="submit" class="btn btn-primary">Save</button>
+            </form>
+          </div>
+
+          <div class="card" id="acme-card">
+            <h2>Certificate (Let's Encrypt)</h2>
+            <p style="color: #666; margin-top: 0;">A free, trusted certificate for HTTPS (web GUI, file portal, WebDAV) and FTPS, renewed automatically.
+              The domain names must point at this server, and port 80 must reach it: forward port 80 to this machine, or leave
+              <em>Challenge port</em> at 80 so SLightSFTP answers there while it gets a certificate.</p>
+            <div id="acmeStatus" style="margin-bottom: 12px;"></div>
+            <form id="acmeForm">
+              <div class="form-group"><label><input type="checkbox" name="enabled"> Get and renew a certificate automatically</label></div>
+              <div class="form-group">
+                <label for="acmeDomains">Domain names (comma separated)</label>
+                <input type="text" id="acmeDomains" name="domains" placeholder="files.example.com">
+              </div>
+              <div class="form-group">
+                <label for="acmeEmail">Email for expiry warnings (optional)</label>
+                <input type="email" id="acmeEmail" name="email" placeholder="admin@example.com">
+              </div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <div class="form-group">
+                  <label for="acmeDirectory">Certificate authority</label>
+                  <select id="acmeDirectory" name="directory">
+                    <option value="production">Let's Encrypt</option>
+                    <option value="staging">Let's Encrypt staging (testing: certificates are not trusted)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="acmeHttpPort">Challenge port (0: through the web server only)</label>
+                  <input type="number" id="acmeHttpPort" name="httpPort" min="0" max="65535" style="width: 120px;">
+                </div>
+              </div>
+              <div class="form-group"><label><input type="checkbox" name="agreeTos"> I accept the
+                <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">Let's Encrypt Subscriber Agreement</a></label></div>
+              <button type="submit" class="btn btn-primary">Save</button>
+              <button type="button" class="btn" id="acmeIssueBtn" onclick="issueAcmeCertificate()">Get certificate now</button>
+            </form>
+          </div>
+
           <div class="card">
             <h2>Backup &amp; Restore</h2>
             <p style="color: #666; margin-top: 0;">Save all users, listeners, permissions, settings, the SFTP host key, the TLS certificate and the master key for stored secrets to one file, or restore from one. ⚠️ The backup contains password hashes and keys — encrypt it with a passphrase, and keep the passphrase somewhere else.</p>
@@ -869,6 +993,73 @@
               </thead>
               <tbody id="webhooks-table"></tbody>
             </table>
+          </div>
+
+          <div class="card" id="email-card">
+            <h2>Email notifications</h2>
+            <p style="color: #666; margin-top: 0;">Email administrators about alerts (a listener that cannot start, a failed backup or certificate renewal,
+              a banned address) and, if you like, file activity. Events are collected and sent together, so a folder of uploads is one email.</p>
+            <div id="emailLastResult" style="margin-bottom: 10px;"></div>
+            <form id="emailForm">
+              <div class="form-group"><label><input type="checkbox" name="enabled"> Send email notifications</label></div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <div class="form-group" style="flex: 1; min-width: 220px;">
+                  <label for="smtpHost">SMTP server</label>
+                  <input type="text" id="smtpHost" name="host" placeholder="smtp.office365.com">
+                </div>
+                <div class="form-group">
+                  <label for="smtpPort">Port</label>
+                  <input type="number" id="smtpPort" name="port" min="1" max="65535" style="width: 100px;">
+                </div>
+                <div class="form-group">
+                  <label for="smtpSecurity">Encryption</label>
+                  <select id="smtpSecurity" name="security">
+                    <option value="starttls">STARTTLS (usually port 587)</option>
+                    <option value="tls">TLS (usually port 465)</option>
+                    <option value="none">None (local relay only)</option>
+                  </select>
+                </div>
+              </div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <div class="form-group" style="flex: 1; min-width: 200px;">
+                  <label for="smtpUsername">Username (optional)</label>
+                  <input type="text" id="smtpUsername" name="username" autocomplete="off">
+                </div>
+                <div class="form-group" style="flex: 1; min-width: 200px;">
+                  <label for="smtpPassword">Password</label>
+                  <input type="password" id="smtpPassword" name="password" autocomplete="new-password">
+                </div>
+              </div>
+              <div class="form-group checkbox-group"><input type="checkbox" name="verifyTls" id="smtpVerifyTls"><label for="smtpVerifyTls">Verify the server's certificate</label></div>
+              <div class="form-group">
+                <label for="smtpFrom">From</label>
+                <input type="text" id="smtpFrom" name="from" placeholder="SLightSFTP &lt;files@example.com&gt;">
+              </div>
+              <div class="form-group">
+                <label for="smtpTo">To (comma separated)</label>
+                <input type="text" id="smtpTo" name="to" placeholder="admin@example.com">
+              </div>
+              <div class="form-group">
+                <label>Send</label>
+                <div class="permissions-grid">
+                  <div class="checkbox-group"><input type="checkbox" name="events" value="alert" id="em-alert"><label for="em-alert">Alerts</label></div>
+                  <div class="checkbox-group"><input type="checkbox" name="events" value="upload" id="em-upload"><label for="em-upload">Uploads</label></div>
+                  <div class="checkbox-group"><input type="checkbox" name="events" value="download" id="em-download"><label for="em-download">Downloads</label></div>
+                  <div class="checkbox-group"><input type="checkbox" name="events" value="delete" id="em-delete"><label for="em-delete">Deletes</label></div>
+                  <div class="checkbox-group"><input type="checkbox" name="events" value="login" id="em-login"><label for="em-login">Sign-ins</label></div>
+                  <div class="checkbox-group"><input type="checkbox" name="events" value="login_failed" id="em-login_failed"><label for="em-login_failed">Failed sign-ins</label></div>
+                  <div class="checkbox-group"><input type="checkbox" name="events" value="share" id="em-share"><label for="em-share">Share links</label></div>
+                </div>
+              </div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <div class="form-group"><label for="smtpUserFilter">Only for user (optional)</label><input type="text" id="smtpUserFilter" name="usernameFilter" placeholder="any user"></div>
+                <div class="form-group"><label for="smtpPathPrefix">Only for paths under (optional)</label><input type="text" id="smtpPathPrefix" name="pathPrefix" placeholder="/incoming"></div>
+                <div class="form-group"><label for="smtpBatch">Collect for (seconds)</label><input type="number" id="smtpBatch" name="batchSeconds" min="0" max="86400" style="width: 110px;"></div>
+              </div>
+              <button type="submit" class="btn btn-primary">Save</button>
+              <button type="button" class="btn" id="emailTestBtn" onclick="testEmail()">Send test email</button>
+              <span id="emailTestResult" style="margin-left: 10px;"></span>
+            </form>
           </div>
         </div>
 
@@ -1039,6 +1230,7 @@
           <input type="checkbox" id="webServerHttps" name="https">
           <label for="webServerHttps">Use HTTPS (a self-signed certificate is created automatically)</label>
         </div>
+
         <div style="background: #e3f2fd; padding: 10px; border-radius: 4px; margin-bottom: 15px;">
           <p style="margin: 0; font-size: 13px; color: #1976d2;">
             ℹ️ The web server will be restarted on the new port. You'll need to access the web GUI at the new URL.
@@ -1093,7 +1285,7 @@
         </div>
         <div class="form-group checkbox-group">
           <input type="checkbox" name="portalEnabled">
-          <label>Enable web file portal (browser access to their files at <code>/files</code>)</label>
+          <label>Enable web file access (the file portal at <code>/files</code>, and WebDAV when it is on)</label>
         </div>
         <div class="form-group">
           <label>Password checked by</label>
@@ -1158,7 +1350,7 @@
         </div>
         <div class="form-group checkbox-group">
           <input type="checkbox" name="portalEnabled">
-          <label>Enable web file portal (browser access to their files at <code>/files</code>)</label>
+          <label>Enable web file access (the file portal at <code>/files</code>, and WebDAV when it is on)</label>
         </div>
         <div class="form-group">
           <label>Password checked by</label>
@@ -1336,6 +1528,43 @@
   </div>
 
   <!-- Add Webhook Modal -->
+  <div id="groupModal" class="modal">
+    <div class="modal-content" style="max-width: 820px;">
+      <div class="modal-header">
+        <h2 id="groupModalTitle">Add Group</h2>
+        <button class="close-btn" onclick="closeModal('groupModal')">&times;</button>
+      </div>
+      <form id="groupForm">
+        <input type="hidden" name="id">
+        <div class="form-group">
+          <label for="groupName">Name</label>
+          <input type="text" id="groupName" name="name" maxlength="64" placeholder="e.g. Accounting" required>
+        </div>
+        <div class="form-group">
+          <label for="groupDescription">Description (optional)</label>
+          <input type="text" id="groupDescription" name="description" maxlength="500">
+        </div>
+        <div class="form-group">
+          <label>Members</label>
+          <div id="groupMembers" class="permissions-grid"></div>
+        </div>
+        <div class="form-group">
+          <label>Listeners and permissions</label>
+          <div id="groupListeners"></div>
+        </div>
+        <div class="form-group">
+          <label>Folders</label>
+          <div id="groupFolders"></div>
+          <button type="button" class="btn" id="groupAddFolderBtn" onclick="addGroupFolderRow()">Add folder</button>
+        </div>
+        <div class="modal-footer" style="display: flex; gap: 8px; justify-content: flex-end;">
+          <button type="button" class="btn" onclick="closeModal('groupModal')">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save group</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="addWebhookModal" class="modal">
     <div class="modal-content">
       <div class="modal-header">

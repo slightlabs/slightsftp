@@ -2,6 +2,18 @@
 
 Multi-user FTP/SFTP server with GUI management interface.
 
+![SLightSFTP dashboard](docs/images/dashboard.png)
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Users](docs/images/users.png) Users | ![Editing a user](docs/images/edit-user.png) Per-user settings: keys, quota, IP allow-list, speed limits |
+| ![Browser file portal](docs/images/portal.png) Browser file portal (`/files`) | ![Share link](docs/images/share-link.png) Share link, as the recipient sees it |
+| ![Live sessions](docs/images/sessions.png) Live sessions | ![Dark mode](docs/images/dashboard-dark.png) Dark mode |
+
+The screenshots are generated from a seeded demo server with `npm run screenshots`.
+
 ## Features
 
 - Multiple SFTP, FTP and FTPS (explicit TLS) listeners
@@ -11,6 +23,12 @@ Multi-user FTP/SFTP server with GUI management interface.
 - Virtual path mapping with granular per-user, per-path permissions
 - Cloud storage folders: point a virtual path at an Amazon S3 bucket (or MinIO, Wasabi,
   Cloudflare R2, Backblaze B2, ...) or an Azure Blob container (*Cloud Storage* panel)
+- WebDAV at `/webdav/`: map your files as a network drive in Windows Explorer or macOS Finder
+- Free Let's Encrypt certificates for HTTPS and FTPS, renewed automatically
+- Single sign-on for the web GUI and file portal (OpenID Connect: Entra ID, Google, Okta,
+  Keycloak)
+- Email alerts (listener down, failed backup or certificate renewal, banned addresses) and
+  optional emails about file activity
 - Browser file portal (`/files`) and share links, LDAP / Active Directory sign-in,
   two-factor sign-in, brute-force protection, quotas, speed limits, recycle bin,
   webhooks, syslog export, API tokens and configuration backup
@@ -19,6 +37,9 @@ Multi-user FTP/SFTP server with GUI management interface.
 - Stable SFTP host key with a fingerprint you can share with users
 - Live sessions, activity log and a REST API ([docs](https://slightlabs.github.io/slightsftp/api.html))
 - Prometheus metrics (`/metrics`) and health checks (`/healthz`, `/readyz`) for monitoring
+- User groups: give many users the same listeners, permissions and folders at once
+- Runs as a Windows service (starts with Windows, keeps running when you sign out), as a
+  Docker container, or headless under systemd
 - SQLite database for configuration storage; system tray support
 
 See [ROADMAP.md](ROADMAP.md) for what's coming next, [CONTRIBUTING.md](CONTRIBUTING.md) to build and test it, and [SECURITY.md](SECURITY.md) to report a vulnerability.
@@ -47,11 +68,13 @@ so they do not live on the same disk as the data.
 
 Logging: `LOG_LEVEL` (`info`; `http` adds one line per web request, `debug` per file
 operation), `LOG_FORMAT=json` for one JSON object per line (log collectors), and
-`LOG_FILES=false` to log to stdout only. Every web response carries an `X-Request-Id`
+`LOG_FILES=false` to log to stdout only (`SLIGHTSFTP_LOG_DIR` moves the log files). Every web response carries an `X-Request-Id`
 that also appears in the log lines written while handling it.
 
 For a production setup (reverse proxy, upgrades and rollback, backups, monitoring,
 hardening) see [Running in Production](https://slightlabs.github.io/slightsftp/operations.html).
+On Windows, the desktop app can install itself as a service (*Listeners → Windows service*;
+see [Windows service](https://slightlabs.github.io/slightsftp/operations.html#windows-service)).
 
 Run **one container per data volume**: the configuration is a SQLite database, so two
 instances must not share `/data`. Sign-ins to the web GUI and the file portal are stored

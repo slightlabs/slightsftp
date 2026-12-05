@@ -10,7 +10,7 @@
 import { cleanTrustProxy } from './http-security';
 
 /** Never sent to a client by the generic settings endpoints. */
-export const SECRET_SETTINGS: ReadonlySet<string> = new Set(['ldapBindPassword', 'backupPassphrase']);
+export const SECRET_SETTINGS: ReadonlySet<string> = new Set(['ldapBindPassword', 'backupPassphrase', 'smtpPassword', 'oidcClientSecret']);
 
 /** Keys the generic settings endpoint may change. */
 export const WRITABLE_SETTINGS: ReadonlySet<string> = new Set([
@@ -23,6 +23,7 @@ export const WRITABLE_SETTINGS: ReadonlySet<string> = new Set([
   'maxConnectionsPerListener',
   'sshAlgorithms',
   'tlsMinVersion',
+  'webdavEnabled',
 ]);
 
 export function isWritableSetting(key: string): boolean {
@@ -57,6 +58,7 @@ export function validateSetting(key: string, value: string): string | null {
     case 'trustProxy':
       try { cleanTrustProxy(value); return null; } catch (err: any) { return err.message; }
     case 'webHttps':
+    case 'webdavEnabled':
     case 'setupComplete':
       return value === 'true' || value === 'false' ? null : `${key} must be "true" or "false"`;
     default:

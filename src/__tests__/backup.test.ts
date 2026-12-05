@@ -151,4 +151,27 @@ describe('configuration backup & restore', () => {
     expect(db.getAllListeners().map(l => l.name)).toEqual(['Backed up SFTP']);
     await sftpLogin();
   });
+
+  test('a Let\'s Encrypt certificate travels with the backup and is used from this machine\'s folder', async () => {
+    const { createBackup, restoreBackup } = require('../backup');
+    const keys = path.join(dir, 'keys');
+    fs.mkdirSync(keys, { recursive: true });
+    fs.writeFileSync(path.join(keys, 'acme-account.key'), 'ACCOUNT');
+    fs.writeFileSync(path.join(keys, 'acme.crt'), 'CERT');
+    fs.writeFileSync(path.join(keys, 'acme.key'), 'KEY');
+    // as written on the machine the backup came from
+    db.setSetting('tlsCertPath', '/old/machine/config/acme.crt');
+    db.setSetting('tlsKeyPath', '/old/machine/config/acme.key');
+    const bundle = createBackup(db, 'test');
+    expect(Object.keys(bundle.files)).toEqual(expect.arrayContaining(['acme-account.key', 'acme.crt', 'acme.key']));
+    for (const f of ['acme-account.key', 'acme.crt', 'acme.key']) fs.rmSync(path.join(keys, f));
+
+    const result = await restoreBackup(db, bundle);
+    expect(result.restoredFiles).toEqual(expect.arrayContaining(['acme-account.key', 'acme.crt', 'acme.key']));
+    expect(fs.readFileSync(path.join(keys, 'acme.key'), 'utf8')).toBe('KEY');
+    expect(db.getSetting('tlsCertPath')).toBe(path.join(keys, 'acme.crt'));
+    expect(db.getSetting('tlsKeyPath')).toBe(path.join(keys, 'acme.key'));
+    db.setSetting('tlsCertPath', '');
+    db.setSetting('tlsKeyPath', '');
+  });
 });

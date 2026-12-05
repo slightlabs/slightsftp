@@ -151,6 +151,17 @@
             transition: transform 0.2s, box-shadow 0.2s;
         }
 
+        .btn-sso {
+            display: block;
+            box-sizing: border-box;
+            margin-top: 12px;
+            text-align: center;
+            text-decoration: none;
+            background: white;
+            color: #4a4a8a;
+            border: 1px solid #667eea;
+        }
+
         .btn-login:hover {
             transform: translateY(-2px);
             box-shadow: 0 5px 20px rgba(102, 126, 234, 0.4);
@@ -244,6 +255,7 @@
             <button type="submit" class="btn-login" id="loginBtn">
                 Sign In
             </button>
+            <a class="btn-login btn-sso" id="ssoBtn" href="/auth/oidc/start?target=gui" hidden></a>
         </form>
 
         <form id="changePasswordForm" hidden>
@@ -278,12 +290,27 @@
         const totpGroup = document.getElementById('totpGroup');
         const totpInput = document.getElementById('totp');
 
-        function showError(message) {
+        function showError(message, keep = false) {
             errorMessage.textContent = message;
             errorMessage.classList.add('show');
-            setTimeout(() => {
+            if (!keep) setTimeout(() => {
                 errorMessage.classList.remove('show');
             }, 3000);
+        }
+
+        // Single sign-on (browser only): a button when it is set up, and the reason when it failed
+        if (!(window.api && window.api.desktop) && typeof fetch === 'function') {
+            const oidcError = new URLSearchParams(window.location.search).get('oidcError');
+            if (oidcError) {
+                showError(oidcError, true);
+                history.replaceState(null, '', window.location.pathname);
+            }
+            fetch('/auth/oidc/config').then(r => r.json()).then(cfg => {
+                if (!cfg.gui) return;
+                const sso = document.getElementById('ssoBtn');
+                sso.textContent = cfg.buttonLabel;
+                sso.hidden = false;
+            }).catch(() => undefined);
         }
 
         loginForm.addEventListener('submit', async (e) => {

@@ -11,6 +11,7 @@ import * as path from 'path';
 import { DatabaseManager } from './database';
 import { CERT_FILE, KEY_FILE, SSH_HOST_KEY_FILE, getCertificateDir, setCertificateDir } from './tls';
 import { SECRET_KEY_FILE, SecretBox } from './secret-box';
+import { ACCOUNT_KEY_FILE, ACME_CERT_FILE, ACME_KEY_FILE } from './acme';
 
 export const BACKUP_FORMAT = 'slightsftp-backup';
 export const ENCRYPTED_BACKUP_FORMAT = 'slightsftp-backup-encrypted';
@@ -105,7 +106,7 @@ export interface BackupBundle {
   files: Record<string, string>; // base64, keyed by file name
 }
 
-const KEY_FILES = [SSH_HOST_KEY_FILE, CERT_FILE, KEY_FILE];
+const KEY_FILES = [SSH_HOST_KEY_FILE, CERT_FILE, KEY_FILE, ACCOUNT_KEY_FILE, ACME_CERT_FILE, ACME_KEY_FILE];
 
 export function createBackup(db: DatabaseManager, appVersion: string): BackupBundle {
   const dir = getCertificateDir();
@@ -149,8 +150,14 @@ export async function restoreBackup(db: DatabaseManager, bundle: any, passphrase
     const content = bundle.files?.[name];
     if (typeof content !== 'string') continue;
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, name), Buffer.from(content, 'base64'), { mode: name === CERT_FILE ? 0o644 : 0o600 });
+    fs.writeFileSync(path.join(dir, name), Buffer.from(content, 'base64'), { mode: name === CERT_FILE || name === ACME_CERT_FILE ? 0o644 : 0o600 });
     restoredFiles.push(name);
+  }
+  // a Let's Encrypt certificate restored on another machine: point the settings at this one's folder
+  if (restoredFiles.includes(ACME_CERT_FILE) && restoredFiles.includes(ACME_KEY_FILE)
+    && path.basename(db.getSetting('tlsCertPath') || '') === ACME_CERT_FILE) {
+    db.setSetting('tlsCertPath', path.join(dir, ACME_CERT_FILE));
+    db.setSetting('tlsKeyPath', path.join(dir, ACME_KEY_FILE));
   }
   setCertificateDir(dir); // drop cached keys / certificates so the restored ones are used
   return { users: db.getAllUsers().length, listeners: db.getAllListeners().length, restoredFiles };

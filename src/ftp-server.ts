@@ -109,7 +109,7 @@ export class FTPServer extends EventEmitter {
           return reject(new Error('Invalid credentials'));
         }
 
-        const userListeners = this.db.getUserListeners(user.id!);
+        const userListeners = this.db.getEffectiveUserListeners(user.id!);
         if (!userListeners.includes(this.listener.id!)) {
           this.logActivity(`LOGIN_FAILED (Not authorized for this listener) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);
@@ -129,8 +129,8 @@ export class FTPServer extends EventEmitter {
           return reject(new Error('Invalid credentials'));
         }
 
-        const virtualPaths = this.db.getVirtualPaths(user.id!);
-        const userPermissions = this.db.getPermission(user.id!, this.listener.id!);
+        const virtualPaths = this.db.getEffectiveVirtualPaths(user.id!);
+        const userPermissions = this.db.getEffectivePermission(user.id!, this.listener.id!);
 
         // Default to first virtual path or root
         const rootPath = virtualPaths.length > 0 ? virtualPaths[0].localPath : process.cwd();
@@ -206,6 +206,17 @@ export class FTPServer extends EventEmitter {
    * Give transfers in progress up to graceMs to finish, then close the
    * listener and every client connection.
    */
+  /** Use a renewed certificate for new FTPS connections (no restart). */
+  updateCertificate(cert: { key: string; cert: string }): boolean {
+    const srv: any = this.server;
+    if (!srv || !srv.options?.tls) return false;
+    // explicit FTPS builds a secure context from these options at every AUTH TLS / data connection
+    Object.assign(srv.options.tls, { key: cert.key, cert: cert.cert });
+    // implicit FTPS: the listening TLS server itself
+    if (typeof srv.server?.setSecureContext === 'function') srv.server.setSecureContext(srv.options.tls);
+    return true;
+  }
+
   async stop(graceMs = 0): Promise<void> {
     if (!this.server) return;
     if (graceMs > 0 && this.transfers.activeCount() > 0) {

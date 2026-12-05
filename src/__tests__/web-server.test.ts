@@ -81,6 +81,7 @@ describe('WebServer REST API', () => {
       subscribeUserToListener: jest.fn(),
       unsubscribeUserFromListener: jest.fn(),
       getVirtualPaths: jest.fn().mockReturnValue([]),
+      getEffectiveVirtualPaths: jest.fn((id: number) => mockDb.getVirtualPaths(id)),
       addVirtualPath: jest.fn(),
       deleteVirtualPath: jest.fn(),
       getPermission: jest.fn().mockReturnValue(null),

@@ -16,6 +16,7 @@ const INVOKE_CHANNELS = [
   'get-setting', 'set-setting', 'get-all-settings',
   'browse-files', 'download-file', 'select-directory',
   'start-web-server', 'stop-web-server', 'get-web-server-status',
+  'get-service-status', 'install-service', 'uninstall-service', 'start-service', 'stop-service', 'restart-service',
   'set-first-login-password', 'get-server-identity', 'get-shares', 'revoke-share',
   'totp-setup', 'totp-enable', 'totp-disable',
   'get-ip-bans', 'unban-ip', 'get-security-settings', 'set-security-settings',
@@ -25,6 +26,10 @@ const INVOKE_CHANNELS = [
   'get-api-tokens', 'create-api-token', 'revoke-api-token',
   'get-trash', 'set-trash-settings', 'restore-trash-item', 'purge-trash-item', 'empty-trash',
   'get-audit-settings', 'set-audit-settings', 'test-syslog',
+  'get-acme', 'set-acme', 'issue-acme-certificate',
+  'get-email-settings', 'set-email-settings', 'test-email',
+  'get-oidc-settings', 'set-oidc-settings',
+  'get-groups', 'get-group', 'get-group-memberships', 'create-group', 'update-group', 'delete-group',
   'get-webhooks', 'create-webhook', 'update-webhook', 'delete-webhook', 'test-webhook',
   'get-storage-connections', 'create-storage-connection', 'update-storage-connection', 'delete-storage-connection', 'test-storage-connection',
 ];

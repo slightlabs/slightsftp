@@ -4,7 +4,7 @@ import * as os from 'os';
 import { SqliteDatabase } from './sqlite';
 import logger from './logger';
 import { assertCloudTarget } from './cloud-storage';
-import { User, VirtualPath, Permission, Listener, UserListener, ServerActivity, FtpTlsMode, Share, Webhook, StorageConnection } from './types';
+import { User, VirtualPath, Permission, Listener, UserListener, ServerActivity, FtpTlsMode, Share, Webhook, StorageConnection, UserGroup, GroupVirtualPath, GroupPermission } from './types';
 import { hashPassword, timingDummyHash, verifyPasswordHash, verifyPasswordHashAsync } from './password';
 import { SecretBox, isSealed } from './secret-box';
 import { SECRET_SETTINGS } from './settings-policy';
@@ -23,10 +23,25 @@ export interface StoredSession {
  * entries in DatabaseManager.migrations. Add a migration (never edit a
  * released one) for every schema change.
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** How many automatic pre-upgrade copies of config.db to keep. */
 const UPGRADE_BACKUPS_KEPT = 3;
+
+const PERMISSION_FLAGS = ['canRead', 'canCreate', 'canEdit', 'canAppend', 'canDelete', 'canList', 'canCreateDir', 'canRename'] as const;
+const VPATH_FLAGS = ['canRead', 'canWrite', 'canAppend', 'canDelete', 'canList', 'canCreateDir', 'canRename', 'applyToSubdirs'] as const;
+
+/** Flag columns for a virtual path, with the same defaults as a user's (read / write / append / list / subfolders on). */
+function vpathFlagValues(vp: Partial<Record<typeof VPATH_FLAGS[number], boolean>>): number[] {
+  const defaultsOn = new Set(['canRead', 'canWrite', 'canAppend', 'canList', 'applyToSubdirs']);
+  return VPATH_FLAGS.map(f => (defaultsOn.has(f) ? vp[f] !== false : !!vp[f]) ? 1 : 0);
+}
+
+/** "/Shared/" and "/shared" name different folders; only the trailing slash is ignored. */
+function normalizeVirtual(p: string): string {
+  const v = ('/' + p).replace(/\/+/g, '/');
+  return v.length > 1 ? v.replace(/\/$/, '') : v;
+}
 
 /** config.db was written by a newer version of the app. */
 export class DatabaseTooNewError extends Error {
@@ -389,7 +404,59 @@ export class DatabaseManager {
   private readonly migrations: Array<{ name: string; up: () => void }> = [
     { name: 'columns added up to v1.7', up: () => this.addLegacyColumns() },
     { name: 'audit log keeps entries of deleted listeners; remove orphan rows', up: () => { this.keepActivityHistory(); this.removeOrphanRows(); } },
+    { name: 'user groups', up: () => this.createGroupTables() },
   ];
+
+  /** Groups: members share the group's listeners, listener permissions and folders. */
+  private createGroupTables(): void {
+    this.db!.run(`
+      CREATE TABLE IF NOT EXISTS user_groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        description TEXT,
+        createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS group_members (
+        groupId INTEGER NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+        userId INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (groupId, userId)
+      );
+      CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members(userId);
+      CREATE TABLE IF NOT EXISTS group_listeners (
+        groupId INTEGER NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+        listenerId INTEGER NOT NULL REFERENCES listeners(id) ON DELETE CASCADE,
+        PRIMARY KEY (groupId, listenerId)
+      );
+      CREATE TABLE IF NOT EXISTS group_permissions (
+        groupId INTEGER NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+        listenerId INTEGER NOT NULL REFERENCES listeners(id) ON DELETE CASCADE,
+        canRead INTEGER NOT NULL DEFAULT 1,
+        canCreate INTEGER NOT NULL DEFAULT 1,
+        canEdit INTEGER NOT NULL DEFAULT 1,
+        canAppend INTEGER NOT NULL DEFAULT 1,
+        canDelete INTEGER NOT NULL DEFAULT 1,
+        canList INTEGER NOT NULL DEFAULT 1,
+        canCreateDir INTEGER NOT NULL DEFAULT 1,
+        canRename INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (groupId, listenerId)
+      );
+      CREATE TABLE IF NOT EXISTS group_virtual_paths (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        groupId INTEGER NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+        virtualPath TEXT NOT NULL,
+        localPath TEXT NOT NULL,
+        canRead INTEGER NOT NULL DEFAULT 1,
+        canWrite INTEGER NOT NULL DEFAULT 1,
+        canAppend INTEGER NOT NULL DEFAULT 1,
+        canDelete INTEGER NOT NULL DEFAULT 0,
+        canList INTEGER NOT NULL DEFAULT 1,
+        canCreateDir INTEGER NOT NULL DEFAULT 0,
+        canRename INTEGER NOT NULL DEFAULT 0,
+        applyToSubdirs INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE INDEX IF NOT EXISTS idx_group_virtual_paths_group ON group_virtual_paths(groupId);
+    `);
+  }
 
   /** Bring the database from `from` up to SCHEMA_VERSION. */
   private migrate(from: number): void {
@@ -606,7 +673,7 @@ export class DatabaseManager {
     // all or nothing: never a user without their tokens revoked
     db.transaction(() => {
       if (user?.id !== undefined) {
-        for (const table of ['virtual_paths', 'permissions', 'user_listeners']) {
+        for (const table of ['virtual_paths', 'permissions', 'user_listeners', 'group_members']) {
           db.run(`DELETE FROM ${table} WHERE userId = ?`, [user.id]);
         }
       }
@@ -820,6 +887,8 @@ export class DatabaseManager {
     db.transaction(() => {
       db.run('DELETE FROM permissions WHERE listenerId = ?', [id]);
       db.run('DELETE FROM user_listeners WHERE listenerId = ?', [id]);
+      db.run('DELETE FROM group_permissions WHERE listenerId = ?', [id]);
+      db.run('DELETE FROM group_listeners WHERE listenerId = ?', [id]);
       db.run('DELETE FROM listeners WHERE id = ?', [id]);
     });
   }
@@ -895,6 +964,242 @@ export class DatabaseManager {
     if (result.length === 0) return [];
     
     return result[0].values.map(row => this.mapPermissionFromRow(result[0].columns, row));
+  }
+
+  /** Run fn in one transaction (several changes written together, or none). */
+  transactionally<T>(fn: () => T): T {
+    return this.requireDb().transaction(fn);
+  }
+
+  // ── groups ──────────────────────────────────────────────────────────────
+  private requireDb(): SqliteDatabase {
+    if (!this.db) throw new Error('Database not initialized');
+    return this.db;
+  }
+
+  private static cleanGroupName(name: unknown): string {
+    const value = typeof name === 'string' ? name.trim() : '';
+    if (!value) throw new Error('Group name is required');
+    if (value.length > 64) throw new Error('Group name is too long (64 characters at most)');
+    if (/[\u0000-\u001f]/.test(value)) throw new Error('Group name contains control characters');
+    return value;
+  }
+
+  private groupNameTaken(name: string, exceptId?: number): boolean {
+    const rows = this.requireDb().exec('SELECT id FROM user_groups WHERE name = ? COLLATE NOCASE', [name]);
+    return !!rows.length && rows[0].values.some(r => r[0] !== exceptId);
+  }
+
+  createGroup(group: { name: string; description?: string | null }): number {
+    const db = this.requireDb();
+    const name = DatabaseManager.cleanGroupName(group.name);
+    if (this.groupNameTaken(name)) throw new Error(`A group named "${name}" already exists`);
+    db.run('INSERT INTO user_groups (name, description) VALUES (?, ?)', [name, group.description?.trim() || null]);
+    return db.exec('SELECT last_insert_rowid()')[0].values[0][0] as number;
+  }
+
+  updateGroup(id: number, changes: { name?: string; description?: string | null }): void {
+    const db = this.requireDb();
+    if (!this.getGroup(id)) throw new Error('Group not found');
+    if (changes.name !== undefined) {
+      const name = DatabaseManager.cleanGroupName(changes.name);
+      if (this.groupNameTaken(name, id)) throw new Error(`A group named "${name}" already exists`);
+      db.run('UPDATE user_groups SET name = ? WHERE id = ?', [name, id]);
+    }
+    if (changes.description !== undefined) {
+      db.run('UPDATE user_groups SET description = ? WHERE id = ?', [changes.description?.trim() || null, id]);
+    }
+  }
+
+  deleteGroup(id: number): void {
+    const db = this.requireDb();
+    db.transaction(() => {
+      // explicit, in case foreign keys are off on this connection
+      for (const table of ['group_members', 'group_listeners', 'group_permissions', 'group_virtual_paths']) {
+        db.run(`DELETE FROM ${table} WHERE groupId = ?`, [id]);
+      }
+      db.run('DELETE FROM user_groups WHERE id = ?', [id]);
+    });
+  }
+
+  private mapGroup(columns: string[], row: unknown[]): UserGroup {
+    const get = (c: string) => row[columns.indexOf(c)];
+    const group: UserGroup = { id: get('id') as number, name: get('name') as string, description: (get('description') as string) ?? null, createdAt: get('createdAt') as string };
+    if (columns.includes('memberCount')) group.memberCount = Number(get('memberCount'));
+    return group;
+  }
+
+  getGroup(id: number): UserGroup | undefined {
+    const r = this.requireDb().exec(
+      'SELECT g.*, (SELECT COUNT(*) FROM group_members m WHERE m.groupId = g.id) AS memberCount FROM user_groups g WHERE g.id = ?', [id]);
+    return r.length && r[0].values.length ? this.mapGroup(r[0].columns, r[0].values[0]) : undefined;
+  }
+
+  getGroupByName(name: string): UserGroup | undefined {
+    const r = this.requireDb().exec('SELECT id FROM user_groups WHERE name = ? COLLATE NOCASE', [name]);
+    return r.length && r[0].values.length ? this.getGroup(r[0].values[0][0] as number) : undefined;
+  }
+
+  getAllGroups(): UserGroup[] {
+    const r = this.requireDb().exec(
+      'SELECT g.*, (SELECT COUNT(*) FROM group_members m WHERE m.groupId = g.id) AS memberCount FROM user_groups g ORDER BY g.name COLLATE NOCASE');
+    return r.length ? r[0].values.map(row => this.mapGroup(r[0].columns, row)) : [];
+  }
+
+  /** User ids of the group's members. */
+  getGroupMembers(groupId: number): number[] {
+    const r = this.requireDb().exec('SELECT userId FROM group_members WHERE groupId = ? ORDER BY userId', [groupId]);
+    return r.length ? r[0].values.map(v => v[0] as number) : [];
+  }
+
+  setGroupMembers(groupId: number, userIds: number[]): void {
+    const db = this.requireDb();
+    if (!this.getGroup(groupId)) throw new Error('Group not found');
+    db.transaction(() => {
+      db.run('DELETE FROM group_members WHERE groupId = ?', [groupId]);
+      for (const userId of new Set(userIds)) db.run('INSERT INTO group_members (groupId, userId) SELECT ?, id FROM users WHERE id = ?', [groupId, userId]);
+    });
+  }
+
+  /** The groups a user belongs to, by name. */
+  getUserGroups(userId: number): UserGroup[] {
+    const r = this.requireDb().exec(
+      'SELECT g.* FROM user_groups g JOIN group_members m ON m.groupId = g.id WHERE m.userId = ? ORDER BY g.name COLLATE NOCASE', [userId]);
+    return r.length ? r[0].values.map(row => this.mapGroup(r[0].columns, row)) : [];
+  }
+
+  setUserGroups(userId: number, groupIds: number[]): void {
+    const db = this.requireDb();
+    db.transaction(() => {
+      db.run('DELETE FROM group_members WHERE userId = ?', [userId]);
+      for (const groupId of new Set(groupIds)) db.run('INSERT INTO group_members (groupId, userId) SELECT id, ? FROM user_groups WHERE id = ?', [userId, groupId]);
+    });
+  }
+
+  getGroupListeners(groupId: number): number[] {
+    const r = this.requireDb().exec('SELECT listenerId FROM group_listeners WHERE groupId = ? ORDER BY listenerId', [groupId]);
+    return r.length ? r[0].values.map(v => v[0] as number) : [];
+  }
+
+  subscribeGroupToListener(groupId: number, listenerId: number): void {
+    this.requireDb().run('INSERT OR IGNORE INTO group_listeners (groupId, listenerId) VALUES (?, ?)', [groupId, listenerId]);
+  }
+
+  unsubscribeGroupFromListener(groupId: number, listenerId: number): void {
+    const db = this.requireDb();
+    db.run('DELETE FROM group_listeners WHERE groupId = ? AND listenerId = ?', [groupId, listenerId]);
+    db.run('DELETE FROM group_permissions WHERE groupId = ? AND listenerId = ?', [groupId, listenerId]);
+  }
+
+  setGroupPermission(p: GroupPermission): void {
+    const flags = PERMISSION_FLAGS.map(f => (p[f] ? 1 : 0));
+    this.requireDb().run(`
+      INSERT INTO group_permissions (groupId, listenerId, ${PERMISSION_FLAGS.join(', ')})
+      VALUES (?, ?, ${PERMISSION_FLAGS.map(() => '?').join(', ')})
+      ON CONFLICT (groupId, listenerId) DO UPDATE SET ${PERMISSION_FLAGS.map(f => `${f} = excluded.${f}`).join(', ')}
+    `, [p.groupId, p.listenerId, ...flags]);
+  }
+
+  getGroupPermission(groupId: number, listenerId: number): GroupPermission | undefined {
+    const r = this.requireDb().exec('SELECT * FROM group_permissions WHERE groupId = ? AND listenerId = ?', [groupId, listenerId]);
+    if (!r.length || !r[0].values.length) return undefined;
+    const row = r[0].values[0];
+    const get = (c: string) => row[r[0].columns.indexOf(c)];
+    const out: any = { groupId, listenerId };
+    for (const f of PERMISSION_FLAGS) out[f] = get(f) === 1;
+    return out as GroupPermission;
+  }
+
+  addGroupVirtualPath(vp: GroupVirtualPath): number {
+    const db = this.requireDb();
+    if (!this.getGroup(vp.groupId)) throw new Error('Group not found');
+    assertCloudTarget(this, vp.localPath);
+    db.run(`INSERT INTO group_virtual_paths (groupId, virtualPath, localPath, ${VPATH_FLAGS.join(', ')})
+            VALUES (?, ?, ?, ${VPATH_FLAGS.map(() => '?').join(', ')})`,
+      [vp.groupId, vp.virtualPath, vp.localPath, ...vpathFlagValues(vp)]);
+    return db.exec('SELECT last_insert_rowid()')[0].values[0][0] as number;
+  }
+
+  updateGroupVirtualPath(vp: GroupVirtualPath): void {
+    if (!vp.id) throw new Error('Virtual path ID is required');
+    assertCloudTarget(this, vp.localPath);
+    this.requireDb().run(`UPDATE group_virtual_paths SET virtualPath = ?, localPath = ?, ${VPATH_FLAGS.map(f => `${f} = ?`).join(', ')}
+                          WHERE id = ? AND groupId = ?`,
+      [vp.virtualPath, vp.localPath, ...vpathFlagValues(vp), vp.id, vp.groupId]);
+  }
+
+  deleteGroupVirtualPath(id: number): void {
+    this.requireDb().run('DELETE FROM group_virtual_paths WHERE id = ?', [id]);
+  }
+
+  getGroupVirtualPaths(groupId: number): GroupVirtualPath[] {
+    const r = this.requireDb().exec('SELECT * FROM group_virtual_paths WHERE groupId = ? ORDER BY id', [groupId]);
+    if (!r.length) return [];
+    return r[0].values.map(row => {
+      const get = (c: string) => row[r[0].columns.indexOf(c)];
+      const vp: any = { id: get('id'), groupId: get('groupId'), virtualPath: get('virtualPath'), localPath: get('localPath') };
+      for (const f of VPATH_FLAGS) vp[f] = get(f) === 1;
+      return vp as GroupVirtualPath;
+    });
+  }
+
+  // ── effective access: the user's own settings merged with their groups' ──
+
+  /** Listeners the user may sign in to: their own subscriptions and their groups'. */
+  getEffectiveUserListeners(userId: number): number[] {
+    const r = this.requireDb().exec(`
+      SELECT listenerId FROM user_listeners WHERE userId = ?
+      UNION
+      SELECT gl.listenerId FROM group_listeners gl JOIN group_members m ON m.groupId = gl.groupId WHERE m.userId = ?
+      ORDER BY 1`, [userId, userId]);
+    return r.length ? r[0].values.map(v => v[0] as number) : [];
+  }
+
+  /**
+   * Listener-level permissions: what the user's own entry allows plus what any of
+   * their groups subscribed to that listener allows (a right granted anywhere counts).
+   */
+  getEffectivePermission(userId: number, listenerId: number): Permission | undefined {
+    const own = this.getPermission(userId, listenerId);
+    const r = this.requireDb().exec(`
+      SELECT gp.* FROM group_permissions gp
+      JOIN group_members m ON m.groupId = gp.groupId
+      JOIN group_listeners gl ON gl.groupId = gp.groupId AND gl.listenerId = gp.listenerId
+      WHERE m.userId = ? AND gp.listenerId = ?`, [userId, listenerId]);
+    const groupRows = r.length ? r[0].values : [];
+    if (!own && groupRows.length === 0) return undefined;
+    const merged: any = { ...(own || {}), userId, listenerId };
+    for (const f of PERMISSION_FLAGS) {
+      merged[f] = !!own?.[f] || groupRows.some(row => row[r[0].columns.indexOf(f)] === 1);
+    }
+    return merged as Permission;
+  }
+
+  /**
+   * The folders a user sees: their own virtual paths first, then their groups'
+   * (by group name). Where two define the same virtual path the first one wins,
+   * so a user's own mapping overrides a group's.
+   */
+  getEffectiveVirtualPaths(userId: number): VirtualPath[] {
+    const out = this.getVirtualPaths(userId);
+    const seen = new Set(out.map(vp => normalizeVirtual(vp.virtualPath)));
+    for (const group of this.getUserGroups(userId)) {
+      for (const gvp of this.getGroupVirtualPaths(group.id!)) {
+        const key = normalizeVirtual(gvp.virtualPath);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const { groupId, id, ...rest } = gvp;
+        out.push({ ...rest, id, userId, groupId, groupName: group.name });
+      }
+    }
+    return out;
+  }
+
+  /** Every group virtual path, for checks across the server (e.g. a cloud connection in use). */
+  getAllGroupVirtualPaths(): Array<GroupVirtualPath & { groupName: string }> {
+    const out: Array<GroupVirtualPath & { groupName: string }> = [];
+    for (const g of this.getAllGroups()) for (const vp of this.getGroupVirtualPaths(g.id!)) out.push({ ...vp, groupName: g.name });
+    return out;
   }
 
   // User-Listener association

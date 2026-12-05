@@ -23,13 +23,38 @@ export interface ActiveSession {
 export class ServerManager extends EventEmitter {
   private db: DatabaseManager;
   private servers: Map<number, SFTPServer | FTPServer> = new Map();
+  /** Why this process must not run listeners (another process runs them), or null. */
+  private managedElsewhere: string | null = null;
 
   constructor(db: DatabaseManager) {
     super();
     this.db = db;
   }
 
+  /**
+   * Hand the listeners to another process (the Windows service) or take them back.
+   * While handed over, starting a listener here fails with `reason`, and
+   * startAllEnabledListeners does nothing.
+   */
+  setManagedElsewhere(reason: string | null): void {
+    this.managedElsewhere = reason;
+  }
+
+  /** A renewed TLS certificate: running FTPS listeners use it for new connections. */
+  updateCertificate(cert: { key: string; cert: string }): number {
+    let updated = 0;
+    for (const server of this.servers.values()) {
+      if (server instanceof FTPServer && server.updateCertificate(cert)) updated++;
+    }
+    return updated;
+  }
+
+  get isManagedElsewhere(): boolean {
+    return this.managedElsewhere !== null;
+  }
+
   async startListener(listenerId: number): Promise<void> {
+    if (this.managedElsewhere) throw new Error(this.managedElsewhere);
     const listener = this.db.getListener(listenerId);
     if (!listener) {
       throw new Error(`Listener ${listenerId} not found`);
@@ -117,6 +142,10 @@ export class ServerManager extends EventEmitter {
   }
 
   async startAllEnabledListeners(): Promise<void> {
+    if (this.managedElsewhere) {
+      logger.info(`Not starting listeners: ${this.managedElsewhere}`);
+      return;
+    }
     const listeners = this.db.getAllListeners();
     const enabledListeners = listeners.filter(l => l.enabled);
 
@@ -124,8 +153,12 @@ export class ServerManager extends EventEmitter {
       try {
         await this.startListener(listener.id!);
         logger.info(`Started listener: ${listener.name}`);
-      } catch (err) {
+      } catch (err: any) {
         logger.error(`Failed to start listener ${listener.name}:`, err);
+        // in the activity log too: alerts (email, webhooks) and the dashboard see it
+        try {
+          this.db.logActivity({ listenerId: listener.id!, username: 'system', action: 'LISTENER_START_FAILED', path: `${listener.name}: ${err?.message || err}`, success: false });
+        } catch { /* the database may be what failed */ }
       }
     }
   }

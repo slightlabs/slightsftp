@@ -9,3 +9,7 @@ In winget-pkgs, the files go under the case-sensitive path
 the release's `SHA256SUMS`) and `ReleaseNotes`, or generate them with
 `wingetcreate update SLightLabs.SLightSFTP --version <version> --urls <msi-url>`.
 The first submission needs the Microsoft CLA signed on the pull request.
+
+Once the package is in winget, releases are submitted automatically by the `winget` job
+in `.github/workflows/release.yml` (it needs the `WINGET_TOKEN` secret; see
+`docs/RELEASE.md`).

@@ -60,6 +60,19 @@
                         <li><strong>Also apply to subfolders:</strong> on by default; switch it off to limit the user to the files directly in the mapped folder</li>
                     </ul>
                 </div>
+                <div class="config-item" id="groups">
+                    <h3>Groups</h3>
+                    <p>Give many users the same access once: <em>Users → Groups → Add Group</em>. A group has members,
+                    listeners (with listener permissions) and folders (virtual paths with the same permissions as a user's).</p>
+                    <ul>
+                        <li>A member can sign in to their own listeners and their groups' listeners.</li>
+                        <li>Listener permissions add up: a right granted by the user's own settings or by any of their groups counts.</li>
+                        <li>Members see their own folders plus their groups' folders. When two use the same virtual path, the user's
+                            own folder wins, then the group whose name sorts first.</li>
+                        <li>Changes apply at the next sign-in. Deleting a group never deletes users or files.</li>
+                        <li>Group folders do not count towards a member's storage quota.</li>
+                    </ul>
+                </div>
             </div>
 
             <div class="config-section">
@@ -96,6 +109,97 @@
                             (SHA-1) signatures are disconnected. <em>compatible</em> adds SHA-1 and NIST curves for old clients</li>
                         <li><strong>Minimum TLS version</strong> for HTTPS and FTPS (<code>tlsMinVersion</code>): TLS 1.2 (default) or 1.3</li>
                         <li>Both apply when a listener or the web GUI (re)starts</li>
+                    </ul>
+                </div>
+            </div>
+
+            <div class="config-section" id="single-sign-on">
+                <h2>Single Sign-On (OpenID Connect)</h2>
+                <div class="config-item">
+                    <p><em>Security → Single Sign-On</em> adds a "Sign in with…" button to the web GUI's and the file portal's sign-in pages.
+                    It works with any OpenID Connect provider: Microsoft Entra ID, Google Workspace, Okta, Keycloak, Authentik.</p>
+                    <ol>
+                        <li>Register an application with your provider. Use the <em>Redirect URI</em> shown on the card (a web platform redirect).
+                            Behind a reverse proxy, first enter the public address so that the URI is right.</li>
+                        <li>Enter the issuer URL, the client (application) ID and, if your provider issued one, the client secret. Examples:
+                            <ul>
+                                <li>Entra ID: <code>https://login.microsoftonline.com/&lt;tenant id&gt;/v2.0</code>, username claim <code>preferred_username</code></li>
+                                <li>Google: <code>https://accounts.google.com</code>, username claim <code>email</code></li>
+                                <li>Keycloak: <code>https://keycloak.example.com/realms/&lt;realm&gt;</code></li>
+                            </ul>
+                        </li>
+                        <li>Tick <em>Ignore the domain</em> if <code>alice@contoso.com</code> should sign in as the SLightSFTP user <code>alice</code>.</li>
+                    </ol>
+                    <ul>
+                        <li>Sign-in never creates an account. The person needs an existing SLightSFTP user with that name and <em>GUI access</em>
+                            (web GUI) or <em>web file access</em> (portal). The user's IP allow-list and the sign-in ban still apply.</li>
+                        <li>The provider handles multi-factor authentication, so SLightSFTP's own two-factor code is not asked for after a single sign-on.</li>
+                        <li>The flow is the authorization code flow with PKCE. The ID token's signature, issuer, audience, expiry and nonce are all checked.
+                            The client secret is stored encrypted.</li>
+                        <li>The desktop app's own sign-in window, SFTP/FTP and WebDAV keep using passwords or keys.</li>
+                    </ul>
+                </div>
+            </div>
+
+            <div class="config-section" id="email">
+                <h2>Email Notifications</h2>
+                <div class="config-item">
+                    <p><em>Webhooks → Email notifications</em> sends email through your SMTP server (Microsoft 365, Gmail, your provider,
+                    or a local relay).</p>
+                    <ul>
+                        <li><strong>Alerts</strong> (on by default): a listener that cannot start, a failed scheduled backup or certificate renewal,
+                            an address banned after failed sign-ins. Alerts go out within 10 seconds and ignore the user and path filters.</li>
+                        <li>File events, as for webhooks: uploads, downloads, deletes, sign-ins, failed sign-ins, share links; optionally only for one
+                            user or below one folder.</li>
+                        <li>Events are collected for <em>Collect for</em> seconds (60 by default) and sent as one email.</li>
+                        <li>Encryption: STARTTLS (port 587) or TLS (port 465); the server's certificate is verified unless you untick it.
+                            Microsoft 365 and Gmail need an app password or an SMTP-enabled account.</li>
+                        <li>The SMTP password is stored encrypted with the other secrets and never shown again. <em>Send test email</em> uses the
+                            form as it is, before saving.</li>
+                        <li>The result of the last email is shown on the card; failures are also in the activity log (<code>EMAIL_FAILED</code>).</li>
+                    </ul>
+                </div>
+            </div>
+
+            <div class="config-section" id="lets-encrypt">
+                <h2>Certificates (Let's Encrypt)</h2>
+                <div class="config-item">
+                    <p><em>Security → Certificate (Let's Encrypt)</em> gets a free, trusted certificate for the web GUI, the file portal,
+                    WebDAV (when HTTPS is on) and FTPS listeners, and renews it 30 days before it expires, without a restart.</p>
+                    <ul>
+                        <li>The domain names must resolve to this server, and Let's Encrypt must reach it on <strong>port 80</strong>
+                            (HTTP-01 validation). Either leave <em>Challenge port</em> at 80, so SLightSFTP answers there while it gets a
+                            certificate, or forward port 80 to the web server (a reverse proxy that passes
+                            <code>/.well-known/acme-challenge/</code> through works too) and set the port to 0.</li>
+                        <li>Binding port 80 needs administrator rights on Windows (the Windows service has them) and
+                            <code>CAP_NET_BIND_SERVICE</code> on Linux.</li>
+                        <li>Wildcard certificates and IP addresses need DNS validation, which is not supported.</li>
+                        <li>Try with <em>Let's Encrypt staging</em> first: its certificates are not trusted, but its rate limits are generous.</li>
+                        <li>The account key and the certificate are stored next to <code>config.db</code> (<code>acme-account.key</code>,
+                            <code>acme.crt</code>, <code>acme.key</code>); the <code>tlsCertPath</code> / <code>tlsKeyPath</code> settings point at them.
+                            Turning it off keeps the last certificate in use until you change those settings.</li>
+                        <li>Another ACME CA: set its directory URL through the API (<code>PUT /api/acme</code>).</li>
+                    </ul>
+                </div>
+            </div>
+
+            <div class="config-section" id="webdav">
+                <h2>WebDAV</h2>
+                <div class="config-item">
+                    <p>Tick <em>Listeners → WebDAV</em> to serve users' files at <code>https://&lt;server&gt;:&lt;web port&gt;/webdav/</code>.
+                    Users need <strong>web file access</strong> (<em>Edit user</em>); they sign in with their username and password and see the
+                    same folders, with the same permissions, as over SFTP.</p>
+                    <ul>
+                        <li><strong>Windows:</strong> File Explorer → <em>This PC</em> → <em>Map network drive</em> →
+                            <code>https://server:3000/webdav/</code>. Windows only sends passwords over HTTPS, and only to a certificate it trusts
+                            (install a real certificate, or trust the self-signed one); files over 50 MB need the
+                            <code>FileSizeLimitInBytes</code> registry value of the WebClient service raised.</li>
+                        <li><strong>macOS:</strong> Finder → <em>Go → Connect to Server</em> → <code>https://server:3000/webdav/</code>.</li>
+                        <li><strong>Linux / scripts:</strong> GNOME Files (<code>davs://server:3000/webdav/</code>), davfs2, or
+                            <code>rclone</code> with a <code>webdav</code> remote (vendor "other").</li>
+                        <li>Use HTTPS: WebDAV sends the password with every request. Accounts with two-factor sign-in cannot use WebDAV.</li>
+                        <li>Locks are acknowledged (Office and Finder need them) but not enforced; file properties other than size and dates are not stored.</li>
+                        <li>Deleted files go to the recycle bin; failed sign-ins count towards brute-force protection.</li>
                     </ul>
                 </div>
             </div>
@@ -149,6 +253,7 @@
                     <h3>Permission Inheritance</h3>
                     <ul>
                         <li>Permissions are set per virtual path mapping and per listener; an operation is allowed only when both allow it</li>
+                        <li>Group members get the group's listeners, listener permissions and folders on top of their own (see <a href="#groups">Groups</a>)</li>
                         <li>Users are confined to their virtual paths — <code>..</code> can never reach files outside them</li>
                         <li>Different paths can have different permissions for the same user; the most specific mapping wins (<code>/docs/private</code> over <code>/docs</code>)</li>
                         <li>With <strong>Also apply to subfolders</strong> off, List covers the mapped folder itself and every other permission covers only the entries directly in it; subfolders are listed but cannot be opened</li>

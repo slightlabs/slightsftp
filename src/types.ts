@@ -44,7 +44,26 @@ export interface VirtualPath {
   canCreateDir?: boolean;
   canRename?: boolean;
   applyToSubdirs?: boolean;
+  /** set on a user's effective folders when the folder comes from one of their groups */
+  groupId?: number;
+  groupName?: string;
 }
+
+/** A set of users who share listener access, permissions and folders. */
+export interface UserGroup {
+  id?: number;
+  name: string;
+  description?: string | null;
+  createdAt?: string;
+  /** filled in by listings */
+  memberCount?: number;
+}
+
+/** A folder every member of a group gets (same permission flags as a user's virtual path). */
+export type GroupVirtualPath = Omit<VirtualPath, 'userId' | 'groupId' | 'groupName'> & { groupId: number };
+
+/** Listener-level permissions a group gives its members (merged with the user's own). */
+export type GroupPermission = Omit<Permission, 'userId' | 'id'> & { groupId: number };
 
 export interface Permission {
   id?: number;

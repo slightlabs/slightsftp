@@ -28,7 +28,8 @@ import { checksumsEnabled } from './checksum';
 import { cloudPath, cloudTarget, isCloudPath, parentKey, parseCloudPath, receiveCloudFile, sendCloudFile } from './cloud-storage';
 
 export const PORTAL_COOKIE = 'portalSession';
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+export const PORTAL_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const SESSION_TTL_MS = PORTAL_SESSION_TTL_MS;
 
 type VpPermission = 'canRead' | 'canWrite' | 'canDelete' | 'canList' | 'canCreateDir' | 'canRename';
 
@@ -95,7 +96,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   /** Resolve a client path and check one virtual-path permission. */
   const resolveFor = (user: User, rawPath: unknown, perm: VpPermission): ResolvedUserPath & { virtual: string } => {
     const virtual = normalizeVirtual(rawPath);
-    const resolved = resolveUserPath(db.getVirtualPaths(user.id!), virtual);
+    const resolved = resolveUserPath(db.getEffectiveVirtualPaths(user.id!), virtual);
     if (!resolved) throw new HttpError(403, 'No access to this path');
     if (!allowed(resolved.virtualPath, perm, virtual)) throw new HttpError(403, 'Permission denied');
     return { ...resolved, virtual };
@@ -103,7 +104,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
 
   /** What the user may do inside the folder `virtual` (drives the portal's buttons). */
   const permissionsAt = (user: User, virtual: string) => {
-    const resolved = resolveUserPath(db.getVirtualPaths(user.id!), virtual);
+    const resolved = resolveUserPath(db.getEffectiveVirtualPaths(user.id!), virtual);
     const vp = resolved?.virtualPath;
     const perms: Record<VpPermission, boolean> = { canRead: false, canWrite: false, canDelete: false, canList: false, canCreateDir: false, canRename: false };
     // listing acts on the folder itself; everything else on the entries in it
@@ -179,7 +180,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
       username: user.username,
       requirePasswordChange: (req as any).portalSession.mustChangePassword,
       totpEnabled: !!user.totpEnabled,
-      roots: db.getVirtualPaths(user.id!).map(vp => vp.virtualPath),
+      roots: db.getEffectiveVirtualPaths(user.id!).map(vp => vp.virtualPath),
       ...(usage ? { usedBytes: usage.usedBytes, quotaBytes: usage.quotaBytes } : {}),
     });
   }));
@@ -229,7 +230,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   router.get('/list', handle(async (req, res) => {
     const user: User = (req as any).portalUser;
     const virtual = normalizeVirtual(req.query.path);
-    const vps = db.getVirtualPaths(user.id!);
+    const vps = db.getEffectiveVirtualPaths(user.id!);
 
     // Folders that only lead to mappings: users without a "/" mapping see their
     // mapped folders as the top level ("/photos" for a mapping at /photos/2024, too)

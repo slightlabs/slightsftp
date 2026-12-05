@@ -13,7 +13,7 @@ import logger, { requestContext } from './logger';
 import { resolveUserPath } from './path-utils';
 import { requiresPasswordChange, validateNewPassword } from './password';
 import { hostKeyFingerprint } from './tls';
-import { registerPortalRoutes } from './portal';
+import { PORTAL_COOKIE, PORTAL_SESSION_TTL_MS, registerPortalRoutes } from './portal';
 import { cleanAllowedIps, getLoginGuard, saveGuardSettings, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
 import { describeShare, registerShareRoutes, shareUrl } from './shares';
 import { WebhookDispatcher, describeWebhook, validateWebhookInput } from './webhooks';
@@ -38,6 +38,11 @@ import { publicSettings, SECRET_SETTINGS, validateSetting } from './settings-pol
 import { cleanTrustProxy, clientAddress, sameOriginOnly, securityHeaders, trustFunction } from './http-security';
 import { assertAdminRemains, guiRoleFrom, isReadOnly, READ_ONLY_ERROR, viewerMayCallApi } from './gui-roles';
 import { timingDummyHash, verifyPasswordHashAsync } from './password';
+import * as groups from './groups';
+import { WEBDAV_MOUNT, createWebdavHandler } from './webdav';
+import { AcmeManager, answerChallenge, describeAcme, saveAcmeSettings } from './acme';
+import { EmailNotifier, publicSmtpSettings, saveSmtpSettings } from './email-notify';
+import { callbackUrl, publicOidcSettings, registerOidcRoutes, saveOidcSettings } from './oidc';
 
 const APP_VERSION: string = require('../package.json').version;
 
@@ -109,6 +114,10 @@ export interface WebServerOptions {
   webhooks?: WebhookDispatcher;
   /** the app's syslog forwarder (used for "send test message") */
   syslog?: SyslogForwarder;
+  /** Let's Encrypt certificates (used for "get certificate now") */
+  acme?: AcmeManager;
+  /** the app's email notifier (used for "send test email") */
+  email?: EmailNotifier;
 }
 
 export class WebServer {
@@ -123,6 +132,8 @@ export class WebServer {
   private tls?: { key: string; cert: string };
   private webhooks?: WebhookDispatcher;
   private syslog?: SyslogForwarder;
+  private acme?: AcmeManager;
+  private email?: EmailNotifier;
   private sweepTimer: NodeJS.Timeout;
   private trustProxy: (addr: string, i: number) => boolean = () => false;
 
@@ -135,6 +146,8 @@ export class WebServer {
     this.tls = options.tls;
     this.webhooks = options.webhooks;
     this.syslog = options.syslog;
+    this.acme = options.acme;
+    this.email = options.email;
     this.app = express();
     this.server = this.tls
       ? https.createServer({ key: this.tls.key, cert: this.tls.cert, ...tlsServerOptions(db) }, this.app)
@@ -217,10 +230,18 @@ export class WebServer {
   private setupMiddleware(): void {
     this.applyTrustProxy();
     this.app.disable('x-powered-by');
+    // Let's Encrypt HTTP-01 validation (acme.ts): public, before everything else
+    this.app.use((req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== 'GET' || !answerChallenge(req.path, res)) next();
+    });
     this.app.use(requestLogging);
     this.app.use(securityHeaders);
     // no cross-site form posts or fetches against cookie sessions (admin, portal, share links)
     this.app.use(sameOriginOnly);
+    // WebDAV reads request bodies itself (file contents), so it comes before the body parsers
+    this.app.use(WEBDAV_MOUNT, createWebdavHandler(this.db, {
+      logActivity: (username, action, filePath, success, extra) => this.logActivity(username, action, filePath, success, undefined, extra),
+    }));
     // backups can be large; everything else keeps the default 100 kB limit
     this.app.use('/api/backup/restore', express.json({ limit: '200mb' }));
     this.app.use(express.json());
@@ -443,6 +464,22 @@ export class WebServer {
     });
     registerPortalRoutes(this.app, this.db, {
       logActivity: (username, action, filePath, success, extra) => this.logActivity(username, action, filePath, success, undefined, extra),
+      secureCookies: () => this.isHttps(),
+    });
+    // single sign-on (OpenID Connect) for the web GUI and the portal
+    const portalSessions = new SessionStore(this.db, 'portal', PORTAL_SESSION_TTL_MS);
+    registerOidcRoutes(this.app, this.db, {
+      startSession: (target, user, res) => {
+        const token = newSessionToken();
+        if (target === 'portal') {
+          portalSessions.create(token, { username: user.username, createdAt: Date.now(), mustChangePassword: false });
+          res.cookie(PORTAL_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: this.isHttps(), maxAge: PORTAL_SESSION_TTL_MS, path: '/' });
+        } else {
+          this.sessions.create(token, { username: user.username, createdAt: Date.now(), mustChangePassword: false });
+          res.cookie('sessionId', token, { httpOnly: true, secure: this.isHttps(), sameSite: 'lax', maxAge: SESSION_TTL_MS });
+        }
+      },
+      logActivity: (username, action, detail, success) => this.logActivity(username, action, detail, success),
       secureCookies: () => this.isHttps(),
     });
     registerShareRoutes(this.app, this.db, {
@@ -833,6 +870,129 @@ export class WebServer {
     });
 
     // Webhooks
+    // ── single sign-on (OpenID Connect) ──
+    this.app.get('/api/oidc', (req: Request, res: Response) => {
+      const settings = publicOidcSettings(this.db);
+      res.json({ ...settings, redirectUri: callbackUrl(settings, req) });
+    });
+
+    this.app.put('/api/oidc', (req: Request, res: Response) => {
+      const session = (req as any).session as WebSession;
+      try {
+        const saved = saveOidcSettings(this.db, req.body || {});
+        this.logActivity(session.username, 'WEB_OIDC_SETTINGS_CHANGED', saved.issuer || '-', true);
+        res.json({ ...saved, redirectUri: callbackUrl(saved, req) });
+      } catch (error: any) {
+        res.status(400).json({ error: error.message });
+      }
+    });
+
+    // ── email notifications ──
+    this.app.get('/api/email', (req: Request, res: Response) => {
+      const settings: any = { ...publicSmtpSettings(this.db), lastResult: this.db.getSetting('smtpLastResult') || null };
+      // recipients and the SMTP account are not for read-only viewers
+      if (this.viewerRequest(req)) { settings.username = settings.username ? '…' : ''; settings.to = settings.to.map(() => '…'); }
+      res.json(settings);
+    });
+
+    this.app.put('/api/email', (req: Request, res: Response) => {
+      const session = (req as any).session as WebSession;
+      try {
+        const saved = saveSmtpSettings(this.db, req.body || {});
+        this.logActivity(session.username, 'WEB_EMAIL_SETTINGS_CHANGED', saved.host || '-', true);
+        res.json(saved);
+      } catch (error: any) {
+        res.status(400).json({ error: error.message });
+      }
+    });
+
+    this.app.post('/api/email/test', async (req: Request, res: Response) => {
+      const notifier = this.email ?? new EmailNotifier(this.db);
+      try {
+        await notifier.test(req.body || {});
+        res.json({ ok: true });
+      } catch (error: any) {
+        res.status(502).json({ ok: false, error: error.message });
+      } finally {
+        if (!this.email) await notifier.stop();
+      }
+    });
+
+    // ── Let's Encrypt certificates ──
+    this.app.get('/api/acme', (_req: Request, res: Response) => {
+      res.json(describeAcme(this.db));
+    });
+
+    this.app.put('/api/acme', (req: Request, res: Response) => {
+      const session = (req as any).session as WebSession;
+      try {
+        const settings = saveAcmeSettings(this.db, req.body || {});
+        this.logActivity(session.username, 'WEB_ACME_SETTINGS_CHANGED', settings.domains.join(', ') || '-', true);
+        if (settings.enabled) void this.acme?.renewIfDue();
+        res.json(describeAcme(this.db));
+      } catch (error: any) {
+        res.status(400).json({ error: error.message });
+      }
+    });
+
+    this.app.post('/api/acme/issue', async (req: Request, res: Response) => {
+      if (!this.acme) { res.status(503).json({ error: 'Certificates are managed by the process running the listeners' }); return; }
+      try {
+        await this.acme.issueNow();
+        res.json(describeAcme(this.db));
+      } catch (error: any) {
+        res.status(502).json({ error: error.message, ...describeAcme(this.db) });
+      }
+    });
+
+    // ── user groups ──
+    this.app.get('/api/groups', (_req: Request, res: Response) => {
+      res.json(groups.listGroups(this.db));
+    });
+
+    this.app.get('/api/groups/memberships', (_req: Request, res: Response) => {
+      res.json(groups.groupNamesByUser(this.db));
+    });
+
+    this.app.get('/api/groups/:id', (req: Request, res: Response) => {
+      const group = groups.describeGroup(this.db, parseInt(req.params.id));
+      if (!group) { res.status(404).json({ error: 'Group not found' }); return; }
+      res.json(group);
+    });
+
+    this.app.post('/api/groups', (req: Request, res: Response) => {
+      const session = (req as any).session as WebSession;
+      try {
+        const group = groups.createGroup(this.db, req.body || {});
+        this.logActivity(session.username, 'WEB_GROUP_CREATED', group.name, true);
+        res.status(201).json(group);
+      } catch (error: any) {
+        res.status(400).json({ error: error.message });
+      }
+    });
+
+    this.app.put('/api/groups/:id', (req: Request, res: Response) => {
+      const session = (req as any).session as WebSession;
+      const id = parseInt(req.params.id);
+      if (!this.db.getGroup(id)) { res.status(404).json({ error: 'Group not found' }); return; }
+      try {
+        const group = groups.updateGroup(this.db, id, req.body || {});
+        this.logActivity(session.username, 'WEB_GROUP_UPDATED', group.name, true);
+        res.json(group);
+      } catch (error: any) {
+        res.status(400).json({ error: error.message });
+      }
+    });
+
+    this.app.delete('/api/groups/:id', (req: Request, res: Response) => {
+      const session = (req as any).session as WebSession;
+      const id = parseInt(req.params.id);
+      if (!this.db.getGroup(id)) { res.status(404).json({ error: 'Group not found' }); return; }
+      const group = groups.deleteGroup(this.db, id);
+      this.logActivity(session.username, 'WEB_GROUP_DELETED', group.name, true);
+      res.json({ success: true });
+    });
+
     this.app.get('/api/webhooks', (req: Request, res: Response) => {
       const hooks = this.db.listWebhooks().map(describeWebhook);
       // a webhook URL is itself a credential (Slack / Teams): read-only users see only its host
@@ -1469,7 +1629,7 @@ export class WebServer {
           return;
         }
 
-        const resolved = resolveUserPath(this.db.getVirtualPaths(user.id), virtualPath);
+        const resolved = resolveUserPath(this.db.getEffectiveVirtualPaths(user.id), virtualPath);
         if (!resolved) {
           logger.warn(`File browse denied for ${username}: ${virtualPath}`);
           res.status(403).json({ error: 'No access to this path' });
@@ -1541,7 +1701,7 @@ export class WebServer {
           return;
         }
 
-        const resolved = resolveUserPath(this.db.getVirtualPaths(user.id), filePath);
+        const resolved = resolveUserPath(this.db.getEffectiveVirtualPaths(user.id), filePath);
         if (!resolved) {
           res.status(403).json({ error: 'No access to this path' });
           return;
@@ -1942,6 +2102,13 @@ export class WebServer {
               // Can't stop from web interface
               return { success: false, error: 'Cannot stop web server from web interface' };
             },
+            // The Windows service is managed from the desktop app only (this page may be served by it)
+            'get-service-status': async () => ({ state: 'unsupported', webPort: Number(window.location.port) || 3000, url: null }),
+            'install-service': async () => { throw new Error('Manage the Windows service from the desktop app'); },
+            'uninstall-service': async () => { throw new Error('Manage the Windows service from the desktop app'); },
+            'start-service': async () => { throw new Error('Manage the Windows service from the desktop app'); },
+            'stop-service': async () => { throw new Error('Manage the Windows service from the desktop app'); },
+            'restart-service': async () => { throw new Error('Manage the Windows service from the desktop app'); },
             'browse-files': async (username, path) => {
               const response = await fetch(\`/api/files/browse?username=\${encodeURIComponent(username)}&path=\${encodeURIComponent(path)}\`);
               if (!response.ok) {
@@ -2019,6 +2186,20 @@ export class WebServer {
             'update-storage-connection': (id, input) => api('PUT', \`/api/storage/\${id}\`, input),
             'delete-storage-connection': (id) => api('DELETE', \`/api/storage/\${id}\`),
             'test-storage-connection': (input, id) => api('POST', '/api/storage/test', { ...input, id }),
+            'get-oidc-settings': () => api('GET', '/api/oidc'),
+            'set-oidc-settings': (settings) => api('PUT', '/api/oidc', settings),
+            'get-email-settings': () => api('GET', '/api/email'),
+            'set-email-settings': (settings) => api('PUT', '/api/email', settings),
+            'test-email': (settings) => api('POST', '/api/email/test', settings),
+            'get-acme': () => api('GET', '/api/acme'),
+            'set-acme': (settings) => api('PUT', '/api/acme', settings),
+            'issue-acme-certificate': () => api('POST', '/api/acme/issue'),
+            'get-groups': () => api('GET', '/api/groups'),
+            'get-group': (id) => api('GET', \`/api/groups/\${id}\`),
+            'get-group-memberships': () => api('GET', '/api/groups/memberships'),
+            'create-group': (group) => api('POST', '/api/groups', group),
+            'update-group': (id, group) => api('PUT', \`/api/groups/\${id}\`, group),
+            'delete-group': (id) => api('DELETE', \`/api/groups/\${id}\`),
             'get-webhooks': () => api('GET', '/api/webhooks'),
             'create-webhook': (hook) => api('POST', '/api/webhooks', hook),
             'update-webhook': (id, hook) => api('PUT', \`/api/webhooks/\${id}\`, hook),
@@ -2149,6 +2330,14 @@ export class WebServer {
 
   getPort(): number {
     return this.port;
+  }
+
+  /** Use a renewed certificate for new connections (HTTPS only; no restart). */
+  updateCertificate(tls: { key: string; cert: string }): boolean {
+    if (!this.tls || !(this.server instanceof https.Server)) return false;
+    this.tls = tls;
+    this.server.setSecureContext({ key: tls.key, cert: tls.cert, ...tlsServerOptions(this.db) });
+    return true;
   }
 
   isHttps(): boolean {

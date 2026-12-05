@@ -1,5 +1,11 @@
 module.exports = {
   preset: 'ts-jest',
+  transform: {
+    // ts-jest uses TypeScript 6's compiler API (TypeScript 7 has none), so it
+    // keeps the classic CommonJS resolution; tsconfig.json itself is ready for
+    // TypeScript 7 and emits the same JavaScript (see docs/RELEASE.md)
+    '^.+\\.tsx?$': ['ts-jest', { tsconfig: { module: 'commonjs', moduleResolution: 'node10', ignoreDeprecations: '6.0' } }],
+  },
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],
   testMatch: ['**/__tests__/**/*.test.ts'],

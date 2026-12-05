@@ -12,6 +12,7 @@ let dashboardRefreshInterval = null;
 
 // Activity chart data (15 minutes of data, one point per 1 second = 900 data points)
 let activityChartData = [];
+let lastChartActivityId = null; // newest activity id already counted in the chart
 let activityChartInterval = null;
 const CHART_DATA_POINTS = 900; // 15 minutes at 1 second intervals
 const CHART_UPDATE_INTERVAL = 1000; // 1 second
@@ -519,7 +520,110 @@ async function editWebGUIListener(id) {
 // Listeners
 let serverIdentity = null;
 
+// ── Windows service (desktop app on Windows) ──────────────────────────────
+const isWebGuiMode = () => !(window.api && window.api.desktop) && typeof require === 'undefined';
+
+async function loadWebdavCard() {
+  const box = document.getElementById('webdavEnabled');
+  if (!box) return;
+  const settings = await ipcRenderer.invoke('get-all-settings').catch(() => ({}));
+  box.checked = settings.webdavEnabled === 'true';
+}
+
+async function setWebdav(enabled) {
+  try {
+    await ipcRenderer.invoke('set-setting', 'webdavEnabled', enabled ? 'true' : 'false');
+  } catch (err) {
+    alert(`Failed to change WebDAV: ${err.message}`);
+    loadWebdavCard();
+  }
+}
+
+async function loadServiceCard() {
+  const card = document.getElementById('windows-service-card');
+  if (!card) return;
+  if (isWebGuiMode()) { card.hidden = true; return; }
+  let s;
+  try {
+    s = await ipcRenderer.invoke('get-service-status');
+  } catch {
+    card.hidden = true;
+    return;
+  }
+  if (!s || s.state === 'unsupported') { card.hidden = true; return; }
+  card.hidden = false;
+  const installed = s.state === 'running' || s.state === 'stopped';
+  const running = s.state === 'running';
+  card.innerHTML = installed ? `
+    <h2>Windows service</h2>
+    <div class="listener-info" id="serviceStatus">
+      <div><span class="status-indicator ${running ? 'status-running' : 'status-stopped'}"></span>${running ? 'Running' : 'Stopped'} — starts with Windows, also when nobody is signed in</div>
+      ${s.url ? `<div><strong>Web GUI:</strong> <a href="${escapeHtml(s.url)}" target="_blank" style="color: #3498db; text-decoration: none;">${escapeHtml(s.url)}</a></div>` : `<div><strong>Web GUI port:</strong> ${escapeHtml(s.webPort)}</div>`}
+    </div>
+    <div style="background: #e3f2fd; border-left: 4px solid #3498db; padding: 10px; margin-top: 10px; font-size: 12px;">
+      The service runs the listeners, the web GUI and scheduled backups, so the listeners below show as stopped in this app.
+      Users, passwords and folders you change here apply to new sessions straight away; <strong>restart the service</strong> after changing listeners or server settings.
+    </div>
+    <div class="listener-actions">
+      ${running
+        ? `<button class="btn btn-warning" id="serviceRestartBtn" onclick="serviceAction('restart-service')">Restart service</button>
+           <button class="btn btn-danger" id="serviceStopBtn" onclick="serviceAction('stop-service')">Stop service</button>`
+        : `<button class="btn btn-success" id="serviceStartBtn" onclick="serviceAction('start-service')">Start service</button>`}
+      <button class="btn" id="serviceRemoveBtn" onclick="uninstallService()">Remove service</button>
+    </div>` : `
+    <h2>Windows service</h2>
+    <p style="margin-bottom: 10px;">Keep the server running when you sign out of Windows or close this app, and start it with Windows.
+    The service runs the same listeners, users and settings, plus the web GUI on the port below.</p>
+    <div class="form-group" style="max-width: 260px;">
+      <label for="servicePort">Web GUI port for the service</label>
+      <input type="number" id="servicePort" min="1" max="65535" value="${escapeHtml(s.webPort)}">
+    </div>
+    <div class="listener-actions">
+      <button class="btn btn-primary" id="serviceInstallBtn" onclick="installService()">Install and start service</button>
+    </div>`;
+  if (s.error) card.insertAdjacentHTML('beforeend', `<p style="color: #e74c3c; margin-top: 8px;">${escapeHtml(s.error)}</p>`);
+}
+
+async function installService() {
+  const port = parseInt(document.getElementById('servicePort').value, 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    alert('Enter a port between 1 and 65535');
+    return;
+  }
+  if (!confirm(`Install SLightSFTP as a Windows service?\n\nThe listeners move from this app to the service, and the web GUI runs on port ${port}. Transfers in progress may be interrupted.`)) return;
+  const btn = document.getElementById('serviceInstallBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Installing…'; }
+  try {
+    await ipcRenderer.invoke('install-service', port);
+  } catch (err) {
+    alert(`Could not install the service: ${err.message}`);
+  }
+  await loadListeners();
+}
+
+async function uninstallService() {
+  if (!confirm('Remove the Windows service?\n\nThe server stops running in the background; this app runs the listeners again while it is open.')) return;
+  try {
+    await ipcRenderer.invoke('uninstall-service');
+  } catch (err) {
+    alert(`Could not remove the service: ${err.message}`);
+  }
+  await loadListeners();
+}
+
+async function serviceAction(channel) {
+  if (channel === 'stop-service' && !confirm('Stop the Windows service? SFTP / FTP users are disconnected until it is started again.')) return;
+  try {
+    await ipcRenderer.invoke(channel);
+  } catch (err) {
+    alert(err.message);
+  }
+  await loadListeners();
+}
+
 async function loadListeners() {
+  loadServiceCard();
+  loadWebdavCard();
   const statuses = await ipcRenderer.invoke('get-all-listener-statuses');
   if (!serverIdentity) {
     serverIdentity = await ipcRenderer.invoke('get-server-identity').catch(() => null);
@@ -821,6 +925,8 @@ async function runBackupNow() {
 
 // Security (brute-force protection)
 async function loadSecurity() {
+  loadAcme();
+  loadOidc();
   loadAuditSettings();
   loadBackupSchedule();
   loadCryptoPolicy();
@@ -847,6 +953,123 @@ async function loadSecurity() {
       <td><button class="btn" onclick="unbanIp(${jsArg(b.ip)})">Unban</button></td>
     </tr>
   `).join('') : '<tr><td colspan="5" class="empty-state">No banned addresses</td></tr>';
+}
+
+// ── Single sign-on ──
+async function loadOidc() {
+  const form = document.getElementById('oidcForm');
+  if (!form) return;
+  const s = await ipcRenderer.invoke('get-oidc-settings');
+  const f = form.elements;
+  f.namedItem('enabled').checked = !!s.enabled;
+  f.namedItem('issuer').value = s.issuer || '';
+  f.namedItem('clientId').value = s.clientId || '';
+  f.namedItem('clientSecret').value = '';
+  f.namedItem('clientSecret').placeholder = s.hasClientSecret ? 'saved (leave empty to keep)' : 'none (public client with PKCE)';
+  const claim = f.namedItem('usernameClaim');
+  if (![...claim.options].some(o => o.value === s.usernameClaim)) claim.add(new Option(s.usernameClaim, s.usernameClaim));
+  claim.value = s.usernameClaim;
+  f.namedItem('publicUrl').value = s.publicUrl || '';
+  f.namedItem('stripDomain').checked = !!s.stripDomain;
+  f.namedItem('gui').checked = !!s.gui;
+  f.namedItem('portal').checked = !!s.portal;
+  f.namedItem('buttonLabel').value = s.buttonLabel || '';
+  document.getElementById('oidcRedirect').value = s.redirectUri || '';
+}
+
+document.getElementById('oidcForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  const data = {
+    enabled: f.namedItem('enabled').checked,
+    issuer: f.namedItem('issuer').value.trim(),
+    clientId: f.namedItem('clientId').value.trim(),
+    usernameClaim: f.namedItem('usernameClaim').value,
+    publicUrl: f.namedItem('publicUrl').value.trim(),
+    stripDomain: f.namedItem('stripDomain').checked,
+    gui: f.namedItem('gui').checked,
+    portal: f.namedItem('portal').checked,
+    buttonLabel: f.namedItem('buttonLabel').value.trim(),
+  };
+  if (f.namedItem('clientSecret').value) data.clientSecret = f.namedItem('clientSecret').value;
+  try {
+    await ipcRenderer.invoke('set-oidc-settings', data);
+    alert('Single sign-on settings saved.');
+    loadOidc();
+  } catch (err) {
+    alert(`Failed to save: ${err.message}`);
+  }
+});
+
+// ── Let's Encrypt ──
+function renderAcmeStatus(status) {
+  const box = document.getElementById('acmeStatus');
+  if (!box) return;
+  const when = d => (d ? new Date(d).toLocaleString() : '');
+  const names = escapeHtml((status.domains || []).join(', '));
+  if (status.state === 'valid') {
+    box.innerHTML = `<span class="status running">Valid</span> Certificate for ${names}, valid until ${escapeHtml(when(status.notAfter))}. It renews by itself 30 days before then.`;
+  } else if (status.state === 'pending') {
+    box.innerHTML = `<span class="status">Getting a certificate…</span> for ${names} (started ${escapeHtml(when(status.lastAttemptAt))})`;
+  } else if (status.state === 'error') {
+    box.innerHTML = `<span class="status stopped">Failed</span> ${escapeHtml(status.lastError || '')} <small>(${escapeHtml(when(status.lastAttemptAt))}; it is tried again twice a day)</small>`
+      + (status.notAfter ? `<br>The current certificate is valid until ${escapeHtml(when(status.notAfter))}.` : '');
+  } else {
+    box.innerHTML = '<span style="color: #666;">Not set up: the listeners use the self-signed certificate (or the one you configured).</span>';
+  }
+}
+
+async function loadAcme() {
+  const form = document.getElementById('acmeForm');
+  if (!form) return;
+  const { settings, status } = await ipcRenderer.invoke('get-acme');
+  form.elements.namedItem('enabled').checked = !!settings.enabled;
+  form.elements.namedItem('agreeTos').checked = !!settings.agreeTos;
+  form.elements.namedItem('domains').value = (settings.domains || []).join(', ');
+  form.elements.namedItem('email').value = settings.email || '';
+  const dir = form.elements.namedItem('directory');
+  if (![...dir.options].some(o => o.value === settings.directory)) dir.add(new Option(settings.directory, settings.directory));
+  dir.value = settings.directory;
+  form.elements.namedItem('httpPort').value = String(settings.httpPort);
+  renderAcmeStatus(status);
+}
+
+function readAcmeForm() {
+  const form = document.getElementById('acmeForm');
+  return {
+    enabled: form.elements.namedItem('enabled').checked,
+    agreeTos: form.elements.namedItem('agreeTos').checked,
+    domains: form.elements.namedItem('domains').value,
+    email: form.elements.namedItem('email').value.trim(),
+    directory: form.elements.namedItem('directory').value,
+    httpPort: Number(form.elements.namedItem('httpPort').value),
+  };
+}
+
+document.getElementById('acmeForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const result = await ipcRenderer.invoke('set-acme', readAcmeForm());
+    renderAcmeStatus(result.status);
+    alert(result.settings.enabled ? 'Saved. A certificate is requested now if one is needed; watch the status above.' : 'Saved.');
+  } catch (err) {
+    alert(`Failed to save: ${err.message}`);
+  }
+});
+
+async function issueAcmeCertificate() {
+  const btn = document.getElementById('acmeIssueBtn');
+  btn.disabled = true;
+  renderAcmeStatus({ state: 'pending', domains: readAcmeForm().domains.split(/[\s,]+/).filter(Boolean), lastAttemptAt: new Date().toISOString() });
+  try {
+    const result = await ipcRenderer.invoke('issue-acme-certificate');
+    renderAcmeStatus(result.status);
+  } catch (err) {
+    alert(`Could not get a certificate: ${err.message}`);
+    loadAcme();
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function loadLdapSettings() {
@@ -1027,6 +1250,7 @@ document.getElementById('securitySettingsForm').addEventListener('submit', async
 const WEBHOOK_EVENT_LABELS = { upload: 'Upload', download: 'Download', delete: 'Delete', login: 'Sign-in', login_failed: 'Failed sign-in', share: 'Share links' };
 
 async function loadWebhooks() {
+  loadEmailSettings();
   const hooks = await ipcRenderer.invoke('get-webhooks');
   const tbody = document.getElementById('webhooks-table');
   if (!hooks.length) {
@@ -1046,6 +1270,81 @@ async function loadWebhooks() {
       </td>
     </tr>
   `).join('');
+}
+
+// ── Email notifications ──
+async function loadEmailSettings() {
+  const form = document.getElementById('emailForm');
+  if (!form) return;
+  const s = await ipcRenderer.invoke('get-email-settings');
+  const f = form.elements;
+  f.namedItem('enabled').checked = !!s.enabled;
+  f.namedItem('host').value = s.host || '';
+  f.namedItem('port').value = String(s.port);
+  f.namedItem('security').value = s.security;
+  f.namedItem('username').value = s.username || '';
+  f.namedItem('password').value = '';
+  f.namedItem('password').placeholder = s.hasPassword ? 'saved (leave empty to keep)' : '';
+  f.namedItem('verifyTls').checked = s.verifyTls !== false;
+  f.namedItem('from').value = s.from || '';
+  f.namedItem('to').value = (s.to || []).join(', ');
+  form.querySelectorAll('input[name="events"]').forEach(c => { c.checked = (s.events || []).includes(c.value); });
+  f.namedItem('usernameFilter').value = s.usernameFilter || '';
+  f.namedItem('pathPrefix').value = s.pathPrefix || '';
+  f.namedItem('batchSeconds').value = String(s.batchSeconds);
+  const last = document.getElementById('emailLastResult');
+  last.textContent = s.lastResult ? `Last email: ${s.lastResult}` : '';
+  last.style.color = s.lastResult && s.lastResult.startsWith('failed') ? '#c62828' : '#666';
+}
+
+function readEmailForm() {
+  const f = document.getElementById('emailForm').elements;
+  const data = {
+    enabled: f.namedItem('enabled').checked,
+    host: f.namedItem('host').value.trim(),
+    port: Number(f.namedItem('port').value),
+    security: f.namedItem('security').value,
+    username: f.namedItem('username').value.trim(),
+    verifyTls: f.namedItem('verifyTls').checked,
+    from: f.namedItem('from').value.trim(),
+    to: f.namedItem('to').value,
+    events: [...document.querySelectorAll('#emailForm input[name="events"]:checked')].map(c => c.value),
+    usernameFilter: f.namedItem('usernameFilter').value.trim(),
+    pathPrefix: f.namedItem('pathPrefix').value.trim(),
+    batchSeconds: Number(f.namedItem('batchSeconds').value),
+  };
+  const password = f.namedItem('password').value;
+  if (password) data.password = password; // empty: keep the saved one
+  return data;
+}
+
+document.getElementById('emailForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await ipcRenderer.invoke('set-email-settings', readEmailForm());
+    alert('Email settings saved.');
+    loadEmailSettings();
+  } catch (err) {
+    alert(`Failed to save: ${err.message}`);
+  }
+});
+
+async function testEmail() {
+  const out = document.getElementById('emailTestResult');
+  const btn = document.getElementById('emailTestBtn');
+  btn.disabled = true;
+  out.textContent = 'Sending…';
+  out.style.color = '#666';
+  try {
+    await ipcRenderer.invoke('test-email', readEmailForm());
+    out.textContent = '✓ Sent. Check the inbox.';
+    out.style.color = '#2e7d32';
+  } catch (err) {
+    out.textContent = `✗ ${err.message}`;
+    out.style.color = '#c62828';
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function showAddWebhookModal() {
@@ -1400,7 +1699,9 @@ function formatDuration(ms) {
 // Users
 async function loadUsers() {
   const users = await ipcRenderer.invoke('get-all-users');
-  
+  const memberships = await ipcRenderer.invoke('get-group-memberships').catch(() => ({}));
+  loadGroups();
+
   const tbody = document.querySelector('#users-table tbody');
   tbody.innerHTML = users.map(user => `
     <tr>
@@ -1408,6 +1709,7 @@ async function loadUsers() {
       <td>${user.passwordEnabled ? '✓' : '✗'}</td>
       <td>${user.publicKey ? '✓' : '✗'}</td>
       <td>${user.guiEnabled ? (user.guiRole === 'viewer' ? '✓ read-only' : '✓') : '✗'}</td>
+      <td class="user-groups">${escapeHtml((memberships[user.username] || []).join(', '))}</td>
       <td>
         <button class="btn btn-primary" onclick="editUser(${jsArg(user.username)})">Edit</button>
         ${user.username !== 'admin' ? `<button class="btn btn-danger" onclick="deleteUser(${jsArg(user.username)})">Delete</button>` : ''}
@@ -1415,6 +1717,144 @@ async function loadUsers() {
     </tr>
   `).join('');
 }
+
+// ── Groups ──
+const GROUP_PERMISSIONS = [
+  ['canRead', 'Read'], ['canCreate', 'Create'], ['canEdit', 'Edit'], ['canAppend', 'Append'],
+  ['canDelete', 'Delete'], ['canList', 'List'], ['canCreateDir', 'Make folders'], ['canRename', 'Rename'],
+];
+const GROUP_FOLDER_FLAGS = [
+  ['canRead', 'Read', true], ['canWrite', 'Write', true], ['canDelete', 'Delete', false],
+  ['canList', 'List', true], ['canCreateDir', 'Make folders', false], ['canRename', 'Rename', false],
+  ['applyToSubdirs', 'Subfolders', true],
+];
+
+async function loadGroups() {
+  const tbody = document.getElementById('groups-table');
+  if (!tbody) return;
+  const list = await ipcRenderer.invoke('get-groups');
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No groups yet</td></tr>';
+    return;
+  }
+  tbody.innerHTML = list.map(g => `
+    <tr>
+      <td>${escapeHtml(g.name)}</td>
+      <td>${escapeHtml(g.description || '')}</td>
+      <td>${Number(g.memberCount) || 0}</td>
+      <td>
+        <button class="btn btn-primary" onclick="showGroupModal(${Number(g.id)})">Edit</button>
+        <button class="btn btn-danger" onclick="deleteGroup(${Number(g.id)}, ${jsArg(g.name)})">Delete</button>
+      </td>
+    </tr>`).join('');
+}
+
+function groupFolderRow(folder = {}) {
+  const row = document.createElement('div');
+  row.className = 'group-folder';
+  row.style.cssText = 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px;';
+  if (folder.id !== undefined) row.dataset.id = String(folder.id);
+  row.innerHTML = `
+    <input type="text" class="gf-virtual" placeholder="/shared" style="width: 140px;" value="${escapeHtml(folder.virtualPath || '')}" aria-label="Virtual path">
+    <input type="text" class="gf-local" placeholder="Local folder" style="flex: 1; min-width: 180px;" value="${escapeHtml(folder.localPath || '')}" aria-label="Local folder">
+    ${GROUP_FOLDER_FLAGS.map(([key, label, on]) => `
+      <label style="font-weight: normal;"><input type="checkbox" class="gf-flag" data-flag="${key}" ${(folder[key] ?? on) ? 'checked' : ''}> ${label}</label>`).join('')}
+    <button type="button" class="btn btn-danger gf-remove" onclick="this.parentElement.remove()">Remove</button>`;
+  return row;
+}
+
+function addGroupFolderRow(folder) {
+  document.getElementById('groupFolders').appendChild(groupFolderRow(folder));
+}
+
+async function showGroupModal(id) {
+  const [users, listeners, group] = await Promise.all([
+    ipcRenderer.invoke('get-all-users'),
+    ipcRenderer.invoke('get-all-listeners'),
+    id ? ipcRenderer.invoke('get-group', id) : Promise.resolve(null),
+  ]);
+  const form = document.getElementById('groupForm');
+  form.reset();
+  form.elements.namedItem('id').value = group ? String(group.id) : '';
+  form.elements.namedItem('name').value = group ? group.name : '';
+  form.elements.namedItem('description').value = group?.description || '';
+  document.getElementById('groupModalTitle').textContent = group ? `Edit Group: ${group.name}` : 'Add Group';
+
+  const members = new Set(group?.members || []);
+  document.getElementById('groupMembers').innerHTML = users.length
+    ? users.map((u, i) => `
+      <div class="checkbox-group"><input type="checkbox" class="group-member" id="gm-${i}" value="${escapeHtml(u.username)}" ${members.has(u.username) ? 'checked' : ''}><label for="gm-${i}">${escapeHtml(u.username)}</label></div>`).join('')
+    : '<p class="empty-state">No users yet</p>';
+
+  const access = new Map((group?.listeners || []).map(l => [l.listenerId, l.permissions]));
+  document.getElementById('groupListeners').innerHTML = listeners.length
+    ? listeners.map(l => {
+      const perms = access.get(l.id);
+      return `
+      <div class="group-listener" data-listener-id="${Number(l.id)}" style="margin-bottom: 8px;">
+        <label><input type="checkbox" class="gl-enabled" ${perms ? 'checked' : ''}> ${escapeHtml(l.name)} (${escapeHtml(l.protocol)} :${Number(l.port)})</label>
+        <div class="permissions-grid" style="margin-left: 22px;">
+          ${GROUP_PERMISSIONS.map(([key, label]) => `
+            <label style="font-weight: normal;"><input type="checkbox" class="gl-perm" data-perm="${key}" ${!perms || perms[key] ? 'checked' : ''}> ${label}</label>`).join('')}
+        </div>
+      </div>`;
+    }).join('')
+    : '<p class="empty-state">No listeners yet</p>';
+
+  const folders = document.getElementById('groupFolders');
+  folders.innerHTML = '';
+  for (const f of group?.folders || []) folders.appendChild(groupFolderRow(f));
+  showModal('groupModal');
+}
+
+function readGroupForm() {
+  const form = document.getElementById('groupForm');
+  return {
+    name: form.elements.namedItem('name').value.trim(),
+    description: form.elements.namedItem('description').value.trim() || null,
+    members: [...document.querySelectorAll('#groupMembers .group-member:checked')].map(c => c.value),
+    listeners: [...document.querySelectorAll('#groupListeners .group-listener')]
+      .filter(div => div.querySelector('.gl-enabled').checked)
+      .map(div => ({
+        listenerId: Number(div.dataset.listenerId),
+        permissions: Object.fromEntries([...div.querySelectorAll('.gl-perm')].map(c => [c.dataset.perm, c.checked])),
+      })),
+    folders: [...document.querySelectorAll('#groupFolders .group-folder')].map(row => {
+      const folder = {
+        virtualPath: row.querySelector('.gf-virtual').value.trim(),
+        localPath: row.querySelector('.gf-local').value.trim(),
+        ...Object.fromEntries([...row.querySelectorAll('.gf-flag')].map(c => [c.dataset.flag, c.checked])),
+      };
+      folder.canAppend = folder.canWrite;
+      if (row.dataset.id) folder.id = Number(row.dataset.id);
+      return folder;
+    }),
+  };
+}
+
+async function deleteGroup(id, name) {
+  if (!confirm(`Delete the group "${name}"? Its members keep their own access.`)) return;
+  try {
+    await ipcRenderer.invoke('delete-group', id);
+  } catch (err) {
+    alert(`Failed to delete group: ${err.message}`);
+  }
+  loadUsers();
+}
+
+document.getElementById('groupForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = e.target.elements.namedItem('id').value;
+  try {
+    const data = readGroupForm();
+    if (id) await ipcRenderer.invoke('update-group', Number(id), data);
+    else await ipcRenderer.invoke('create-group', data);
+    closeModal('groupModal');
+    loadUsers();
+  } catch (err) {
+    alert(`Failed to save group: ${err.message}`);
+  }
+});
 
 async function editUser(username) {
   const user = await ipcRenderer.invoke('get-user', username);
@@ -1639,19 +2079,19 @@ function initializeActivityChart() {
 
 async function updateActivityChart() {
   try {
-    // Get activities from the last 1 second
-    const allActivities = await ipcRenderer.invoke('get-recent-activities', undefined, 500);
-    const oneSecondAgo = new Date(Date.now() - 1000);
-    
-    const recentActivities = allActivities.filter(a => {
-      const activityTime = new Date(a.timestamp + 'Z');
-      return activityTime >= oneSecondAgo;
-    });
-    
+    // Count the entries logged since the previous poll by their ids. Timestamps only
+    // have whole-second precision, so a "last second" window by time missed most of them.
+    const recent = await ipcRenderer.invoke('get-recent-activities', undefined, 500);
+    const maxId = recent.reduce((m, a) => Math.max(m, a.id || 0), 0);
+    // First poll, or the log was cleared and ids started again: nothing to count yet.
+    const baseline = lastChartActivityId === null || maxId < lastChartActivityId;
+    const fresh = baseline ? [] : recent.filter(a => (a.id || 0) > lastChartActivityId);
+    lastChartActivityId = maxId;
+
     // Count successes and errors
-    const successCount = recentActivities.filter(a => a.success).length;
-    const errorCount = recentActivities.filter(a => !a.success).length;
-    
+    const successCount = fresh.filter(a => a.success).length;
+    const errorCount = fresh.filter(a => !a.success).length;
+
     // Add new data point
     activityChartData.push({ success: successCount, error: errorCount, timestamp: Date.now() });
     

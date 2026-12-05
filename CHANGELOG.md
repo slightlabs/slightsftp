@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Single sign-on** (OpenID Connect) for the web GUI and the file portal: Microsoft Entra ID,
+  Google Workspace, Okta, Keycloak and other providers. Uses the authorization code flow with PKCE,
+  and checks the ID token's signature, issuer, audience, expiry and nonce. A sign-in maps to an
+  existing user, who must have GUI or web file access. Configure it under Security → Single Sign-On.
+- **Email notifications** (SMTP with STARTTLS or TLS):
+  - alerts when a listener cannot start, a scheduled backup or certificate renewal fails, or an
+    address is banned;
+  - optionally, uploads, downloads, deletes, sign-ins and share links, collected into one email;
+  - a "Send test email" button; failures are logged as `EMAIL_FAILED`.
+- **Let's Encrypt certificates** (ACME, HTTP-01) for HTTPS and FTPS. They are issued and renewed
+  automatically 30 days before expiry, and running servers switch to a new certificate without a
+  restart.
+- **WebDAV** at `/webdav`, so a user's folders can be mapped as a network drive in Windows
+  Explorer, the macOS Finder or GNOME Files. It follows the same permissions, quotas, bandwidth
+  limits and recycle bin as SFTP, and is turned on under Listeners → WebDAV.
+- **User groups**: listeners, permissions and folders given to a group apply to all its members,
+  combined with each user's own settings (database schema version 3).
+- **Windows service**: the listeners can run as a service (WinSW) that survives logoff and
+  reboots, managed from the desktop app. `web-only.js --stop` stops a headless server.
+- A listener that cannot start at boot is recorded in the activity log (`LISTENER_START_FAILED`).
+- Screenshots in the README and on the website, generated with `npm run screenshots`.
+
+### Release and tooling
+- Windows builds are signed with Azure Trusted Signing when its secrets are set, otherwise with a
+  .pfx certificate.
+- A winget job submits each release to winget-pkgs once a `WINGET_TOKEN` secret is set.
+- Releases check that packages ship ssh2's native crypto module and, on Windows, the service wrapper.
+- `npm run ci:local` runs CI's checks locally, including a clean `npm ci` lockfile check.
+- `tsconfig.json` is ready for TypeScript 7 and emits the same JavaScript. CI also type-checks with
+  TypeScript 7 and type-checks `tools/`.
+- Electron 45.6.1. New dependencies: `@peculiar/x509` (certificate requests) and `nodemailer`.
+
 ## v1.11.0 — 2026-12-05
 
 ### Performance

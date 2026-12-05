@@ -54,10 +54,15 @@ const model = {
     { id: 2, username: 'carol', virtualPath: '/old.txt', size: 10, deletedAt: new Date().toISOString() },
   ] as any[],
   webhooks: [] as any[],
+  groups: [] as any[],
+  oidc: { enabled: false, issuer: '', clientId: '', scopes: 'openid email profile', usernameClaim: 'preferred_username', stripDomain: false, gui: true, portal: true, buttonLabel: 'Sign in with single sign-on', publicUrl: '', hasClientSecret: false, redirectUri: 'http://localhost:3000/auth/oidc/callback' } as any,
+  email: { enabled: false, host: 'smtp.example.com', port: 587, security: 'starttls', verifyTls: true, username: 'mailer', from: 'files@example.com', to: ['ops@example.com'], events: ['alert'], usernameFilter: '', pathPrefix: '', batchSeconds: 60, hasPassword: true, lastResult: 'failed 2026-12-05T10:00:00Z: 535 Authentication failed' } as any,
+  acme: { settings: { enabled: false, domains: [], email: '', directory: 'production', httpPort: 80, agreeTos: false }, status: { state: 'off' } } as any,
   storage: [] as any[],
   audit: { checksumUploads: true, syslog: { enabled: false, host: '', port: 514, protocol: 'udp', facility: 16 } } as any,
   backupSchedule: { enabled: false, intervalHours: 24, keep: 7, directory: '', hasPassphrase: false, lastRunAt: null, lastResult: null } as any,
   security: { enabled: true, maxFailures: 5, windowMinutes: 10, banMinutes: 15, allowlist: '127.0.0.0/8, ::1' },
+  service: { state: 'unsupported', webPort: 3000, url: null } as { state: string; webPort: number; url: string | null; error?: string },
   bans: [{ ip: '203.0.113.9', reason: `5 failed logins in 10 min (last: SFTP as ${XSS})`, bannedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 900_000).toISOString() }] as any[],
   shares: [
     { id: 7, owner: 'carol', virtualPath: `/${XSS}.pdf`, type: 'download', status: 'active', downloadCount: 1, maxDownloads: 5, expiresAt: null, hasPassword: true },
@@ -146,9 +151,47 @@ const backend: Record<string, Handler> = {
   'start-listener': (id: number) => { model.running.add(id); },
   'stop-listener': (id: number) => { model.running.delete(id); },
   'get-web-server-status': () => ({ running: model.webRunning, port: model.webRunning ? 3000 : null }),
+  'get-service-status': () => ({ ...model.service }),
+  'install-service': (port: number) => {
+    model.service = { state: 'running', webPort: port, url: `http://localhost:${port}` };
+    return { ...model.service };
+  },
+  'uninstall-service': () => { model.service = { state: 'not-installed', webPort: model.service.webPort, url: null }; return { ...model.service }; },
+  'stop-service': () => { model.service = { ...model.service, state: 'stopped', url: null }; return { ...model.service }; },
+  'start-service': () => { model.service = { ...model.service, state: 'running', url: `http://localhost:${model.service.webPort}` }; return { ...model.service }; },
+  'restart-service': () => ({ ...model.service }),
   'start-web-server': (port?: number) => { model.webRunning = true; return { success: true, port: port || 3000 }; },
   'stop-web-server': () => { model.webRunning = false; return { success: true }; },
   'get-all-users': () => model.users,
+  'get-oidc-settings': () => JSON.parse(JSON.stringify(model.oidc)),
+  'set-oidc-settings': (input: any) => {
+    if (input.enabled && !input.issuer) throw new Error('Enter the issuer URL of your identity provider');
+    Object.assign(model.oidc, input, { hasClientSecret: model.oidc.hasClientSecret || !!input.clientSecret }); delete model.oidc.clientSecret; return model.oidc;
+  },
+  'get-email-settings': () => JSON.parse(JSON.stringify(model.email)),
+  'set-email-settings': (input: any) => { Object.assign(model.email, input, { to: String(input.to).split(/[\s,]+/).filter(Boolean) }); delete model.email.password; return model.email; },
+  'test-email': (input: any) => { if (input.host === 'bad.example.com') throw new Error('connect ECONNREFUSED'); return { ok: true }; },
+  'get-acme': () => JSON.parse(JSON.stringify(model.acme)),
+  'set-acme': (input: any) => {
+    if (input.enabled && !input.agreeTos) throw new Error('Accept the certificate authority\'s terms of service');
+    model.acme.settings = { ...model.acme.settings, ...input, domains: String(input.domains).split(/[\s,]+/).filter(Boolean) };
+    return JSON.parse(JSON.stringify(model.acme));
+  },
+  'issue-acme-certificate': () => {
+    model.acme.status = { state: 'valid', domains: model.acme.settings.domains, notAfter: '2027-03-01T00:00:00.000Z' };
+    return JSON.parse(JSON.stringify(model.acme));
+  },
+  'get-groups': () => model.groups.map(g => ({ id: g.id, name: g.name, description: g.description, memberCount: g.members.length })),
+  'get-group': (id: number) => JSON.parse(JSON.stringify(model.groups.find(g => g.id === id))),
+  'get-group-memberships': () => Object.fromEntries(model.users.map(u => [u.username, model.groups.filter(g => g.members.includes(u.username)).map(g => g.name)])),
+  'create-group': (g: any) => {
+    if (model.groups.some(x => x.name.toLowerCase() === g.name.toLowerCase())) throw new Error(`A group named "${g.name}" already exists`);
+    const group = { ...g, id: model.groups.length + 1, folders: g.folders.map((f: any, i: number) => ({ ...f, id: 100 + i })) };
+    model.groups.push(group);
+    return group;
+  },
+  'update-group': (id: number, g: any) => { Object.assign(model.groups.find(x => x.id === id)!, g); return model.groups.find(x => x.id === id); },
+  'delete-group': (id: number) => { model.groups = model.groups.filter(g => g.id !== id); return { success: true }; },
   'get-user': (u: string) => model.users.find(x => x.username === u),
   'create-user': (u: any) => { model.users.push({ ...u, id: model.users.length + 1 }); return model.users.length; },
   'update-user': () => undefined,
@@ -267,6 +310,13 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       expect($('#active-listeners').textContent).not.toContain('Legacy FTP');
     });
 
+    test('the activity chart legend sits below the chart, not over the newest data', () => {
+      const legend = $('#chartLegend');
+      expect(legend.textContent).toMatch(/Errors\s+Success/);
+      expect(legend.closest('div[style*="position: relative"]')).toBeNull();
+      expect($('#activityChart').parentElement!.contains(legend)).toBe(false);
+    });
+
     test('renders recent activity with success / error styling and listener names', () => {
       const items = $$('#dashboard-activity .activity-item');
       expect(items).toHaveLength(3);
@@ -301,6 +351,36 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       jest.advanceTimersByTime(3000);
       await flush();
       expect(calls('get-recent-activities').length).toBeGreaterThanOrEqual(before + 3);
+    });
+
+    test('the activity chart counts every entry logged since the last poll, whatever its timestamp', async () => {
+      const lastPoint = () => (window as any).eval('activityChartData[activityChartData.length - 1]');
+      jest.advanceTimersByTime(1000);
+      await flush();
+      // Timestamps have whole-second precision, so entries look up to a second older than they are.
+      const stamp = new Date(Date.now() - 1900).toISOString().replace('T', ' ').slice(0, 19);
+      const saved = model.activities;
+      const nextId = Math.max(...saved.map(a => a.id)) + 1;
+      model.activities = [
+        { id: nextId + 2, listenerId: 1, username: 'carol', action: 'STAT_FAILED', path: '/x', success: false, timestamp: stamp },
+        { id: nextId + 1, listenerId: 1, username: 'carol', action: 'OPENDIR', path: '/', success: true, timestamp: stamp },
+        { id: nextId, listenerId: 1, username: 'carol', action: 'OPEN', path: '/a', success: true, timestamp: stamp },
+        ...saved,
+      ];
+      try {
+        jest.advanceTimersByTime(1000);
+        await flush();
+        expect(lastPoint()).toMatchObject({ success: 2, error: 1 });
+        jest.advanceTimersByTime(1000);
+        await flush();
+        expect(lastPoint()).toMatchObject({ success: 0, error: 0 }); // not counted twice
+        model.activities = []; // the log was cleared
+        jest.advanceTimersByTime(1000);
+        await flush();
+        expect(lastPoint()).toMatchObject({ success: 0, error: 0 });
+      } finally {
+        model.activities = saved;
+      }
     });
   });
 
@@ -476,6 +556,97 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       expect(calls('start-web-server')).toHaveLength(1);
       expect((window.alert as jest.Mock).mock.calls[0][0]).toMatch(/started successfully on port 3000/);
       expect(card('Web GUI Server').textContent).toContain('http://localhost:3000');
+    });
+  });
+
+  describe('WebDAV card', () => {
+    afterAll(() => { delete model.settings.webdavEnabled; });
+    test('shows the saved setting and saves a change at once', async () => {
+      model.settings.webdavEnabled = 'true';
+      await openPanel('dashboard');
+      await openPanel('listeners');
+      const box = $('#webdavEnabled') as HTMLInputElement;
+      expect(box.checked).toBe(true);
+      expect($('#webdav-card').textContent).toMatch(/Use HTTPS/);
+      box.checked = false;
+      box.dispatchEvent(new Event('change'));
+      await flush();
+      expect(lastCall('set-setting')).toEqual(['webdavEnabled', 'false']);
+    });
+  });
+
+  describe('Windows service card', () => {
+    afterAll(() => { model.service = { state: 'unsupported', webPort: 3000, url: null }; });
+    const card = () => $('#windows-service-card');
+
+    test('is hidden where the service is not available (macOS, Linux, development)', async () => {
+      await openPanel('listeners');
+      expect(card().hidden).toBe(true);
+    });
+
+    test('offers to install, with the web GUI port, and installs on confirmation', async () => {
+      model.service = { state: 'not-installed', webPort: 3000, url: null };
+      await openPanel('dashboard');
+      await openPanel('listeners');
+      expect(card().hidden).toBe(false);
+      expect(card().textContent).toMatch(/sign out of Windows/);
+      ($('#servicePort') as HTMLInputElement).value = '8443';
+      (window.confirm as jest.Mock).mockReturnValueOnce(false);
+      $('#serviceInstallBtn').click();
+      await flush();
+      expect(calls('install-service')).toHaveLength(0); // declined
+      $('#serviceInstallBtn').click();
+      await flush();
+      expect(lastCall('install-service')).toEqual([8443]);
+      expect(card().textContent).toContain('Running');
+      expect(card().querySelector('a')!.getAttribute('href')).toBe('http://localhost:8443');
+      expect(card().textContent).toMatch(/restart the service/i);
+    });
+
+    test('rejects an invalid port without calling the backend', async () => {
+      model.service = { state: 'not-installed', webPort: 3000, url: null };
+      await openPanel('dashboard');
+      await openPanel('listeners');
+      const before = calls('install-service').length;
+      ($('#servicePort') as HTMLInputElement).value = '70000';
+      $('#serviceInstallBtn').click();
+      await flush();
+      expect(window.alert).toHaveBeenCalledWith('Enter a port between 1 and 65535');
+      expect(calls('install-service')).toHaveLength(before);
+    });
+
+    test('stop, start, restart and remove', async () => {
+      model.service = { state: 'running', webPort: 3000, url: 'http://localhost:3000' };
+      await openPanel('dashboard');
+      await openPanel('listeners');
+      $('#serviceRestartBtn').click();
+      await flush();
+      expect(calls('restart-service')).toHaveLength(1);
+      $('#serviceStopBtn').click();
+      await flush();
+      expect(card().textContent).toContain('Stopped');
+      $('#serviceStartBtn').click();
+      await flush();
+      expect(card().textContent).toContain('Running');
+      $('#serviceRemoveBtn').click();
+      await flush();
+      expect(calls('uninstall-service')).toHaveLength(1);
+      expect($('#serviceInstallBtn')).not.toBeNull();
+    });
+
+    test('a failure is shown to the user', async () => {
+      model.service = { state: 'running', webPort: 3000, url: 'http://localhost:3000' };
+      await openPanel('dashboard');
+      await openPanel('listeners');
+      const saved = backend['restart-service'];
+      backend['restart-service'] = () => { throw new Error('Service restart failed: Access is denied.'); };
+      try {
+        $('#serviceRestartBtn').click();
+        await flush();
+        expect(window.alert).toHaveBeenCalledWith('Service restart failed: Access is denied.');
+      } finally {
+        backend['restart-service'] = saved;
+      }
     });
   });
 
@@ -1286,6 +1457,203 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       filter('');
       expect(visible()).toHaveLength(3);
       expect($('#full-activity-log .filter-empty')).toBeNull();
+    });
+  });
+
+  describe('single sign-on card', () => {
+    test('shows the redirect URI to register, and saves; the secret only when typed', async () => {
+      await openPanel('security');
+      await flush();
+      expect(($('#oidcRedirect') as HTMLInputElement).value).toBe('http://localhost:3000/auth/oidc/callback');
+      const form = $('#oidcForm') as HTMLFormElement;
+      const f = (n: string) => form.elements.namedItem(n) as HTMLInputElement;
+      f('enabled').checked = true;
+      f('issuer').value = 'https://login.microsoftonline.com/t/v2.0';
+      f('clientId').value = 'app-id';
+      f('stripDomain').checked = true;
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+      const [sent] = lastCall('set-oidc-settings')!;
+      expect(sent).toMatchObject({ enabled: true, issuer: 'https://login.microsoftonline.com/t/v2.0', clientId: 'app-id', stripDomain: true, gui: true, portal: true });
+      expect(sent).not.toHaveProperty('clientSecret');
+      f('clientSecret').value = 'Typed-Secret';
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+      expect(lastCall('set-oidc-settings')![0].clientSecret).toBe('Typed-Secret');
+      expect(f('clientSecret').placeholder).toMatch(/saved/);
+    });
+
+    test('a refused save says why', async () => {
+      await openPanel('security');
+      await flush();
+      const form = $('#oidcForm') as HTMLFormElement;
+      (form.elements.namedItem('enabled') as HTMLInputElement).checked = true;
+      (form.elements.namedItem('issuer') as HTMLInputElement).value = '';
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+      expect((window.alert as jest.Mock).mock.calls.at(-1)[0]).toMatch(/Failed to save: Enter the issuer/);
+    });
+  });
+
+  describe('email notifications card', () => {
+    test('shows the saved settings and the last result; a saved password is never shown', async () => {
+      await openPanel('webhooks');
+      await flush();
+      const form = $('#emailForm') as HTMLFormElement;
+      expect((form.elements.namedItem('host') as HTMLInputElement).value).toBe('smtp.example.com');
+      expect((form.elements.namedItem('password') as HTMLInputElement).value).toBe('');
+      expect((form.elements.namedItem('password') as HTMLInputElement).placeholder).toMatch(/saved/);
+      expect(($('#em-alert') as HTMLInputElement).checked).toBe(true);
+      expect(($('#em-upload') as HTMLInputElement).checked).toBe(false);
+      expect($('#emailLastResult').textContent).toContain('535 Authentication failed');
+    });
+
+    test('save keeps the password unless a new one is typed', async () => {
+      await openPanel('webhooks');
+      await flush();
+      const form = $('#emailForm') as HTMLFormElement;
+      (form.elements.namedItem('enabled') as HTMLInputElement).checked = true;
+      ($('#em-upload') as HTMLInputElement).checked = true;
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+      const [sent] = lastCall('set-email-settings')!;
+      expect(sent).toMatchObject({ enabled: true, host: 'smtp.example.com', port: 587, events: ['alert', 'upload'] });
+      expect(sent).not.toHaveProperty('password');
+      (form.elements.namedItem('password') as HTMLInputElement).value = 'New-Smtp-Pass';
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+      expect(lastCall('set-email-settings')![0].password).toBe('New-Smtp-Pass');
+    });
+
+    test('send test email reports success or the reason', async () => {
+      await openPanel('webhooks');
+      await flush();
+      $('#emailTestBtn').click();
+      await flush();
+      expect($('#emailTestResult').textContent).toContain('Sent');
+      (($('#emailForm') as HTMLFormElement).elements.namedItem('host') as HTMLInputElement).value = 'bad.example.com';
+      $('#emailTestBtn').click();
+      await flush();
+      expect($('#emailTestResult').textContent).toContain('ECONNREFUSED');
+    });
+  });
+
+  describe('Let\'s Encrypt card', () => {
+    test('loads the settings, saves them, and gets a certificate on request', async () => {
+      await openPanel('security');
+      await flush();
+      expect($('#acmeStatus').textContent).toContain('Not set up');
+      const form = $('#acmeForm') as HTMLFormElement;
+      expect((form.elements.namedItem('httpPort') as HTMLInputElement).value).toBe('80');
+      (form.elements.namedItem('enabled') as HTMLInputElement).checked = true;
+      (form.elements.namedItem('domains') as HTMLInputElement).value = `files.example.com, ${XSS}`;
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+      expect(window.alert).toHaveBeenLastCalledWith(expect.stringContaining('terms of service')); // not accepted yet
+      (form.elements.namedItem('agreeTos') as HTMLInputElement).checked = true;
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+      expect(lastCall('set-acme')![0]).toMatchObject({ enabled: true, agreeTos: true, directory: 'production', httpPort: 80 });
+
+      $('#acmeIssueBtn').click();
+      await flush();
+      expect(calls('issue-acme-certificate')).toHaveLength(1);
+      expect($('#acmeStatus').textContent).toContain('Valid');
+      expect($('#acmeStatus').textContent).toContain('files.example.com');
+      expect((window as any).__pwned).toBeUndefined();
+      expect($('#acmeStatus').innerHTML).not.toContain('<img');
+    });
+
+    test('a failure shows the reason from the CA', async () => {
+      model.acme.status = { state: 'error', lastError: 'Validation of files.example.com failed: connection refused', lastAttemptAt: new Date().toISOString(), notAfter: '2027-03-01T00:00:00.000Z' };
+      await openPanel('dashboard');
+      await openPanel('security');
+      await flush();
+      expect($('#acmeStatus').textContent).toContain('connection refused');
+      expect($('#acmeStatus').textContent).toContain('The current certificate is valid until');
+    });
+  });
+
+  describe('user groups', () => {
+    const groupRows = () => [...document.querySelectorAll('#groups-table tr')];
+
+    test('the users panel lists groups and each user\'s groups', async () => {
+      await openPanel('users');
+      expect($('#groups-table').textContent).toContain('No groups yet');
+      expect($('#users-table thead').textContent).toContain('Groups');
+    });
+
+    test('creating a group sends members, listeners with permissions, and folders', async () => {
+      await openPanel('users');
+      $('#groups-card button.btn-primary').click();
+      await flush();
+      expect($('#groupModal').classList.contains('active') || ($('#groupModal') as HTMLElement).style.display === 'block').toBe(true);
+      expect($('#groupModalTitle').textContent).toBe('Add Group');
+      ($('#groupName') as HTMLInputElement).value = `Team ${XSS}`;
+      ($('#groupDescription') as HTMLInputElement).value = 'Shared folder users';
+      ($('#groupMembers input[value="carol"]') as HTMLInputElement).checked = true;
+      const sftpRow = $('#groupListeners .group-listener[data-listener-id="1"]');
+      (sftpRow.querySelector('.gl-enabled') as HTMLInputElement).checked = true;
+      (sftpRow.querySelector('.gl-perm[data-perm="canDelete"]') as HTMLInputElement).checked = false;
+      $('#groupAddFolderBtn').click();
+      const row = $('#groupFolders .group-folder');
+      (row.querySelector('.gf-virtual') as HTMLInputElement).value = '/shared';
+      (row.querySelector('.gf-local') as HTMLInputElement).value = '/srv/shared';
+      (row.querySelector('.gf-flag[data-flag="canWrite"]') as HTMLInputElement).checked = false;
+      $('#groupForm').dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+
+      const [sent] = lastCall('create-group')!;
+      expect(sent).toMatchObject({
+        name: `Team ${XSS}`, description: 'Shared folder users', members: ['carol'],
+        listeners: [{ listenerId: 1, permissions: { canRead: true, canDelete: false, canRename: true } }],
+        folders: [{ virtualPath: '/shared', localPath: '/srv/shared', canRead: true, canWrite: false, canAppend: false, canDelete: false, applyToSubdirs: true }],
+      });
+      expect(sent.listeners).toHaveLength(1); // unticked listeners are not sent
+      expect((window as any).__pwned).toBeUndefined();
+      expect(groupRows()).toHaveLength(1);
+      expect(groupRows()[0].textContent).toContain(`Team ${XSS}`); // shown as text
+      const carolRow = [...document.querySelectorAll('#users-table tbody tr')].find(tr => tr.textContent!.includes('carol'))!;
+      expect(carolRow.querySelector('.user-groups')!.textContent).toBe(`Team ${XSS}`);
+    });
+
+    test('editing fills the form from the saved group and keeps folder ids', async () => {
+      await openPanel('users');
+      (groupRows()[0].querySelector('.btn-primary') as HTMLElement).click();
+      await flush();
+      expect($('#groupModalTitle').textContent).toContain('Edit Group: Team');
+      expect(($('#groupMembers input[value="carol"]') as HTMLInputElement).checked).toBe(true);
+      expect(($('#groupListeners .group-listener[data-listener-id="1"] .gl-perm[data-perm="canDelete"]') as HTMLInputElement).checked).toBe(false);
+      expect(($('#groupListeners .group-listener[data-listener-id="2"] .gl-enabled') as HTMLInputElement).checked).toBe(false);
+      ($('#groupDescription') as HTMLInputElement).value = 'changed';
+      $('#groupFolders .gf-remove').click(); // remove the folder
+      $('#groupForm').dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+      const [id, sent] = lastCall('update-group')!;
+      expect(id).toBe(1);
+      expect(sent).toMatchObject({ description: 'changed', folders: [] });
+    });
+
+    test('a refused save keeps the form open with the reason', async () => {
+      await openPanel('users');
+      $('#groups-card button.btn-primary').click();
+      await flush();
+      ($('#groupName') as HTMLInputElement).value = `team ${XSS}`;
+      $('#groupForm').dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+      expect(window.alert).toHaveBeenCalledWith(expect.stringContaining('already exists'));
+    });
+
+    test('delete asks first', async () => {
+      await openPanel('users');
+      (window.confirm as jest.Mock).mockReturnValueOnce(false);
+      (groupRows()[0].querySelector('.btn-danger') as HTMLElement).click();
+      await flush();
+      expect(calls('delete-group')).toHaveLength(0);
+      (groupRows()[0].querySelector('.btn-danger') as HTMLElement).click();
+      await flush();
+      expect(lastCall('delete-group')).toEqual([1]);
+      expect($('#groups-table').textContent).toContain('No groups yet');
     });
   });
 

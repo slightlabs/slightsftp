@@ -137,6 +137,10 @@ function makeSFTPMocks() {
     getUserListeners: jest.fn().mockReturnValue([1]),
     verifyPassword: jest.fn().mockReturnValue(true),
     logActivity: jest.fn(),
+    // no groups here: effective access is the user's own (follows the mocks above)
+    getEffectiveVirtualPaths: jest.fn((id: number) => mockDb.getVirtualPaths(id)),
+    getEffectivePermission: jest.fn((u: number, l: number) => mockDb.getPermission(u, l)),
+    getEffectiveUserListeners: jest.fn((id: number) => mockDb.getUserListeners(id)),
   } as any as jest.Mocked<DatabaseManager>;
   return { mockSSHSrv, mockDb };
 }

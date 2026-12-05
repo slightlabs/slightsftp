@@ -195,6 +195,70 @@ sqlite3 config.db "PRAGMA integrity_check;"</code></pre>
             </div>
 
             <div class="troubleshoot-section">
+                <h2>Certificate Issues</h2>
+                <div class="issue-card">
+                    <h3>Let's Encrypt: "Validation of … failed"</h3>
+                    <ul>
+                        <li>The domain must resolve (public DNS) to this server's public address.</li>
+                        <li>Port 80 must reach SLightSFTP from the internet: open it in the firewall and forward it on the router.</li>
+                        <li>"not listening on port 80 for challenges" in the log: another program uses port 80, or the process may not bind it.
+                            Forward port 80 to the web server port instead and set <em>Challenge port</em> to 0.</li>
+                        <li>Too many failed attempts hit Let's Encrypt's rate limits: test with <em>Let's Encrypt staging</em>.</li>
+                    </ul>
+                </div>
+                <div class="issue-card">
+                    <h3>Browsers still show the old certificate</h3>
+                    <p>The web GUI uses it only with HTTPS on (<em>Listeners → Web GUI Server</em>). Renewed certificates apply to new
+                    connections; reload the page.</p>
+                </div>
+            </div>
+
+            <div class="troubleshoot-section">
+                <h2>Single Sign-On and Email Issues</h2>
+                <div class="issue-card">
+                    <h3>Single sign-on: "redirect URI mismatch" at the provider</h3>
+                    <p>Register exactly the <em>Redirect URI</em> shown under <em>Security → Single Sign-On</em>. Behind a proxy or on a different
+                    host name, first set <em>Public address of this server</em> so that the URI matches what browsers use.</p>
+                </div>
+                <div class="issue-card">
+                    <h3>Single sign-on: "… has no SLightSFTP account"</h3>
+                    <p>The name shown came from the chosen username claim. Create a user with that name, or tick <em>Ignore the domain</em>,
+                    or choose another claim. The user also needs GUI access (web GUI) or web file access (portal).</p>
+                </div>
+                <div class="issue-card">
+                    <h3>Single sign-on: "The ID token has expired" or "… from the future"</h3>
+                    <p>The server's clock is wrong. Synchronise it with NTP.</p>
+                </div>
+                <div class="issue-card">
+                    <h3>Email: "535 Authentication failed" or nothing arrives</h3>
+                    <ul>
+                        <li>Use <em>Send test email</em> on the card. It shows the mail server's answer.</li>
+                        <li>Microsoft 365 needs SMTP AUTH enabled for the mailbox. Gmail needs an app password.</li>
+                        <li>STARTTLS normally uses port 587 and TLS port 465. A certificate error with an internal relay: untick <em>Verify</em>, or use the relay's real name.</li>
+                        <li>The last result is on the card, and failures are logged as <code>EMAIL_FAILED</code>.</li>
+                    </ul>
+                </div>
+            </div>
+
+            <div class="troubleshoot-section">
+                <h2>WebDAV Issues</h2>
+                <div class="issue-card">
+                    <h3>Windows cannot map the drive, or keeps asking for the password</h3>
+                    <ul>
+                        <li>Use <code>https://</code>: the Windows WebClient sends passwords only over HTTPS with a certificate it trusts.</li>
+                        <li>Check <em>Listeners → WebDAV</em> is ticked and the user has web file access.</li>
+                        <li>Two-factor accounts cannot use WebDAV; give a separate account to the device.</li>
+                        <li>Make sure the <em>WebClient</em> service is running (<code>sc query webclient</code>).</li>
+                    </ul>
+                </div>
+                <div class="issue-card">
+                    <h3>Large files fail to copy from Windows</h3>
+                    <p>The WebClient service limits files to 50 MB by default. Raise
+                    <code>HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters\FileSizeLimitInBytes</code> and restart the service.</p>
+                </div>
+            </div>
+
+            <div class="troubleshoot-section">
                 <h2>Getting Help</h2>
                 
                 <div class="help-card">

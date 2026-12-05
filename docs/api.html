@@ -232,7 +232,7 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>PUT /api/settings/:key</code></h3>
-                    <p>Body <code>{ value }</code>. Only <code>logRetentionDays</code>, <code>webHttps</code>, <code>tlsCertPath</code>, <code>tlsKeyPath</code>, <code>setupComplete</code>, <code>trustProxy</code> (trusted reverse proxies: addresses, CIDR ranges, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code>), <code>maxConnectionsPerListener</code>, <code>sshAlgorithms</code> (<code>modern</code> or <code>compatible</code>) and <code>tlsMinVersion</code> (<code>TLSv1.2</code> or <code>TLSv1.3</code>) can be changed here; security, directory, audit and recycle-bin settings use their own endpoints. Other keys get <code>400</code>.</p>
+                    <p>Body <code>{ value }</code>. Only <code>logRetentionDays</code>, <code>webHttps</code>, <code>tlsCertPath</code>, <code>tlsKeyPath</code>, <code>setupComplete</code>, <code>trustProxy</code> (trusted reverse proxies: addresses, CIDR ranges, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code>), <code>maxConnectionsPerListener</code>, <code>sshAlgorithms</code> (<code>modern</code> or <code>compatible</code>), <code>tlsMinVersion</code> (<code>TLSv1.2</code> or <code>TLSv1.3</code>) and <code>webdavEnabled</code> (<code>true</code> or <code>false</code>) can be changed here; security, directory, audit and recycle-bin settings use their own endpoints. Other keys get <code>400</code>.</p>
                 </div>
             </div>
             <div class="api-section">
@@ -269,6 +269,85 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 <div class="api-item">
                     <h3><code>DELETE /api/security/bans/:ip</code></h3>
                     <p>Lift a ban.</p>
+                </div>
+            </div>
+            <div class="api-section">
+                <h2>Single sign-on (OpenID Connect)</h2>
+                <div class="api-item">
+                    <h3><code>GET /api/oidc</code></h3>
+                    <p><code>{ enabled, issuer, clientId, scopes, usernameClaim, stripDomain, gui, portal, buttonLabel, publicUrl, hasClientSecret, redirectUri }</code>. The client secret is never returned.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>PUT /api/oidc</code></h3>
+                    <p>Change the settings. <code>clientSecret</code> replaces the saved secret: <code>""</code> removes it, and leaving it out keeps it.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>GET /auth/oidc/start?target=gui|portal</code>, <code>GET /auth/oidc/callback</code></h3>
+                    <p>The browser sign-in flow. These are not API calls. <code>GET /auth/oidc/config</code> tells the sign-in pages whether to show the button.</p>
+                </div>
+            </div>
+            <div class="api-section">
+                <h2>Email notifications</h2>
+                <div class="api-item">
+                    <h3><code>GET /api/email</code></h3>
+                    <p><code>{ enabled, host, port, security: 'starttls'|'tls'|'none', verifyTls, username, from, to, events, usernameFilter, pathPrefix, batchSeconds, hasPassword, lastResult }</code>. Events: <code>alert</code>, <code>upload</code>, <code>download</code>, <code>delete</code>, <code>login</code>, <code>login_failed</code>, <code>share</code>. The password is never returned.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>PUT /api/email</code></h3>
+                    <p>Change settings; <code>password</code> replaces the saved one (<code>""</code> removes it, omitted keeps it).</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>POST /api/email/test</code></h3>
+                    <p>Send a test email with the given (unsaved) settings over the saved ones: <code>{ ok: true }</code>, or <code>502</code> with the SMTP server's answer.</p>
+                </div>
+            </div>
+            <div class="api-section">
+                <h2>Certificates (Let's Encrypt)</h2>
+                <div class="api-item">
+                    <h3><code>GET /api/acme</code></h3>
+                    <p><code>{ settings: { enabled, domains, email, directory, httpPort, agreeTos }, status: { state: 'off'|'pending'|'valid'|'error', domains?, notAfter?, lastAttemptAt?, lastError? }, directories }</code>.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>PUT /api/acme</code></h3>
+                    <p>Change settings. <code>directory</code> is <code>production</code>, <code>staging</code> or the https:// directory URL of another ACME CA; <code>httpPort</code> 0 answers challenges only through the web server. Turning it on needs <code>domains</code> and <code>agreeTos: true</code>, and requests a certificate if one is due.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>POST /api/acme/issue</code></h3>
+                    <p>Get a certificate now; answers when it is done (<code>502</code> with the CA's explanation on failure).</p>
+                </div>
+            </div>
+            <div class="api-section">
+                <h2>WebDAV</h2>
+                <p>Not a JSON API: users' files over WebDAV (RFC 4918 class 1, plus advisory locks) at <code>/webdav/</code>, with HTTP Basic
+                authentication as the user. On when the <code>webdavEnabled</code> setting is <code>"true"</code>
+                (<code>PUT /api/settings/webdavEnabled</code> with <code>{ "value": "true" }</code>).</p>
+            </div>
+            <div class="api-section">
+                <h2>Groups</h2>
+                <p>Members of a group get its listeners, listener permissions and folders in addition to their own.</p>
+                <div class="api-item">
+                    <h3><code>GET /api/groups</code></h3>
+                    <p>All groups: <code>[{ id, name, description, memberCount }]</code>.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>GET /api/groups/memberships</code></h3>
+                    <p>Group names of every user: <code>{ "alice": ["Accounting"], ... }</code>.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>GET /api/groups/:id</code></h3>
+                    <p>One group with <code>members</code> (usernames), <code>listeners</code> (<code>[{ listenerId, permissions: { canRead, canCreate, canEdit, canAppend, canDelete, canList, canCreateDir, canRename } }]</code>) and <code>folders</code> (<code>[{ id, virtualPath, localPath, canRead, canWrite, canAppend, canDelete, canList, canCreateDir, canRename, applyToSubdirs }]</code>).</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>POST /api/groups</code></h3>
+                    <p>Body <code>{ name, description?, members?, listeners?, folders? }</code> in the shape above; omitted permissions are granted. Returns the group (201).</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>PUT /api/groups/:id</code></h3>
+                    <p>Change any of the fields. <code>members</code>, <code>listeners</code> and <code>folders</code> replace the current lists when given (keep a folder's <code>id</code> to update it in place).</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>DELETE /api/groups/:id</code></h3>
+                    <p>Delete the group; its members keep their own access.</p>
                 </div>
             </div>
             <div class="api-section">

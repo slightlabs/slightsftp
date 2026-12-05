@@ -49,7 +49,7 @@ export interface CreateShareInput {
 export async function createShare(db: DatabaseManager, owner: User, input: CreateShareInput): Promise<Share> {
   const type: ShareType = input.type === 'upload' ? 'upload' : 'download';
   const virtual = normalizeVirtual(input.path);
-  const resolved = resolveUserPath(db.getVirtualPaths(owner.id!), virtual);
+  const resolved = resolveUserPath(db.getEffectiveVirtualPaths(owner.id!), virtual);
   const found = resolved ? await statPath(db, resolved.localPath) : null;
   if (!resolved || !found) throw new ShareError(404, 'File or folder not found');
   const isDir = found.isDir;
@@ -141,7 +141,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
 
     // the owner's *current* access, every time: revoking it disables the link
     const owner = db.getUser(share.owner);
-    const resolved = owner ? resolveUserPath(db.getVirtualPaths(owner.id!), share.virtualPath) : null;
+    const resolved = owner ? resolveUserPath(db.getEffectiveVirtualPaths(owner.id!), share.virtualPath) : null;
     const found = owner && resolved ? await statPath(db, resolved.localPath).catch(() => null) : null;
     if (!owner || !resolved || !found || !shareAllowed(resolved.virtualPath, share.type, found.isDir, share.virtualPath)) {
       throw new ShareError(404, 'This link is no longer available');
@@ -166,7 +166,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     const relative = normalizeVirtual(rel);
     if (!ctx.isDir) return { virtual: ctx.share.virtualPath, localPath: ctx.resolved.localPath, relative: '/' };
     const virtual = path.posix.join(ctx.share.virtualPath, relative);
-    const target = resolveUserPath(db.getVirtualPaths(ctx.owner.id!), virtual);
+    const target = resolveUserPath(db.getEffectiveVirtualPaths(ctx.owner.id!), virtual);
     const cloud = isCloudPath(ctx.resolved.localPath);
     const root = cloud ? ctx.resolved.localPath : path.resolve(ctx.resolved.localPath);
     const sep = cloud ? '/' : path.sep;

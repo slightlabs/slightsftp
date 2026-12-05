@@ -51,6 +51,15 @@ jobs:
       - name: Type-check
         run: npx tsc --noEmit
 
+      - name: Type-check tools
+        run: npx tsc -p tools --noEmit
+
+      # the build uses TypeScript 6 (ts-jest has no TypeScript 7 support yet);
+      # keep the code compiling with the native TypeScript 7 compiler too
+      - name: Type-check with TypeScript 7
+        if: matrix.node-version == 22
+        run: npx -y -p typescript@7.0.2 tsc --noEmit
+
       - name: Run tests
         run: npm test -- --runInBand --forceExit
 
@@ -109,6 +118,58 @@ jobs:
           docker exec slightsftp-ci-https node /app/dist/healthcheck.js
           docker rm -f slightsftp-ci-https
 
+  acme:
+    name: Let's Encrypt client against Pebble (test CA)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start Pebble
+        run: |
+          docker run -d --name pebble -p 14000:14000 -e PEBBLE_VA_ALWAYS_VALID=1 -e PEBBLE_WFE_NONCEREJECT=0 ghcr.io/letsencrypt/pebble:latest
+          docker cp pebble:/test/certs/pebble.minica.pem "$RUNNER_TEMP/pebble-ca.pem"
+          for i in $(seq 1 30); do curl -sf --cacert "$RUNNER_TEMP/pebble-ca.pem" https://localhost:14000/dir >/dev/null && break; sleep 1; done
+
+      - name: ACME protocol test
+        env:
+          PEBBLE_DIRECTORY: https://localhost:14000/dir
+        run: NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/pebble-ca.pem" npx jest src/__tests__/acme-pebble.test.ts
+
+  windows-service:
+    name: Windows service (install, start, stop, uninstall)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Download the WinSW service wrapper (pinned SHA-256)
+        run: node tools/fetch-winsw.js
+
+      # Installs a real Windows service running dist/web-only.js under Electron in Node
+      # mode, as the installed app does, and checks start, restart, graceful stop and removal.
+      - name: Service smoke test
+        run: node tools/service-smoke.js
+
   build-linux:
     name: Build Linux packages
     runs-on: ubuntu-latest
@@ -128,6 +189,9 @@ jobs:
 
       - name: Build Linux packages
         run: npm run dist:linux -- --publish never
+
+      - name: Check the packages ship ssh2's native crypto module
+        run: node tools/check-packaged-native.js
 
       - name: Upload AppImage
         uses: actions/upload-artifact@v7

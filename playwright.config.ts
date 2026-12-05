@@ -17,7 +17,9 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    { name: 'web-gui', testMatch: /\.spec\.ts$/, testIgnore: /electron-gui\.spec\.ts/, use: { browserName: 'chromium' } },
+    { name: 'web-gui', testMatch: /\.spec\.ts$/, testIgnore: /(electron-gui|screenshots)\.spec\.ts/, use: { browserName: 'chromium' } },
     { name: 'electron-gui', testMatch: /electron-gui\.spec\.ts/ },
+    // Product screenshots for docs/images (npm run screenshots); not part of the test run.
+    { name: 'screenshots', testMatch: /screenshots\.spec\.ts/, use: { browserName: 'chromium' } },
   ],
 });

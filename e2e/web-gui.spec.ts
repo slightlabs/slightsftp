@@ -104,6 +104,13 @@ test('the dashboard follows the system dark mode and can be switched', async () 
   expect(await bodyBg()).toBe('rgb(245, 245, 245)'); // remembered
   await page.click('#themeBtn'); // back to system
   expect(await bodyBg()).toBe('rgb(21, 23, 29)');
+  // Section headings and listener names stay readable on the dark cards.
+  const headingColors = await page.evaluate(() =>
+    [...document.querySelectorAll('.card h2, .listener-card h3')]
+      .filter(el => (el as HTMLElement).offsetParent)
+      .map(el => getComputedStyle(el).color));
+  expect(headingColors.length).toBeGreaterThan(0);
+  expect(new Set(headingColors)).toEqual(new Set(['rgb(227, 230, 238)']));
   await page.emulateMedia({ colorScheme: 'light' });
 });
 

@@ -3,7 +3,9 @@
  * by all of their sessions (SFTP, FTP, portal, share links), so opening more
  * connections does not multiply their allowance.
  */
+import * as fs from 'fs';
 import { Transform } from 'stream';
+import { pipeline } from 'stream/promises';
 import { DatabaseManager } from './database';
 import { User } from './types';
 
@@ -78,8 +80,6 @@ export async function sendFileThrottled(res: import('express').Response, filePat
     res.download(filePath, name);
     return;
   }
-  const fs = await import('fs');
-  const { pipeline } = await import('stream/promises');
   const stat = await fs.promises.stat(filePath);
   res.attachment(name);
   res.setHeader('Content-Length', String(stat.size));

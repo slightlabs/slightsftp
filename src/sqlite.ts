@@ -122,8 +122,12 @@ export class SqliteDatabase {
     return this.db.isTransaction;
   }
 
-  /** Run fn in one transaction: all of its changes are written, or none. */
+  /**
+   * Run fn in one transaction: all of its changes are written, or none. Inside
+   * an open transaction it simply joins it (the outer one commits or rolls back).
+   */
   transaction<T>(fn: () => T): T {
+    if (this.db.isTransaction) return fn();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const result = fn();

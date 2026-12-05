@@ -10,6 +10,10 @@ import { requiresPasswordChange, validateNewPassword } from './password';
 import { getServerCertificate, hostKeyFingerprint, setCertificateDir } from './tls';
 import { describeShare } from './shares';
 import { WebhookDispatcher, describeWebhook, validateWebhookInput } from './webhooks';
+import * as groups from './groups';
+import { AcmeManager, describeAcme, saveAcmeSettings } from './acme';
+import { EmailNotifier, publicSmtpSettings, saveSmtpSettings } from './email-notify';
+import { callbackUrl, publicOidcSettings, saveOidcSettings } from './oidc';
 import { cleanAllowedIps, getLoginGuard, saveGuardSettings } from './login-guard';
 import { beginTotpSetup, checkSecondFactor, confirmTotpSetup, disableTotp, publicUser } from './two-factor';
 import { cleanAuthorizedKeys } from './authorized-keys';
@@ -27,6 +31,7 @@ import { isDirectoryUser, verifyUserPassword } from './credentials';
 import { publicLdapSettings, readLdapSettings, saveLdapSettings, testLdap } from './ldap-auth';
 import { cloudTarget, deleteConnection, listConnectionsForAdmin, saveConnection, testConnectionInput } from './cloud-storage';
 import { seedDefaultAdmin } from './default-admin';
+import { ServiceState, WindowsService } from './windows-service';
 import { assertAdminRemains, guiRoleFrom, isReadOnly, PRE_LOGIN_CHANNELS, READ_ONLY_ERROR, viewerMayInvoke } from './gui-roles';
 import { SECRET_SETTINGS, publicSettings, validateSetting } from './settings-policy';
 
@@ -62,6 +67,8 @@ let pendingPasswordChangeUser: any = null;
 let webhooks: WebhookDispatcher;
 let syslog: SyslogForwarder;
 let backupScheduler: BackupScheduler | undefined;
+let acmeManager: AcmeManager | undefined;
+let emailNotifier: EmailNotifier | undefined;
 
 // Get application directories
 function getAppDirectories() {
@@ -91,6 +98,50 @@ function getAppDirectories() {
       ftpRoot: path.join(process.cwd(), 'ftp-root')
     };
   }
+}
+
+// ── Windows service ───────────────────────────────────────────────────────
+// When the service is installed it runs the listeners and the web GUI (also
+// while nobody is signed in to Windows); this app then only manages the
+// configuration they share and leaves the ports to the service.
+const SERVICE_OWNS_LISTENERS = 'The listeners run in the SLightSFTP Windows service. Restart the service (Listeners → Windows service) to apply listener changes.';
+let windowsService: WindowsService | undefined;
+
+function getWindowsService(): WindowsService {
+  if (!windowsService) {
+    windowsService = new WindowsService({
+      // shipped by the Windows installer (tools/fetch-winsw.js); absent elsewhere, so unsupported
+      wrapperSource: path.join(process.resourcesPath || '', 'resources', 'winsw', 'WinSW.exe'),
+      serviceDir: path.join(getAppDirectories().config, 'service'),
+    });
+  }
+  return windowsService;
+}
+
+function serviceWebPort(): number {
+  const port = parseInt(db.getSetting('serviceWebPort') || '3000', 10);
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : 3000;
+}
+
+async function serviceStatus(): Promise<{ state: ServiceState; webPort: number; url: string | null; error?: string }> {
+  const webPort = serviceWebPort();
+  try {
+    const state = await getWindowsService().status();
+    const scheme = db.getSetting('webHttps') === 'true' ? 'https' : 'http';
+    return { state, webPort, url: state === 'running' ? `${scheme}://localhost:${webPort}` : null };
+  } catch (err: any) {
+    return { state: 'unsupported', webPort, url: null, error: err.message };
+  }
+}
+
+/**
+ * The service is installed: it owns the listeners and the scheduled backups, so
+ * this app must not run them too (port clashes, every backup taken twice).
+ */
+function handListenersToService(installed: boolean): void {
+  serverManager.setManagedElsewhere(installed ? SERVICE_OWNS_LISTENERS : null);
+  if (installed) { backupScheduler?.stop(); acmeManager?.stop(); }
+  else { backupScheduler?.start(); acmeManager?.start(); }
 }
 
 // Ensure directories exist
@@ -473,8 +524,13 @@ function setupServerManager(): void {
     console.error(`Listener ${listenerId} error:`, error);
   });
   
-  // Start all enabled listeners
-  serverManager.startAllEnabledListeners();
+  // Start all enabled listeners, unless the Windows service runs them
+  serviceStatus().then(({ state }) => {
+    if (state === 'running' || state === 'stopped') {
+      handListenersToService(true);
+      logger.info(`The SLightSFTP Windows service is installed (${state}): it runs the listeners`);
+    }
+  }).finally(() => serverManager.startAllEnabledListeners());
 }
 
 /**
@@ -489,7 +545,7 @@ async function createWebServer(port: number): Promise<WebServer> {
       keyPath: db.getSetting('tlsKeyPath')
     });
   }
-  const server = new WebServer(db, serverManager, port, { tls, webhooks, syslog });
+  const server = new WebServer(db, serverManager, port, { tls, webhooks, syslog, acme: acmeManager, email: emailNotifier });
   await server.start();
   return server;
 }
@@ -790,6 +846,75 @@ function setupIpcHandlers(): void {
   handle('test-storage-connection', async (event, input, id) => testConnectionInput(db, input || {}, id));
 
   // Webhooks
+  // ── single sign-on (web GUI and portal; the desktop sign-in keeps passwords) ──
+  const oidcRedirect = (settings: any) => (settings.publicUrl ? callbackUrl(settings) : `${webServer?.getUrl() || 'http://localhost:3000'}/auth/oidc/callback`);
+  handle('get-oidc-settings', async () => {
+    const settings = publicOidcSettings(db);
+    return { ...settings, redirectUri: oidcRedirect(settings) };
+  });
+  handle('set-oidc-settings', async (event, input) => {
+    const saved = saveOidcSettings(db, input || {});
+    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'OIDC_SETTINGS_CHANGED', path: saved.issuer || '-', success: true });
+    return { ...saved, redirectUri: oidcRedirect(saved) };
+  });
+
+  // ── email notifications ──
+  handle('get-email-settings', async () => {
+    const settings: any = { ...publicSmtpSettings(db), lastResult: db.getSetting('smtpLastResult') || null };
+    if (desktopViewer()) { settings.username = settings.username ? '…' : ''; settings.to = settings.to.map(() => '…'); }
+    return settings;
+  });
+  handle('set-email-settings', async (event, input) => {
+    const saved = saveSmtpSettings(db, input || {});
+    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'EMAIL_SETTINGS_CHANGED', path: saved.host || '-', success: true });
+    return saved;
+  });
+  handle('test-email', async (event, input) => {
+    await (emailNotifier ?? new EmailNotifier(db)).test(input || {});
+    return { ok: true };
+  });
+
+  // ── Let's Encrypt certificates ──
+  handle('get-acme', async () => describeAcme(db));
+  handle('set-acme', async (event, input) => {
+    const settings = saveAcmeSettings(db, input || {});
+    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'ACME_SETTINGS_CHANGED', path: settings.domains.join(', ') || '-', success: true });
+    if (settings.enabled && !serverManager.isManagedElsewhere) void acmeManager?.renewIfDue();
+    return describeAcme(db);
+  });
+  handle('issue-acme-certificate', async () => {
+    if (serverManager.isManagedElsewhere) throw new Error('The Windows service manages the certificate: restart it to renew now.');
+    if (!acmeManager) throw new Error('Not ready yet');
+    await acmeManager.issueNow();
+    return describeAcme(db);
+  });
+
+  // ── user groups ──
+  const logGroup = (action: string, name: string) =>
+    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action, path: name, success: true });
+  handle('get-groups', async () => groups.listGroups(db));
+  handle('get-group', async (event, id) => {
+    const group = groups.describeGroup(db, Number(id));
+    if (!group) throw new Error('Group not found');
+    return group;
+  });
+  handle('get-group-memberships', async () => groups.groupNamesByUser(db));
+  handle('create-group', async (event, input) => {
+    const group = groups.createGroup(db, input);
+    logGroup('GROUP_CREATED', group.name);
+    return group;
+  });
+  handle('update-group', async (event, id, input) => {
+    const group = groups.updateGroup(db, Number(id), input);
+    logGroup('GROUP_UPDATED', group.name);
+    return group;
+  });
+  handle('delete-group', async (event, id) => {
+    const group = groups.deleteGroup(db, Number(id));
+    logGroup('GROUP_DELETED', group.name);
+    return { success: true };
+  });
+
   handle('get-webhooks', async () => db.listWebhooks().map(describeWebhook).map(h =>
     desktopViewer() ? { ...h, url: (() => { try { return `${new URL(h.url).origin}/…`; } catch { return '…'; } })() } : h));
 
@@ -1242,7 +1367,7 @@ function setupIpcHandlers(): void {
     const user = db.getUser(username);
     if (!user) throw new Error('User not found');
     
-    const virtualPaths = db.getVirtualPaths(user.id!);
+    const virtualPaths = db.getEffectiveVirtualPaths(user.id!);
     if (virtualPaths.length === 0) {
       throw new Error('User has no virtual paths configured');
     }
@@ -1283,7 +1408,7 @@ function setupIpcHandlers(): void {
     const user = db.getUser(username);
     if (!user) throw new Error('User not found');
     
-    const virtualPaths = db.getVirtualPaths(user.id!);
+    const virtualPaths = db.getEffectiveVirtualPaths(user.id!);
     if (virtualPaths.length === 0) {
       throw new Error('User has no virtual paths configured');
     }
@@ -1323,8 +1448,72 @@ function setupIpcHandlers(): void {
     return { success: false };
   });
 
+  // Windows service: run the server in the background, across sign-outs and reboots
+  const logServiceAction = (action: string, detail: string, success = true) => db.logActivity({
+    listenerId: null, username: authenticatedUser?.username || 'system', action, path: detail, success,
+  });
+
+  handle('get-service-status', async () => serviceStatus());
+
+  handle('install-service', async (event, port?: number) => {
+    const webPort = port === undefined || port === null || port === '' as any ? serviceWebPort() : Number(port);
+    if (!Number.isInteger(webPort) || webPort < 1 || webPort > 65535) throw new Error('Enter a port between 1 and 65535');
+    // hand the ports over: the service starts the same listeners and its own web GUI
+    if (webServer) { await webServer.stop(); webServer = null; }
+    await serverManager.stopAllListeners(3000);
+    handListenersToService(true);
+    try {
+      const dirs = getAppDirectories();
+      await getWindowsService().install({
+        executable: process.execPath,
+        script: path.join(app.getAppPath(), 'dist', 'web-only.js'),
+        configDir: dirs.config,
+        logDir: dirs.logs,
+        webPort,
+        runAsNode: true,
+      });
+      db.setSetting('serviceWebPort', String(webPort));
+      logServiceAction('SERVICE_INSTALLED', `Windows service installed, web GUI on port ${webPort}`);
+    } catch (err: any) {
+      // take the listeners back so the server keeps working
+      handListenersToService(false);
+      await serverManager.startAllEnabledListeners();
+      logServiceAction('SERVICE_INSTALL_FAILED', err.message, false);
+      throw err;
+    }
+    return serviceStatus();
+  });
+
+  handle('uninstall-service', async () => {
+    await getWindowsService().uninstall();
+    logServiceAction('SERVICE_UNINSTALLED', 'Windows service removed; the desktop app runs the listeners again');
+    handListenersToService(false);
+    await serverManager.startAllEnabledListeners();
+    return serviceStatus();
+  });
+
+  for (const [channel, action, run] of [
+    ['start-service', 'SERVICE_STARTED', () => getWindowsService().start()],
+    ['stop-service', 'SERVICE_STOPPED', () => getWindowsService().stop()],
+    ['restart-service', 'SERVICE_RESTARTED', () => getWindowsService().restart()],
+  ] as const) {
+    handle(channel, async () => {
+      try {
+        await run();
+        logServiceAction(action, 'Windows service');
+      } catch (err: any) {
+        logServiceAction(`${action}_FAILED`, err.message, false);
+        throw err;
+      }
+      return serviceStatus();
+    });
+  }
+
   // Web Server control
   handle('start-web-server', async (event, port?: number) => {
+    if (serverManager.isManagedElsewhere) {
+      return { success: false, error: 'The web GUI runs in the SLightSFTP Windows service (Listeners → Windows service).' };
+    }
     try {
       if (webServer) {
         return { success: false, error: 'Web server is already running' };
@@ -1443,10 +1632,16 @@ app.whenReady().then(async () => {
   webhooks = new WebhookDispatcher(db);
   backupScheduler = new BackupScheduler(db, app.getVersion());
   backupScheduler.start();
+  acmeManager = new AcmeManager(db, {
+    onIssued: cert => { webServer?.updateCertificate(cert); serverManager?.updateCertificate(cert); },
+    log: (action, detail, success) => db.logActivity({ listenerId: null, username: 'system', action, path: detail, success }),
+  });
+  acmeManager.start();
   // Purge recycle-bin items past their retention period now and every hour
   purgeExpired(db);
   setInterval(() => { try { purgeExpired(db); } catch (err) { logger.error('Recycle bin cleanup failed:', err); } }, 3_600_000).unref();
   syslog = new SyslogForwarder(db);
+  emailNotifier = new EmailNotifier(db);
   
   // Keep the activity log within its retention period: now and daily (the desktop
   // app often runs for weeks in the tray)
@@ -1518,12 +1713,15 @@ app.on('before-quit', (event) => {
       logger.error('Error stopping web server:', err);
     }
     backupScheduler?.stop();
+    acmeManager?.stop();
     try {
       await serverManager.stopAllListeners(3000);
       logger.info('All servers stopped');
     } catch (err) {
       logger.error('Error stopping servers:', err);
     }
+    // send the last collected notifications (bounded: the mail server may be down)
+    await Promise.race([emailNotifier?.stop(), new Promise(r => setTimeout(r, 3000))]).catch(() => undefined);
     try {
       db?.close();
       logger.info('Database closed');

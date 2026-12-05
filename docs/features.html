@@ -55,6 +55,7 @@
                     <li>User-specific virtual path mappings</li>
                     <li>Forced password change on first login with default credentials</li>
                     <li>User subscription to specific listeners</li>
+                    <li>Groups: give many users the same listeners, permissions and folders at once</li>
                 </ul>
             </div>
 
@@ -94,6 +95,35 @@
                     <li>Share links for files and folders: expiry, password, download limit, QR code, revoke</li>
                     <li>"Request files" links let outsiders upload into a folder without seeing its contents</li>
                     <li>Works on phones</li>
+                </ul>
+            </div>
+
+            <div class="feature-detail-card">
+                <h2>Single Sign-On</h2>
+                <p>Sign in to the web GUI and the file portal with Microsoft Entra ID, Google Workspace, Okta or Keycloak (OpenID Connect).
+                Your identity provider handles multi-factor authentication.</p>
+            </div>
+
+            <div class="feature-detail-card">
+                <h2>Email Alerts</h2>
+                <p>Email administrators when a listener cannot start, a backup or certificate renewal fails, or an address is banned,
+                and optionally about uploads and other file events, collected into one message.</p>
+            </div>
+
+            <div class="feature-detail-card">
+                <h2>Free Trusted Certificates</h2>
+                <p>Let's Encrypt certificates for HTTPS and FTPS, requested and renewed automatically
+                (<em>Security → Certificate</em>); no more self-signed warnings.</p>
+            </div>
+
+            <div class="feature-detail-card">
+                <h2>WebDAV: Files as a Network Drive</h2>
+                <p>Turn on WebDAV (<em>Listeners → WebDAV</em>) and users with web file access can map their folders as a drive in
+                Windows Explorer or macOS Finder, or use any WebDAV client (rclone, Cyberduck, WinSCP, GNOME Files).</p>
+                <ul>
+                    <li>Same folders, permissions, quota, speed limits and recycle bin as SFTP, FTP and the portal</li>
+                    <li>Served by the web server at <code>/webdav/</code>: no extra port to open</li>
+                    <li>Uploads, downloads, renames and deletes appear in the activity log and trigger webhooks</li>
                 </ul>
             </div>
 

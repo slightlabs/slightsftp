@@ -1,0 +1,333 @@
+/**
+ * Single sign-on with OpenID Connect (Microsoft Entra ID, Google Workspace,
+ * Okta, Keycloak, Authentik, ...) for the web GUI and the file portal.
+ *
+ * Authorization code flow with PKCE. The ID token's signature is checked
+ * against the provider's published keys (JWKS), and its issuer, audience,
+ * expiry and nonce are checked. The signed-in identity (a claim such as
+ * preferred_username or email) is matched to an existing SLightSFTP user, which
+ * must have GUI access (web GUI) or web file access (portal): accounts are
+ * never created by a sign-in. Multi-factor authentication is the provider's job,
+ * so SLightSFTP's own two-factor code is not asked for after an OIDC sign-in.
+ *
+ * The desktop app's own sign-in window keeps using passwords.
+ */
+import * as crypto from 'crypto';
+import express, { Request, Response } from 'express';
+import { DatabaseManager } from './database';
+import { User } from './types';
+import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
+import logger from './logger';
+
+export const OIDC_SETTING = 'oidc';
+export const OIDC_SECRET_SETTING = 'oidcClientSecret';
+export const CALLBACK_PATH = '/auth/oidc/callback';
+const STATE_COOKIE = 'oidcState';
+const PENDING_TTL_MS = 10 * 60_000;
+const CLOCK_SKEW_S = 120;
+
+export type OidcTarget = 'gui' | 'portal';
+
+export interface OidcSettings {
+  enabled: boolean;
+  /** e.g. https://login.microsoftonline.com/<tenant id>/v2.0 or https://accounts.google.com */
+  issuer: string;
+  clientId: string;
+  scopes: string;
+  /** the ID token claim holding the SLightSFTP username */
+  usernameClaim: string;
+  /** "alice@contoso.com" signs in as "alice" */
+  stripDomain: boolean;
+  /** allow it for the web GUI / the file portal */
+  gui: boolean;
+  portal: boolean;
+  buttonLabel: string;
+  /** public address of the web server (behind a proxy); empty: the address the browser used */
+  publicUrl: string;
+}
+
+export const OIDC_DEFAULTS: OidcSettings = {
+  enabled: false, issuer: '', clientId: '', scopes: 'openid email profile', usernameClaim: 'preferred_username',
+  stripDomain: false, gui: true, portal: true, buttonLabel: 'Sign in with single sign-on', publicUrl: '',
+};
+
+// ── settings ────────────────────────────────────────────────────────────
+export function readOidcSettings(db: DatabaseManager): OidcSettings {
+  try {
+    const raw = db.getSetting(OIDC_SETTING);
+    return raw ? { ...OIDC_DEFAULTS, ...JSON.parse(raw) } : { ...OIDC_DEFAULTS };
+  } catch {
+    return { ...OIDC_DEFAULTS };
+  }
+}
+
+export function publicOidcSettings(db: DatabaseManager): OidcSettings & { hasClientSecret: boolean } {
+  return { ...readOidcSettings(db), hasClientSecret: !!db.getSetting(OIDC_SECRET_SETTING) };
+}
+
+const httpsUrl = (value: string, what: string, allowHttpLocal = false): string => {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new Error(`${what} must be a URL`); }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(allowHttpLocal && local && url.protocol === 'http:')) throw new Error(`${what} must use https://`);
+  return value.replace(/\/+$/, '');
+};
+
+/** Validate and store; `clientSecret` replaces the saved one ("" removes it, omitted keeps it). */
+export function saveOidcSettings(db: DatabaseManager, input: Partial<OidcSettings> & { clientSecret?: string }): OidcSettings & { hasClientSecret: boolean } {
+  const next: OidcSettings = { ...readOidcSettings(db) };
+  const text = (v: unknown, max = 500) => {
+    const s = String(v ?? '').trim();
+    if (s.length > max || /[\r\n]/.test(s)) throw new Error('Invalid value');
+    return s;
+  };
+  if (input.enabled !== undefined) next.enabled = input.enabled === true;
+  if (input.issuer !== undefined) next.issuer = input.issuer ? httpsUrl(text(input.issuer), 'The issuer', true) : '';
+  if (input.clientId !== undefined) next.clientId = text(input.clientId, 255);
+  if (input.scopes !== undefined) {
+    const scopes = text(input.scopes).split(/\s+/).filter(Boolean);
+    if (!scopes.includes('openid')) scopes.unshift('openid');
+    if (scopes.some(s => !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(s))) throw new Error('Invalid scope');
+    next.scopes = scopes.join(' ');
+  }
+  if (input.usernameClaim !== undefined) {
+    const claim = text(input.usernameClaim, 64);
+    if (!/^[A-Za-z0-9_:.-]+$/.test(claim)) throw new Error('The username claim must be a claim name, e.g. preferred_username or email');
+    next.usernameClaim = claim;
+  }
+  if (input.stripDomain !== undefined) next.stripDomain = input.stripDomain === true;
+  if (input.gui !== undefined) next.gui = input.gui === true;
+  if (input.portal !== undefined) next.portal = input.portal === true;
+  if (input.buttonLabel !== undefined) next.buttonLabel = text(input.buttonLabel, 80) || OIDC_DEFAULTS.buttonLabel;
+  if (input.publicUrl !== undefined) next.publicUrl = input.publicUrl ? httpsUrl(text(input.publicUrl), 'The public address', true) : '';
+  if (next.enabled) {
+    if (!next.issuer) throw new Error('Enter the issuer URL of your identity provider');
+    if (!next.clientId) throw new Error('Enter the client (application) ID');
+    if (!next.gui && !next.portal) throw new Error('Allow single sign-on for the web GUI, the file portal, or both');
+  }
+  db.setSetting(OIDC_SETTING, JSON.stringify(next));
+  if (input.clientSecret !== undefined) db.setSetting(OIDC_SECRET_SETTING, String(input.clientSecret));
+  forgetOidcCaches();
+  return publicOidcSettings(db);
+}
+
+// ── discovery and keys ─────────────────────────────────────────────────
+interface Discovery { issuer: string; authorization_endpoint: string; token_endpoint: string; jwks_uri: string }
+const discoveryCache = new Map<string, { at: number; value: Discovery }>();
+const jwksCache = new Map<string, { at: number; keys: any[] }>();
+
+async function getJson(url: string): Promise<any> {
+  const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
+  return res.json();
+}
+
+export async function discover(issuer: string): Promise<Discovery> {
+  const cached = discoveryCache.get(issuer);
+  if (cached && Date.now() - cached.at < 3600_000) return cached.value;
+  const doc = await getJson(`${issuer}/.well-known/openid-configuration`);
+  for (const k of ['issuer', 'authorization_endpoint', 'token_endpoint', 'jwks_uri']) {
+    if (typeof doc[k] !== 'string') throw new Error(`The identity provider's configuration has no ${k}`);
+  }
+  if (doc.issuer.replace(/\/+$/, '') !== issuer) throw new Error(`The identity provider says its issuer is ${doc.issuer}, not ${issuer}`);
+  discoveryCache.set(issuer, { at: Date.now(), value: doc });
+  return doc;
+}
+
+async function signingKey(jwksUri: string, kid: string | undefined, alg: string): Promise<crypto.KeyObject> {
+  const find = (keys: any[]) => keys.find(k => (!kid || k.kid === kid) && (!k.use || k.use === 'sig') && (!k.alg || k.alg === alg));
+  let entry = jwksCache.get(jwksUri);
+  let key = entry && Date.now() - entry.at < 3600_000 ? find(entry.keys) : undefined;
+  // unknown key id: the provider may have rotated its keys (at most once a minute)
+  if (!key && (!entry || Date.now() - entry.at > 60_000)) {
+    const doc = await getJson(jwksUri);
+    entry = { at: Date.now(), keys: Array.isArray(doc.keys) ? doc.keys : [] };
+    jwksCache.set(jwksUri, entry);
+    key = find(entry.keys);
+  }
+  if (!key) throw new Error('The ID token is signed with a key the identity provider does not publish');
+  return crypto.createPublicKey({ key, format: 'jwk' });
+}
+
+/** Verify an ID token; returns its claims. */
+export async function verifyIdToken(idToken: string, opts: { discovery: Discovery; clientId: string; nonce: string; now?: number }): Promise<Record<string, any>> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) throw new Error('Malformed ID token');
+  const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString());
+  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
+  const algs: Record<string, { hash: string; options?: Partial<crypto.VerifyKeyObjectInput> }> = {
+    RS256: { hash: 'sha256' }, RS384: { hash: 'sha384' }, RS512: { hash: 'sha512' },
+    PS256: { hash: 'sha256', options: { padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 } },
+    ES256: { hash: 'sha256', options: { dsaEncoding: 'ieee-p1363' } }, ES384: { hash: 'sha384', options: { dsaEncoding: 'ieee-p1363' } },
+  };
+  const alg = algs[header.alg];
+  if (!alg) throw new Error(`Unsupported ID token algorithm: ${header.alg}`); // never "none", never HMAC
+  const key = await signingKey(opts.discovery.jwks_uri, header.kid, header.alg);
+  const ok = crypto.verify(alg.hash, Buffer.from(`${parts[0]}.${parts[1]}`), { key, ...(alg.options || {}) } as any, Buffer.from(parts[2], 'base64url'));
+  if (!ok) throw new Error('The ID token signature is not valid');
+  const now = Math.floor((opts.now ?? Date.now()) / 1000);
+  if (claims.iss !== opts.discovery.issuer) throw new Error('The ID token is from another issuer');
+  const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if (!aud.includes(opts.clientId)) throw new Error('The ID token is for another application');
+  if (aud.length > 1 && claims.azp && claims.azp !== opts.clientId) throw new Error('The ID token is for another application');
+  if (typeof claims.exp !== 'number' || claims.exp + CLOCK_SKEW_S < now) throw new Error('The ID token has expired');
+  if (typeof claims.iat === 'number' && claims.iat - CLOCK_SKEW_S > now) throw new Error('The ID token is from the future (check the server clock)');
+  if (claims.nonce !== opts.nonce) throw new Error('The ID token does not belong to this sign-in');
+  return claims;
+}
+
+/** The SLightSFTP username an identity maps to (null: no usable claim). */
+export function usernameFromClaims(claims: Record<string, any>, settings: Pick<OidcSettings, 'usernameClaim' | 'stripDomain'>): string | null {
+  const value = claims[settings.usernameClaim];
+  if (typeof value !== 'string' || !value.trim()) return null;
+  // an unverified email address is not an identity
+  if (settings.usernameClaim === 'email' && claims.email_verified === false) return null;
+  const name = value.trim();
+  return settings.stripDomain && name.includes('@') ? name.slice(0, name.lastIndexOf('@')) : name;
+}
+
+function findUser(db: DatabaseManager, name: string): User | undefined {
+  return db.getUser(name) || db.getAllUsers().find(u => u.username.toLowerCase() === name.toLowerCase());
+}
+
+// ── routes ───────────────────────────────────────────────────────────────
+export interface OidcRouteOptions {
+  /** create the session and its cookie for a signed-in user */
+  startSession: (target: OidcTarget, user: User, res: Response) => void;
+  logActivity: (username: string, action: string, detail: string, success: boolean) => void;
+  secureCookies: () => boolean;
+}
+
+interface Pending { verifier: string; nonce: string; target: OidcTarget; createdAt: number; redirectUri: string }
+
+export function callbackUrl(settings: OidcSettings, req?: Request): string {
+  const base = settings.publicUrl || (req ? `${req.protocol}://${req.get('host')}` : '');
+  return `${base}${CALLBACK_PATH}`;
+}
+
+export function registerOidcRoutes(app: express.Application, db: DatabaseManager, options: OidcRouteOptions): void {
+  const pending = new Map<string, Pending>();
+  const sweep = () => {
+    for (const [k, p] of pending) if (Date.now() - p.createdAt > PENDING_TTL_MS) pending.delete(k);
+  };
+  const landing = (target: OidcTarget) => (target === 'portal' ? '/files' : '/login');
+  const fail = (res: Response, target: OidcTarget, message: string) =>
+    res.redirect(303, `${landing(target)}?oidcError=${encodeURIComponent(message)}`);
+
+  /** For the sign-in pages: whether to show the button (no secrets). */
+  app.get('/auth/oidc/config', (_req, res) => {
+    const s = readOidcSettings(db);
+    res.json({ enabled: s.enabled, gui: s.enabled && s.gui, portal: s.enabled && s.portal, buttonLabel: s.buttonLabel });
+  });
+
+  app.get('/auth/oidc/start', async (req: Request, res: Response) => {
+    const target: OidcTarget = req.query.target === 'portal' ? 'portal' : 'gui';
+    const settings = readOidcSettings(db);
+    if (!settings.enabled || !settings[target]) { fail(res, target, 'Single sign-on is not enabled'); return; }
+    try {
+      const d = await discover(settings.issuer);
+      sweep();
+      if (pending.size > 1000) { fail(res, target, 'Too many sign-ins in progress; try again shortly'); return; }
+      const state = crypto.randomBytes(24).toString('base64url');
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      const nonce = crypto.randomBytes(24).toString('base64url');
+      const redirectUri = callbackUrl(settings, req);
+      pending.set(state, { verifier, nonce, target, createdAt: Date.now(), redirectUri });
+      // bind the sign-in to this browser: the callback must come back with the same cookie
+      res.cookie(STATE_COOKIE, state, { httpOnly: true, sameSite: 'lax', secure: options.secureCookies(), maxAge: PENDING_TTL_MS, path: '/auth/oidc' });
+      const url = new URL(d.authorization_endpoint);
+      url.search = new URLSearchParams({
+        response_type: 'code',
+        client_id: settings.clientId,
+        redirect_uri: redirectUri,
+        scope: settings.scopes,
+        state,
+        nonce,
+        code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'),
+        code_challenge_method: 'S256',
+      }).toString();
+      res.redirect(302, url.toString());
+    } catch (err: any) {
+      logger.error(`OIDC: cannot start a sign-in: ${err.message}`);
+      fail(res, target, `The identity provider cannot be reached: ${err.message}`);
+    }
+  });
+
+  app.get(CALLBACK_PATH, async (req: Request, res: Response) => {
+    const state = String(req.query.state || '');
+    const entry = pending.get(state);
+    pending.delete(state);
+    res.clearCookie(STATE_COOKIE, { path: '/auth/oidc' });
+    const target: OidcTarget = entry?.target || 'gui';
+    if (!entry || Date.now() - entry.createdAt > PENDING_TTL_MS || req.cookies?.[STATE_COOKIE] !== state) {
+      fail(res, target, 'This sign-in expired or was started in another browser. Try again.');
+      return;
+    }
+    if (req.query.error) {
+      fail(res, target, `The identity provider refused: ${String(req.query.error_description || req.query.error).slice(0, 300)}`);
+      return;
+    }
+    const settings = readOidcSettings(db);
+    const ip = req.ip;
+    const guard = getLoginGuard(db);
+    const action = target === 'portal' ? 'PORTAL_LOGIN' : 'WEB_LOGIN_SUCCESS';
+    const failed = target === 'portal' ? 'PORTAL_LOGIN_FAILED' : 'WEB_LOGIN_FAILED';
+    try {
+      if (!settings.enabled || !settings[target]) throw Object.assign(new Error('Single sign-on is not enabled'), { quiet: true });
+      if (guard.isBanned(ip)) throw Object.assign(new Error(TOO_MANY_ATTEMPTS), { quiet: true });
+      const d = await discover(settings.issuer);
+      const secret = db.getSetting(OIDC_SECRET_SETTING) || '';
+      const body = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: String(req.query.code || ''),
+        redirect_uri: entry.redirectUri,
+        client_id: settings.clientId,
+        code_verifier: entry.verifier,
+        ...(secret ? { client_secret: secret } : {}),
+      });
+      const tokenRes = await fetch(d.token_endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        body,
+        signal: AbortSignal.timeout(15_000),
+      });
+      const tokens: any = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok || typeof tokens.id_token !== 'string') {
+        throw new Error(`The identity provider did not issue a token: ${tokens.error_description || tokens.error || tokenRes.status}`);
+      }
+      const claims = await verifyIdToken(tokens.id_token, { discovery: d, clientId: settings.clientId, nonce: entry.nonce });
+      const name = usernameFromClaims(claims, settings);
+      if (!name) throw new Error(`The identity has no usable "${settings.usernameClaim}" claim`);
+      const user = findUser(db, name);
+      if (!user) {
+        options.logActivity(name, failed, 'single sign-on: no such SLightSFTP user', false);
+        throw Object.assign(new Error(`${name} has no SLightSFTP account. Ask an administrator to create one.`), { quiet: true });
+      }
+      const allowed = target === 'portal' ? user.portalEnabled : user.guiEnabled;
+      if (!allowed) {
+        options.logActivity(user.username, failed, `single sign-on: ${target === 'portal' ? 'web file access' : 'GUI access'} not enabled`, false);
+        throw Object.assign(new Error(target === 'portal' ? 'Web file access is not enabled for your account' : 'GUI access is not enabled for your account'), { quiet: true });
+      }
+      if (!userIpAllowed(user, ip)) {
+        options.logActivity(user.username, failed, 'single sign-on: IP not allowed', false);
+        throw Object.assign(new Error('Sign-in is not allowed from this address'), { quiet: true });
+      }
+      guard.recordSuccess(ip);
+      options.startSession(target, user, res);
+      options.logActivity(user.username, action, `single sign-on (${new URL(settings.issuer).host})`, true);
+      res.redirect(303, target === 'portal' ? '/files' : '/');
+    } catch (err: any) {
+      if (!err.quiet) {
+        logger.warn(`OIDC sign-in failed: ${err.message}`);
+        options.logActivity('unknown', failed, `single sign-on: ${err.message}`.slice(0, 500), false);
+      }
+      fail(res, target, err.message);
+    }
+  });
+}
+
+/** Clear the discovery / key caches (tests, settings changes). */
+export function forgetOidcCaches(): void {
+  discoveryCache.clear();
+  jwksCache.clear();
+}

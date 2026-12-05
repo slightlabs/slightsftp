@@ -37,13 +37,52 @@
                     <ul>
                         <li>One server process per data folder. The configuration is a SQLite database
                             (<code>config.db</code>, with <code>config.db-wal</code> / <code>-shm</code> while running), so two
-                            instances must never share the folder. Scale out by running separate servers.</li>
+                            servers must never run listeners from the same folder. Scale out by running separate servers.
+                            (The desktop app and its own Windows service share the folder safely: while the service is
+                            installed, the app only edits the configuration and leaves the listeners to the service.)</li>
                         <li>The data folder holds <code>config.db</code>, <code>secret.key</code> (master key for stored secrets),
                             the SFTP host key, the TLS certificate, <code>backups/</code>, <code>logs/</code> and the recycle bin.
                             In Docker it is <code>/data</code>.</li>
                         <li>Sign-ins to the web GUI and portal survive restarts. Active SFTP / FTP transfers get
                             <code>SHUTDOWN_GRACE_MS</code> to finish when the server stops.</li>
                     </ul>
+                </div>
+            </div>
+
+            <div class="config-section" id="windows-service">
+                <h2>Windows service</h2>
+                <div class="config-item">
+                    <p>The desktop app stops its servers when you sign out of Windows. To keep SLightSFTP running in
+                    the background, starting with Windows, open <strong>Listeners → Windows service</strong> in the
+                    installed app, choose the web GUI port and click <em>Install and start service</em>.</p>
+                    <ul>
+                        <li>The service (<code>SLightSFTP Server</code> in <code>services.msc</code>) runs the same listeners,
+                            users and settings as the desktop app, plus the web GUI on the chosen port, and scheduled
+                            backups. It uses the app's <code>config</code> folder and logs to its <code>logs</code> folder.</li>
+                        <li>While it is installed the desktop app does not run listeners itself. Changes to users,
+                            passwords and folders apply to new sessions straight away; restart the service (button in the
+                            same panel) after changing listeners or server settings.</li>
+                        <li>It restarts automatically after a crash, and stops gracefully: transfers in progress get up to
+                            25 seconds to finish.</li>
+                        <li>The service is run by <a href="https://github.com/winsw/winsw">WinSW</a> (MIT), shipped with the
+                            installer. <strong>Remove the service</strong> (same panel) before uninstalling SLightSFTP.</li>
+                    </ul>
+                    <p>On Linux, run the headless server under systemd, or use the Docker image below.</p>
+<pre><code>[Unit]
+Description=SLightSFTP server
+After=network-online.target
+
+[Service]
+# from a checkout: npm ci &amp;&amp; npm run build
+ExecStart=/usr/bin/node /opt/slightsftp/dist/web-only.js
+WorkingDirectory=/var/lib/slightsftp
+Environment=WEB_PORT=3000 SHUTDOWN_GRACE_MS=20000
+User=slightsftp
+Restart=on-failure
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target</code></pre>
                 </div>
             </div>
 

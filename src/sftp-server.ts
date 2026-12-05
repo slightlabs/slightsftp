@@ -333,7 +333,7 @@ export class SFTPServer extends EventEmitter {
             return ctx.reject();
           }
 
-          const userListeners = this.db.getUserListeners(user.id!);
+          const userListeners = this.db.getEffectiveUserListeners(user.id!);
           if (!userListeners.includes(this.listener.id!)) {
             this.emit('activity', {
               listenerId: this.listener.id!,
@@ -370,7 +370,7 @@ export class SFTPServer extends EventEmitter {
                 });
 
                 authenticatedUser = user;
-                userPermissions = this.db.getPermission(user.id!, this.listener.id!);
+                userPermissions = this.db.getEffectivePermission(user.id!, this.listener.id!);
                 this.emit('activity', {
                   listenerId: this.listener.id!,
                   username: username,
@@ -413,7 +413,7 @@ export class SFTPServer extends EventEmitter {
                 });
 
                 authenticatedUser = user;
-                userPermissions = this.db.getPermission(user.id!, this.listener.id!);
+                userPermissions = this.db.getEffectivePermission(user.id!, this.listener.id!);
                 this.emit('activity', {
                   listenerId: this.listener.id!,
                   username: username,
@@ -449,7 +449,7 @@ export class SFTPServer extends EventEmitter {
 
             session.on('sftp', (accept) => {
               const sftp = accept();
-              const virtualPaths = this.db.getVirtualPaths(authenticatedUser!.id!);
+              const virtualPaths = this.db.getEffectiveVirtualPaths(authenticatedUser!.id!);
 
               // File handles opened with write access (checked in OPEN)
               const writableHandles = new Set<number>();

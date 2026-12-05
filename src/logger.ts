@@ -7,6 +7,8 @@
  *               collectors (Docker / Kubernetes logging drivers, Loki, ELK, ...)
  *   LOG_FILES   set to "false" to log to stdout only (containers); otherwise
  *               combined.log and error.log, rotated at 10 MB (5 kept), in the logs folder
+ *   SLIGHTSFTP_LOG_DIR  the logs folder (default: next to the configuration, or ./logs);
+ *               the Windows service uses it to log where the desktop app does
  *
  * Messages logged while a web request is handled carry its requestId (also
  * returned in the X-Request-Id response header) — see requestContext.
@@ -21,6 +23,7 @@ export const requestContext = new AsyncLocalStorage<{ requestId: string }>();
 
 // Get logs directory based on environment
 function getLogsDirectory(): string {
+  if (process.env.SLIGHTSFTP_LOG_DIR) return process.env.SLIGHTSFTP_LOG_DIR;
   // Try to use Electron's app if available, otherwise fall back to Node.js
   try {
     const { app } = require('electron');

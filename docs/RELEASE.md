@@ -34,13 +34,34 @@ variables → Actions*) and the release workflow signs automatically:
 
 | Secret | What it is |
 | --- | --- |
-| `WIN_CSC_LINK` | Windows code-signing certificate (.pfx), base64-encoded or an https URL |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | Windows, [Azure Trusted Signing](https://learn.microsoft.com/azure/trusted-signing/): an Entra app registration with the *Trusted Signing Certificate Profile Signer* role |
+| `AZURE_SIGNING_ENDPOINT` | The signing account's regional endpoint, e.g. `https://eus.codesigning.azure.net` |
+| `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | The Trusted Signing account and certificate profile names |
+| `AZURE_SIGNING_PUBLISHER` | The publisher name exactly as in the certificate (e.g. your validated legal name) |
+| `WIN_CSC_LINK` | Or, instead of Azure: a Windows code-signing certificate (.pfx), base64-encoded or an https URL |
 | `WIN_CSC_KEY_PASSWORD` | Its password |
 | `MAC_CSC_LINK` | Apple *Developer ID Application* certificate (.p12), base64-encoded |
 | `MAC_CSC_KEY_PASSWORD` | Its password |
 | `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | For notarization of the .dmg |
 
-The macOS build uses the hardened runtime with `build/entitlements.mac.plist`.
+Azure Trusted Signing is the cheapest way to get rid of the Windows SmartScreen warning
+(a monthly subscription, no hardware token); when its secrets are set it takes precedence
+over `WIN_CSC_LINK`. The macOS build uses the hardened runtime with
+`build/entitlements.mac.plist`; signing and notarizing needs a paid Apple Developer
+account, and is also what a Homebrew cask needs.
+
+### Windows Package Manager (winget)
+
+The package is `SLightLabs.SLightSFTP`; its manifests live in `packaging/winget/`. The
+first version has to be submitted by hand to
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) (see
+`packaging/winget/README.md`), and the Microsoft CLA signed on that pull request.
+
+After that, each release submits itself: the `winget` job in the release workflow runs
+`wingetcreate update` with the new MSI and opens the pull request. Add a `WINGET_TOKEN`
+repository secret, a classic personal access token with the `public_repo` scope from the
+account that owns your winget-pkgs fork. Without the secret the job is skipped, and it
+never runs for pre-release tags such as `v1.12.0-beta.1`.
 
 ### What every release publishes
 
@@ -64,6 +85,26 @@ cosign verify ghcr.io/slightlabs/slightsftp:1.11.0 \
 ### Manual Trigger
 
 You can also trigger builds manually from GitHub Actions tab in your repository.
+
+### Before pushing: `npm run ci:local`
+
+Runs the CI test job's checks on your machine: the lockfile check (`npm ci --ignore-scripts` in a
+temporary copy, so `node_modules` is left alone), the native ssh2 binding, the production audit,
+both type-checks and the unit tests. Add `-- --e2e` for the browser/Electron suite, `-- --ts7` for a
+TypeScript 7 type-check, or `-- --quick` to skip the unit tests.
+
+### Toolchain notes
+
+- **TypeScript 7**: `tsconfig.json` uses `module`/`moduleResolution` `node16`, which TypeScript 7
+  requires (`node10` was removed). The emitted JavaScript is identical to the old settings, and CI
+  type-checks with TypeScript 7 as well. The build stays on TypeScript 6 until ts-jest supports 7:
+  TypeScript 7 has no JavaScript compiler API. `jest.config.js` gives ts-jest its own CommonJS
+  settings.
+- **ssh2-sftp-client** (used only by tests and `tools/`) stays on 12.x. Version 13 is ESM-only,
+  and Jest 30 can load ES modules only on Node 24.9+, while CI also tests Node 22. Revisit once
+  Node 22 is dropped.
+- **tar** (dev only, in electron-builder): `npm audit` reports a high advisory that is fixed only in
+  tar 8, which broke native builds before (see commit 068381e). Production dependencies audit clean.
 
 ## 🔧 Local Building (Advanced)
 
