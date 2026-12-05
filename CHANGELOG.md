@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.13.0 — 2026-12-05
 
 ### Security
 - The web GUI sends `Strict-Transport-Security` (HSTS) when it uses a trusted certificate,
