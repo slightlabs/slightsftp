@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.12.0 — 2026-12-05
 
 ### Added
 - **Single sign-on** (OpenID Connect) for the web GUI and the file portal: Microsoft Entra ID,
