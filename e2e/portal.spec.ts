@@ -65,6 +65,8 @@ test('signs in and must choose a new password first', async () => {
   await page.fill('#newPassword', 'Pam-New-Pass-1');
   await page.fill('#confirmPassword', 'Pam-New-Pass-1');
   await page.getByRole('button', { name: 'Save and continue' }).click();
+  // the files view, not only the name: the name check alone also passes on a hidden header
+  await expect(page.locator('#filesView')).toBeVisible();
   await expect(page.locator('#who')).toHaveText('pam');
 });
 
@@ -255,6 +257,7 @@ test('turns on two-factor sign-in and then needs a code to sign in', async () =>
   await expect(page.locator('#twoFactorDialog')).toBeHidden();
 
   await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.locator('#who')).toHaveText(''); // the previous user's name is cleared
   await page.fill('#username', 'pam');
   await page.fill('#password', 'Pam-New-Pass-1');
   await page.click('#loginBtn');
@@ -263,6 +266,8 @@ test('turns on two-factor sign-in and then needs a code to sign in', async () =>
   await page.fill('#password', 'Pam-New-Pass-1');
   await page.fill('#totp', totp(secret, Date.now() + 30_000)); // next step: the setup code was consumed
   await page.click('#loginBtn');
+  // the files view, not only the name: the name check alone also passes on a hidden header
+  await expect(page.locator('#filesView')).toBeVisible();
   await expect(page.locator('#who')).toHaveText('pam');
 });
 

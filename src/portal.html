@@ -312,6 +312,7 @@
   $('logoutBtn').addEventListener('click', async () => {
     await api('POST', '/portal/api/logout').catch(() => undefined);
     state.username = '';
+    $('who').textContent = ''; // nothing of the previous user is left on the page
     show('loginView');
     $('username').focus();
   });
