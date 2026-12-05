@@ -40,6 +40,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # ssh2 silently falls back to pure-JS crypto (about half speed) when its
+      # native binding fails to compile, e.g. when an override breaks node-gyp.
+      - name: Check ssh2 native crypto binding was built
+        run: node -e "require('ssh2/lib/protocol/crypto/build/Release/sshcrypto.node'); console.log('ssh2 native crypto binding OK')"
+
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high
 
