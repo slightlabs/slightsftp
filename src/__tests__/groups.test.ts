@@ -205,6 +205,8 @@ describe('groups.ts (REST API and desktop app)', () => {
       [{ name: 'G', folders: [{ virtualPath: 'scans', localPath: '/srv' }] }, 'must start with /'],
       [{ name: 'G', folders: [{ virtualPath: '/scans', localPath: ' ' }] }, 'local path is required'],
       [{ name: 'G', folders: [{ virtualPath: '/a', localPath: '/x' }, { virtualPath: '/a/', localPath: '/y' }] }, 'listed twice'],
+      [{ name: 'G', folders: [{ virtualPath: '/a///', localPath: '/x' }, { virtualPath: '/a', localPath: '/y' }] }, 'listed twice'],
+      [{ name: 'G', folders: [{ virtualPath: '///', localPath: '/x' }, { virtualPath: '/', localPath: '/y' }] }, 'listed twice'],
       [{ name: 'G', description: 'x'.repeat(501) }, 'Description is too long'],
     ];
     for (const [input, message] of bad) expect(() => groups.createGroup(db, input)).toThrow(message);

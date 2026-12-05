@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import * as ssh2 from 'ssh2';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -281,7 +282,7 @@ export class SFTPServer extends EventEmitter {
             }
           });
         }
-        const sessionId = `sftp_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        const sessionId = `sftp_${Date.now()}_${randomBytes(6).toString('hex')}`;
         const ipAddress = (client as any)._sock?.remoteAddress || 'unknown';
         const remotePort = (client as any)._sock?.remotePort || 0;
 

@@ -56,6 +56,7 @@ describe('settings', () => {
       [{ from: 'not an address' }, /From/],
       [{ from: 'a@example.com\r\nBcc: x@evil.example' }, /Line breaks/],
       [{ to: ['ok@example.com', 'nope'] }, /"nope" is not an email address/],
+      [{ to: [`${'a'.repeat(250)}@example.com`] }, /is not an email address/], // longer than 254 characters
       [{ port: 0 }, /port/],
       [{ security: 'ssl' }, /starttls/],
       [{ events: ['upload', 'everything'] }, /Unknown event/],
@@ -63,6 +64,14 @@ describe('settings', () => {
       [{ enabled: true, host: '' }, /SMTP server/],
     ];
     for (const [input, message] of bad) expect(() => saveSmtpSettings(db, input)).toThrow(message);
+  });
+
+  test('a huge pasted address is refused at once, not after seconds of pattern matching', () => {
+    const huge = 'a@' + 'a.'.repeat(50_000) + '@'; // made the old pattern backtrack for seconds
+    const started = Date.now();
+    expect(() => saveSmtpSettings(db, { to: [huge] })).toThrow(/is not an email address/);
+    expect(() => saveSmtpSettings(db, { from: huge })).toThrow(/too long/); // From was already length-capped
+    expect(Date.now() - started).toBeLessThan(200);
   });
 });
 

@@ -84,7 +84,7 @@ export function saveAcmeSettings(db: DatabaseManager, input: Partial<AcmeSetting
   }
   if (input.email !== undefined) {
     const email = String(input.email).trim();
-    if (email && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) throw new Error('Enter a valid email address (or leave it empty)');
+    if (email && (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email))) throw new Error('Enter a valid email address (or leave it empty)');
     next.email = email;
   }
   if (input.directory !== undefined) {

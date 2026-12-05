@@ -49,7 +49,9 @@ export const SMTP_DEFAULTS: SmtpSettings = {
   events: ['alert'], usernameFilter: '', pathPrefix: '', batchSeconds: 60,
 };
 
-const EMAIL = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
+const EMAIL_PATTERN = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
+/** An email address (at most 254 characters, RFC 5321; checked first so the pattern never sees long input). */
+const EMAIL = { test: (s: string): boolean => s.length <= 254 && EMAIL_PATTERN.test(s) };
 
 export function readSmtpSettings(db: DatabaseManager): SmtpSettings {
   try {

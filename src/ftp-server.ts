@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { FtpSrv, FileSystem } from 'ftp-srv';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -87,7 +88,7 @@ export class FTPServer extends EventEmitter {
 
       this.server.on('login', async ({ connection, username, password }, resolve, reject) => {
         logger.info(`FTP login attempt: ${username}`);
-        const sessionId = `ftp_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        const sessionId = `ftp_${Date.now()}_${randomBytes(6).toString('hex')}`;
         const ipAddress = connection.ip || 'unknown';
         const remotePort = (connection as any).socket?.remotePort || 0;
 

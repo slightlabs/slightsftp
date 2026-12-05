@@ -93,7 +93,9 @@ function validateInput(db: DatabaseManager, raw: unknown, creating: boolean): Gr
       const localPath = typeof f.localPath === 'string' ? f.localPath.trim() : '';
       if (!virtualPath.startsWith('/')) throw new Error('A folder\'s virtual path must start with /');
       if (!localPath) throw new Error(`Folder ${virtualPath}: local path is required`);
-      const key = virtualPath.replace(/\/+$/, '') || '/';
+      let end = virtualPath.length;
+      while (end > 0 && virtualPath[end - 1] === '/') end--; // trailing slashes, without a backtracking regex
+      const key = virtualPath.slice(0, end) || '/';
       if (seen.has(key)) throw new Error(`Folder ${virtualPath} is listed twice`);
       seen.add(key);
       const folder: any = { virtualPath, localPath };

@@ -11,6 +11,11 @@
 - The sign-in page and the dashboard show a red "not encrypted" warning when they are opened over
   plain HTTP from another machine.
 - CodeQL code scanning runs on every push and pull request.
+- Desktop app: with debug logging on, signing in wrote the whole user record to the log,
+  including the password hash. Only the user name is logged now.
+- Email address checks refuse very long input straight away. Before, a pasted 100 kB "address"
+  in the email or Let's Encrypt settings kept the server busy for seconds (admin only).
+- SFTP and FTP session IDs use a cryptographic random number generator.
 
 ### Fixed
 - Portal: signing out now clears the user's name from the page.

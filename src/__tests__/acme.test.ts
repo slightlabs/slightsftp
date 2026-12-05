@@ -79,6 +79,7 @@ describe('settings', () => {
       [{ domains: ['10.0.0.1'] }, /not a domain name/],
       [{ domains: ['localhost'] }, /not a domain name/],
       [{ email: 'not-an-email' }, /valid email/],
+      [{ email: 'a@' + 'a.'.repeat(50_000) + '@' }, /valid email/], // refused by length, without backtracking
       [{ directory: 'http://insecure.example/dir' }, /https/],
       [{ directory: 'nonsense' }, /production/],
       [{ httpPort: 70000 }, /between 0 and 65535/],

@@ -975,7 +975,6 @@ function setupIpcHandlers(): void {
   // Get authenticated user info
   handle('get-authenticated-user', async () => {
     logger.debug('IPC: get-authenticated-user called');
-    logger.debug('authenticatedUser:', authenticatedUser);
     const result = authenticatedUser ? { 
       username: authenticatedUser.username, 
       id: authenticatedUser.id,
