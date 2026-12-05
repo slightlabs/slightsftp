@@ -307,8 +307,22 @@ function buildPanelNav(panelId) {
 }
 
 // Initialize on page load
+/** Whether a host name is this machine (an unencrypted page from here is not on the network). */
+function isLoopbackHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\./.test(h);
+}
+
+/** Warn when the web GUI is used over plain HTTP from another machine. */
+function showHttpWarning() {
+  const banner = document.getElementById('httpWarning');
+  if (!banner) return;
+  banner.hidden = !(isWebGuiMode() && window.location.protocol === 'http:' && !isLoopbackHost(window.location.hostname));
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   enableCheckboxLabels(document);
+  showHttpWarning();
   buildPanelNav('security');
   const guiBox = document.querySelector('#editUserForm [name="guiEnabled"]');
   if (guiBox) guiBox.addEventListener('change', syncGuiRoleField);
@@ -504,6 +518,7 @@ async function editWebGUIListener(id) {
     // Set the current port in the form
     portInput.value = currentPort;
     document.getElementById('webServerHttps').checked = !!status.https;
+    document.getElementById('webServerBind').value = (await ipcRenderer.invoke('get-setting', 'webBindAddress')) || '';
     
     // Focus and select the text after a short delay to ensure modal is visible
     setTimeout(() => {
@@ -2704,6 +2719,7 @@ document.getElementById('editWebPortForm').addEventListener('submit', async (e) 
   
   try {
     await ipcRenderer.invoke('set-setting', 'webHttps', document.getElementById('webServerHttps').checked ? 'true' : 'false');
+    await ipcRenderer.invoke('set-setting', 'webBindAddress', document.getElementById('webServerBind').value.trim());
     const status = await ipcRenderer.invoke('get-web-server-status');
     
     // If web server is running, stop it first

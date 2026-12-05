@@ -572,6 +572,12 @@
       </div>
 
       <div class="content">
+        <!-- shown when this page was opened over plain HTTP from another machine (renderer.js) -->
+        <div id="httpWarning" hidden style="background: #fdecea; border-left: 4px solid #c62828; padding: 10px 14px; margin-bottom: 16px; border-radius: 4px; color: #7f1d1d;">
+          ⚠️ <strong>This connection is not encrypted.</strong> Passwords and files sent to this page can be read on the network.
+          Turn on HTTPS under <em>Listeners → Web GUI Server</em> (and get a free certificate under <em>Security → Certificate</em>),
+          or reach it through a reverse proxy or VPN.
+        </div>
         <!-- Dashboard Panel -->
         <div id="updateBanner" style="display: none; background: #e3f2fd; border-left: 4px solid #3498db; padding: 10px 14px; margin-bottom: 16px; border-radius: 4px;">
           🎉 <strong>SLightSFTP <span id="updateVersion"></span></strong> is available (you have <span id="updateCurrent"></span>).
@@ -1236,6 +1242,12 @@
         <div class="form-group checkbox-group">
           <input type="checkbox" id="webServerHttps" name="https">
           <label for="webServerHttps">Use HTTPS (a self-signed certificate is created automatically)</label>
+        </div>
+        <div class="form-group">
+          <label for="webServerBind">Listen on address</label>
+          <input type="text" id="webServerBind" name="bind" placeholder="every address" autocomplete="off">
+          <small style="color: #666; display: block; margin-top: 5px;">Leave empty to accept connections on every network address.
+            <code>127.0.0.1</code> allows only this computer, for example behind a reverse proxy. Not in Docker: the container needs every address.</small>
         </div>
 
         <div style="background: #e3f2fd; padding: 10px; border-radius: 4px; margin-bottom: 15px;">

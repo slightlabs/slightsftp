@@ -85,7 +85,10 @@ under `/files`. Configuration, keys and the recycle bin are kept in the `/data` 
 For FTP, also publish port 2121 and the passive range `30000-30009`, and set
 `FTP_PASV_URL` to the server's public address. Behind a reverse proxy (nginx, Caddy,
 Traefik), set `TRUST_PROXY` to the proxy's address or range (e.g. `TRUST_PROXY=172.16.0.0/12`)
-so brute-force protection sees real client addresses. See `docker-compose.yml`.
+so brute-force protection sees real client addresses. Outside Docker, `WEB_HOST=127.0.0.1`
+(or *Listen on address* in the web GUI server settings) keeps the web GUI reachable only through
+the proxy. See `docker-compose.yml` and the
+[production checklist](https://slightsftp.download/operations.html#production-checklist).
 
 Scheduled backups (*Security → Backup & Restore*) go to `/data/backups` by default; mount
 another volume (e.g. `-v /mnt/backup/slightsftp:/backups`) and set the folder to `/backups`

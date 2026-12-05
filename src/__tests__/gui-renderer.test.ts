@@ -654,23 +654,30 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
     beforeAll(() => openPanel('listeners'));
     const webCard = () => $$('#listeners-list .listener-card').find(c => c.querySelector('h3')!.textContent === 'Web GUI Server')!;
 
+    test('the "not encrypted" banner is not shown in the desktop app', () => {
+      expect($('#httpWarning').hidden).toBe(true);
+    });
+
     test('a plain-HTTP web server shows the security warning', () => {
       expect(webCard().textContent).toContain('passwords travel unencrypted');
     });
 
-    test('Edit with "Use HTTPS" saves the setting and restarts on the new port', async () => {
+    test('Edit with "Use HTTPS" and a listen address saves both and restarts on the new port', async () => {
+      model.settings.webBindAddress = '10.0.0.5';
       buttonByText(webCard(), 'Edit').click();
       await flush();
       jest.advanceTimersByTime(200);
       expect($('#editWebPortModal').classList.contains('active')).toBe(true);
       expect($<HTMLInputElement>('#webServerHttps').checked).toBe(false);
+      expect($<HTMLInputElement>('#webServerBind').value).toBe('10.0.0.5'); // pre-filled from the setting
 
       $<HTMLInputElement>('#webServerHttps').checked = true;
+      $<HTMLInputElement>('#webServerBind').value = ' 127.0.0.1 ';
       $<HTMLInputElement>('#webServerPort').value = '3443';
       backend['start-web-server'] = (port?: number) => { model.webRunning = true; return { success: true, port, https: true, url: `https://localhost:${port}` }; };
       await submit($<HTMLFormElement>('#editWebPortForm'));
 
-      expect(lastCall('set-setting')).toEqual(['webHttps', 'true']);
+      expect(calls('set-setting').slice(-2)).toEqual([['webHttps', 'true'], ['webBindAddress', '127.0.0.1']]);
       expect(calls('stop-web-server').length).toBeGreaterThan(0);
       expect(lastCall('start-web-server')).toEqual([3443]);
       expect((window.alert as jest.Mock).mock.calls.at(-1)[0]).toContain('https://localhost:3443');

@@ -7,7 +7,7 @@
  * returned by the generic read endpoints.
  */
 
-import { cleanTrustProxy } from './http-security';
+import { cleanBindAddress, cleanTrustProxy } from './http-security';
 
 /** Never sent to a client by the generic settings endpoints. */
 export const SECRET_SETTINGS: ReadonlySet<string> = new Set(['ldapBindPassword', 'backupPassphrase', 'smtpPassword', 'oidcClientSecret']);
@@ -24,6 +24,7 @@ export const WRITABLE_SETTINGS: ReadonlySet<string> = new Set([
   'sshAlgorithms',
   'tlsMinVersion',
   'webdavEnabled',
+  'webBindAddress',
 ]);
 
 export function isWritableSetting(key: string): boolean {
@@ -57,6 +58,8 @@ export function validateSetting(key: string, value: string): string | null {
       return value === 'TLSv1.2' || value === 'TLSv1.3' ? null : 'The minimum TLS version must be "TLSv1.2" or "TLSv1.3"';
     case 'trustProxy':
       try { cleanTrustProxy(value); return null; } catch (err: any) { return err.message; }
+    case 'webBindAddress':
+      try { cleanBindAddress(value); return null; } catch (err: any) { return err.message; }
     case 'webHttps':
     case 'webdavEnabled':
     case 'setupComplete':

@@ -151,6 +151,16 @@
             transition: transform 0.2s, box-shadow 0.2s;
         }
 
+        .http-warning {
+            background: #fdecea;
+            color: #7f1d1d;
+            border-left: 4px solid #c62828;
+            padding: 10px 12px;
+            border-radius: 4px;
+            font-size: 13px;
+            margin-bottom: 16px;
+        }
+
         .btn-sso {
             display: block;
             box-sizing: border-box;
@@ -220,6 +230,7 @@
         </div>
 
         <div id="errorMessage" class="error-message"></div>
+        <div id="httpWarning" class="http-warning" hidden>⚠️ This connection is not encrypted: your password can be read on the network. Ask your administrator to turn on HTTPS.</div>
 
         <form id="loginForm">
             <div class="form-group">
@@ -296,6 +307,13 @@
             if (!keep) setTimeout(() => {
                 errorMessage.classList.remove('show');
             }, 3000);
+        }
+
+        // Plain HTTP from another machine: the password would cross the network unencrypted
+        if (!(window.api && window.api.desktop) && window.location.protocol === 'http:') {
+            const h = window.location.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+            const local = h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\./.test(h);
+            document.getElementById('httpWarning').hidden = local;
         }
 
         // Single sign-on (browser only): a button when it is set up, and the reason when it failed

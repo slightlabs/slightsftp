@@ -92,7 +92,10 @@ function startServer(): void {
         onIssued: cert => { webServerRef?.updateCertificate(cert); serverManager.updateCertificate(cert); },
         log: (action, detail, success) => db.logActivity({ listenerId: null, username: 'system', action, path: detail, success }),
       });
-      const webServer = new WebServer(db, serverManager, WEB_PORT, { tls, webhooks, syslog, acme, email });
+      // WEB_HOST (or the webBindAddress setting): listen on one address only, e.g. 127.0.0.1
+      // behind a reverse proxy. Not inside Docker: the container needs every address.
+      const host = process.env.WEB_HOST ?? db.getSetting('webBindAddress') ?? '';
+      const webServer = new WebServer(db, serverManager, WEB_PORT, { tls, webhooks, syslog, acme, email, host });
       webServerRef = webServer;
       acme.start();
       const backups = new BackupScheduler(db, require('../package.json').version);

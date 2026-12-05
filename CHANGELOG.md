@@ -2,7 +2,18 @@
 
 ## Unreleased
 
+### Security
+- The web GUI sends `Strict-Transport-Security` (HSTS) when it uses a trusted certificate,
+  for example from Let's Encrypt. It turns on as soon as a renewed certificate arrives, without a
+  restart. The self-signed certificate doesn't send it, so browsers still let you past their warning.
+- New *Listen on address* setting for the web GUI server (`WEB_HOST` for the headless server),
+  for example `127.0.0.1` behind a reverse proxy on the same machine.
+- The sign-in page and the dashboard show a red "not encrypted" warning when they are opened over
+  plain HTTP from another machine.
+- CodeQL code scanning runs on every push and pull request.
+
 ### Fixed
+- Portal: signing out now clears the user's name from the page.
 - Admin GUI: checkboxes placed inside their label rendered as a full-width box on a line of
   their own. This affected "Enable single sign-on", "Send email notifications", the Let's
   Encrypt and scheduled-backup switches, and the terms checkbox.

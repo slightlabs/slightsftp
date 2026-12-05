@@ -545,7 +545,7 @@ async function createWebServer(port: number): Promise<WebServer> {
       keyPath: db.getSetting('tlsKeyPath')
     });
   }
-  const server = new WebServer(db, serverManager, port, { tls, webhooks, syslog, acme: acmeManager, email: emailNotifier });
+  const server = new WebServer(db, serverManager, port, { tls, webhooks, syslog, acme: acmeManager, email: emailNotifier, host: db.getSetting('webBindAddress') || '' });
   await server.start();
   return server;
 }

@@ -6,6 +6,8 @@
  */
 import type { NextFunction, Request, Response } from 'express';
 import type * as http from 'http';
+import * as crypto from 'crypto';
+import * as net from 'net';
 import proxyaddr from 'proxy-addr';
 import { parseCidrList } from './login-guard';
 
@@ -72,6 +74,41 @@ export function securityHeaders(_req: Request, res: Response, next: NextFunction
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
+}
+
+/**
+ * HSTS: browsers then refuse plain HTTP for this host for 180 days. Only sent
+ * with a certificate browsers can trust: with the self-signed certificate,
+ * HSTS would also take away the "proceed anyway" button on its warning,
+ * locking administrators out. (Behind a reverse proxy, the proxy sets it.)
+ */
+export const HSTS_HEADER = 'max-age=15552000';
+
+/** Whether a PEM certificate (the first in a chain) is self-signed; unreadable counts as self-signed. */
+export function isSelfSigned(certPem: string): boolean {
+  try {
+    const cert = new crypto.X509Certificate(certPem);
+    return cert.issuer === cert.subject && cert.verify(cert.publicKey);
+  } catch {
+    return true;
+  }
+}
+
+/** Should responses carry HSTS for this TLS certificate (none: plain HTTP)? */
+export function shouldSendHsts(tls: { cert: string } | undefined): boolean {
+  return !!tls && !isSelfSigned(tls.cert);
+}
+
+/**
+ * Validate the web server's listen address: '' (every interface) or an IPv4 /
+ * IPv6 address of this machine, e.g. 127.0.0.1 behind a reverse proxy.
+ * Returns the cleaned value or throws.
+ */
+export function cleanBindAddress(value: unknown): string {
+  const text = String(value ?? '').trim().replace(/^\[(.*)\]$/, '$1');
+  if (!text) return '';
+  if (!net.isIP(text)) throw new Error(`"${text}" is not an IP address (leave it empty to listen on every address, or use e.g. 127.0.0.1)`);
+  return text;
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);

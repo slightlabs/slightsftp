@@ -155,6 +155,32 @@ location / {
                             brute-force bans and IP allow-lists see real client addresses. Without it,
                             <code>X-Forwarded-For</code> is ignored.</li>
                         <li>The proxy's <code>X-Request-Id</code> is kept and appears in the server's log lines.</li>
+                        <li>When the proxy runs on the same machine, make the web GUI listen on <code>127.0.0.1</code> only
+                            (<em>Listeners → Web GUI Server → Edit → Listen on address</em>, or <code>WEB_HOST=127.0.0.1</code>
+                            for the headless server), so nobody can go around the proxy. Not inside Docker: the container
+                            needs every address; publish the port as <code>-p 127.0.0.1:3000:3000</code> instead.</li>
+                    </ul>
+                </div>
+            </div>
+
+            <div class="config-section" id="production-checklist">
+                <h2>Production checklist</h2>
+                <div class="config-item">
+                    <ul>
+                        <li><strong>HTTPS only.</strong> Turn on HTTPS for the web GUI and get a Let's Encrypt certificate
+                            (<em>Security → Certificate</em>), or put a reverse proxy in front. Over plain HTTP from another
+                            machine, the sign-in page and the dashboard show a red "not encrypted" warning.</li>
+                        <li>With a trusted certificate (Let's Encrypt or your own CA-issued one) the server sends
+                            <code>Strict-Transport-Security</code>, so browsers refuse plain HTTP for it. The self-signed certificate
+                            doesn't send it, so browsers still offer to continue past their warning.</li>
+                        <li><strong>Keep the admin GUI off the internet</strong> where you can: reach it over a VPN, behind a reverse proxy
+                            with its own sign-in, or limit it to <code>127.0.0.1</code>. Publish only the SFTP / FTPS ports and the portal.</li>
+                        <li>Two-factor sign-in, or single sign-on with your provider's MFA, for every administrator. Give read-only
+                            roles to people who only need to look.</li>
+                        <li>SFTP: keep <em>SSH algorithms</em> on <em>Modern</em>. Prefer SSH keys over passwords for partners.</li>
+                        <li>Scheduled, passphrase-protected backups to another disk or machine. Test a restore once.</li>
+                        <li>Email alerts for a failed listener, a failed backup and a failed certificate renewal.</li>
+                        <li>Update promptly: watch the GitHub releases for security fixes.</li>
                     </ul>
                 </div>
             </div>

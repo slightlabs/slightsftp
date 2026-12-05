@@ -35,7 +35,7 @@ import { isDirectoryUser, verifyUserPassword } from './credentials';
 import { publicLdapSettings, readLdapSettings, saveLdapSettings, testLdap } from './ldap-auth';
 import { cloudTarget, deleteConnection, listConnectionsForAdmin, saveConnection, sendCloudFile, testConnectionInput } from './cloud-storage';
 import { publicSettings, SECRET_SETTINGS, validateSetting } from './settings-policy';
-import { cleanTrustProxy, clientAddress, sameOriginOnly, securityHeaders, trustFunction } from './http-security';
+import { HSTS_HEADER, cleanBindAddress, cleanTrustProxy, clientAddress, sameOriginOnly, securityHeaders, shouldSendHsts, trustFunction } from './http-security';
 import { assertAdminRemains, guiRoleFrom, isReadOnly, READ_ONLY_ERROR, viewerMayCallApi } from './gui-roles';
 import { timingDummyHash, verifyPasswordHashAsync } from './password';
 import * as groups from './groups';
@@ -118,6 +118,8 @@ export interface WebServerOptions {
   acme?: AcmeManager;
   /** the app's email notifier (used for "send test email") */
   email?: EmailNotifier;
+  /** listen on this address only (e.g. 127.0.0.1 behind a reverse proxy); default: every address */
+  host?: string;
 }
 
 export class WebServer {
@@ -130,6 +132,9 @@ export class WebServer {
   readonly metrics: Metrics;
   private port: number;
   private tls?: { key: string; cert: string };
+  private host?: string;
+  /** HSTS only with a trusted (not self-signed) certificate, see http-security.ts */
+  private hsts = false;
   private webhooks?: WebhookDispatcher;
   private syslog?: SyslogForwarder;
   private acme?: AcmeManager;
@@ -144,6 +149,8 @@ export class WebServer {
     this.serverManager = serverManager;
     this.port = port;
     this.tls = options.tls;
+    this.host = options.host ? cleanBindAddress(options.host) : undefined;
+    this.hsts = shouldSendHsts(this.tls);
     this.webhooks = options.webhooks;
     this.syslog = options.syslog;
     this.acme = options.acme;
@@ -236,6 +243,10 @@ export class WebServer {
     });
     this.app.use(requestLogging);
     this.app.use(securityHeaders);
+    this.app.use((_req: Request, res: Response, next: NextFunction) => {
+      if (this.hsts) res.setHeader('Strict-Transport-Security', HSTS_HEADER);
+      next();
+    });
     // no cross-site form posts or fetches against cookie sessions (admin, portal, share links)
     this.app.use(sameOriginOnly);
     // WebDAV reads request bodies itself (file contents), so it comes before the body parsers
@@ -2320,7 +2331,7 @@ export class WebServer {
         reject(err);
       };
       this.server.once('error', onError);
-      this.server.listen(this.port, () => {
+      this.server.listen(this.port, this.host, () => {
         this.server.off('error', onError);
         logger.info(`🌐 Web GUI server started on ${this.getUrl()}`);
         resolve();
@@ -2337,6 +2348,7 @@ export class WebServer {
     if (!this.tls || !(this.server instanceof https.Server)) return false;
     this.tls = tls;
     this.server.setSecureContext({ key: tls.key, cert: tls.cert, ...tlsServerOptions(this.db) });
+    this.hsts = shouldSendHsts(tls); // e.g. Let's Encrypt replacing the self-signed certificate
     return true;
   }
 
@@ -2344,8 +2356,14 @@ export class WebServer {
     return !!this.tls;
   }
 
-  getUrl(host = 'localhost'): string {
-    return `${this.isHttps() ? 'https' : 'http'}://${host}:${this.port}`;
+  getUrl(host?: string): string {
+    const name = host || (this.host && !['0.0.0.0', '::'].includes(this.host) ? this.host : 'localhost');
+    return `${this.isHttps() ? 'https' : 'http'}://${name.includes(':') ? `[${name}]` : name}:${this.port}`;
+  }
+
+  /** whether responses carry HSTS (HTTPS with a trusted certificate) */
+  sendsHsts(): boolean {
+    return this.hsts;
   }
 
   getApp(): express.Application {
