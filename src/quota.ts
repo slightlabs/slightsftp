@@ -1,7 +1,7 @@
 /**
  * Per-user storage quotas. A user's usage is the total size of the files in
  * the folders their virtual paths map to (each folder counted once), local or
- * in cloud storage.
+ * in cloud storage, plus their files in the recycle bin.
  * Usage is measured once, then kept as a running figure: uploads adjust it as
  * they land, and once it is older than CACHE_MS the next upload refreshes it
  * in the background instead of waiting for a full walk of the user's folders.
@@ -168,10 +168,15 @@ export class QuotaManager {
       try {
         used += await getBackend(this.db, target.connectionId).usage(target.prefix);
       } catch {
-        // an unreachable bucket counts as empty rather than blocking every upload
-      }
-    }
-    return used;
+            // an unreachable bucket counts as empty rather than blocking every upload
+          }
+        }
+        // Their files in the recycle bin still take disk space until purged: without
+        // this, uploading and deleting in a loop filled the server's disk past any quota
+        try {
+          for (const item of this.db.listTrashItems(user.username)) used += item.size || 0;
+        } catch { /* no recycle bin table (test doubles) */ }
+        return used;
   }
 
   /** Throws QuotaExceededError when adding `bytes` would go over the user's quota. */

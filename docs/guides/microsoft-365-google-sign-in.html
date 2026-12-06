@@ -73,7 +73,9 @@
                         <li><strong>Username from claim:</strong> <code>preferred_username</code>, which is the user's sign-in name, such as
                             <code>alice@contoso.com</code></li>
                         <li>Tick <strong>Ignore the domain</strong> if the SLightSFTP user is called <code>alice</code> rather than
-                            <code>alice@contoso.com</code>.</li>
+                            <code>alice@contoso.com</code>, and list your domains under <strong>Allowed domains</strong>
+                            (e.g. <code>contoso.com</code>). Addresses from any other domain are refused, so a guest
+                            <code>alice@gmail.com</code> can't sign in as your <code>alice</code>.</li>
                     </ul>
                 </li>
                 <li>Tick <em>Enable single sign-on</em>, set a button label such as <em>Sign in with Microsoft</em>, and click <em>Save</em>.</li>
@@ -90,7 +92,8 @@
                     <ul>
                         <li><strong>Issuer URL:</strong> <code>https://accounts.google.com</code></li>
                         <li><strong>Username from claim:</strong> <code>email</code> (only verified addresses are accepted), and tick
-                            <strong>Ignore the domain</strong> if your SLightSFTP usernames don't include it.</li>
+                            <strong>Ignore the domain</strong> if your SLightSFTP usernames don't include it. Then list your
+                            Workspace domains under <strong>Allowed domains</strong>.</li>
                     </ul>
                 </li>
                 <li>Enable single sign-on and save.</li>

@@ -22,7 +22,7 @@ import { pipeline } from 'stream/promises';
 import express, { Request, Response } from 'express';
 import { DatabaseManager } from './database';
 import { User, VirtualPath } from './types';
-import { resolveUserPath, virtualFolderChildren, vpAllows } from './path-utils';
+import { resolveUserPathAsync, statListedEntry, virtualFolderChildren, vpAllows } from './path-utils';
 import { CloudTarget, cloudPath, cloudTarget, parseCloudPath, receiveCloudFile } from './cloud-storage';
 import { getLoginGuard, userIpAllowed } from './login-guard';
 import { verifyUserPassword, isDirectoryUser } from './credentials';
@@ -125,11 +125,12 @@ async function listT(t: Target): Promise<Entry[]> {
     return (await t.cloud.backend.list(t.cloud.key)).map(e => ({ name: e.name, isDir: e.isDir, size: e.isDir ? 0 : e.size, mtime: e.mtime || new Date(0) }));
   }
   const out: Entry[] = [];
+  const root = path.resolve(t.vp.localPath);
   for (const name of await fs.promises.readdir(t.localPath)) {
-    try {
-      const st = await fs.promises.stat(path.join(t.localPath, name));
-      out.push({ name, isDir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: st.mtime });
-    } catch { /* vanished or unreadable */ }
+    // vanished entries and links that lead out of the mapped folder are left out, so
+    // listings never show them and recursive DELETE / COPY never walk through them
+    const st = await statListedEntry(root, path.join(t.localPath, name));
+    if (st) out.push({ name, isDir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: st.mtime });
   }
   return out;
 }
@@ -260,11 +261,11 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
   }
 
   /** A path in the user's mappings, or a folder that only leads to mappings ("virtual"). */
-  function locate(user: User, virtual: string): { kind: 'virtual'; children: string[] } | { kind: 'target'; t: Target } | null {
+  async function locate(user: User, virtual: string): Promise<{ kind: 'virtual'; children: string[] } | { kind: 'target'; t: Target } | null> {
     const vps = db.getEffectiveVirtualPaths(user.id!);
     const children = virtualFolderChildren(vps, virtual);
     if (children) return { kind: 'virtual', children };
-    const resolved = resolveUserPath(vps, virtual);
+    const resolved = await resolveUserPathAsync(vps, virtual);
     if (!resolved) return virtual === '/' ? { kind: 'virtual', children: [] } : null; // no folders yet: an empty drive
 
     return { kind: 'target', t: { virtual, vp: resolved.virtualPath, localPath: resolved.localPath, cloud: cloudTarget(db, resolved.localPath) } };
@@ -274,8 +275,8 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
   const need = (t: Target, perm: Perm, at?: string) => {
     if (!can(t, perm, at)) throw new DavError(403, 'Permission denied');
   };
-  function requireTarget(user: User, virtual: string): Target {
-    const found = locate(user, virtual);
+  async function requireTarget(user: User, virtual: string): Promise<Target> {
+    const found = await locate(user, virtual);
     if (!found) throw new DavError(404, 'Not found');
     if (found.kind === 'virtual') throw new DavError(403, 'This folder is read-only');
     return found.t;
@@ -295,7 +296,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
 
   async function propfind(user: User, virtual: string, req: Request, res: Response): Promise<void> {
     const depth = String(req.headers.depth ?? 'infinity');
-    const found = locate(user, virtual);
+    const found = await locate(user, virtual);
     if (!found) throw new DavError(404, 'Not found');
     const responses: string[] = [];
     if (found.kind === 'virtual') {
@@ -303,7 +304,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
       if (depth !== '0') {
         for (const name of found.children) {
           const child = path.posix.join(virtual, name);
-          const sub = locate(user, child);
+          const sub = await locate(user, child);
           const e = sub?.kind === 'target' ? await statT(sub.t).catch(() => null) : null;
           responses.push(propResponse(child, e ? { ...e, name } : { name, isDir: true, size: 0, mtime: new Date(0) }));
         }
@@ -325,7 +326,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
 
   // ── GET / HEAD ──
   async function get(user: User, virtual: string, req: Request, res: Response, head: boolean): Promise<void> {
-    const found = locate(user, virtual);
+    const found = await locate(user, virtual);
     if (!found) throw new DavError(404, 'Not found');
     if (found.kind === 'virtual' || (await statT(found.t))?.isDir) {
       // a folder in a browser: a plain list of links
@@ -374,7 +375,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
 
   // ── PUT ──
   async function put(user: User, virtual: string, req: Request, res: Response): Promise<void> {
-    const t = requireTarget(user, virtual);
+    const t = await requireTarget(user, virtual);
     need(t, 'canWrite');
     if (isMappingRoot(t)) throw new DavError(405, 'Cannot replace a shared folder');
     const parent = await statT(parentT(t));
@@ -407,21 +408,32 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
   // ── DELETE ──
   async function removeTree(user: User, t: Target): Promise<void> {
     need(t, 'canDelete');
+    if (!t.cloud) {
+      // lstat: a symlink is removed itself, never walked into (its target may be
+      // another folder of the user's, or somewhere they were never given)
+      const st = await fs.promises.lstat(t.localPath).catch(() => null);
+      if (!st) throw new DavError(404, 'Not found');
+      if (!st.isDirectory()) {
+        await deleteFileAsync(db, user.username, t.virtual, t.localPath);
+        return;
+      }
+      // every entry, not the listing: that hides links leading outside, which must still go
+      for (const name of await fs.promises.readdir(t.localPath)) await removeTree(user, childT(t, name));
+      await fs.promises.rmdir(t.localPath);
+      return;
+    }
     const e = await statT(t);
     if (!e) throw new DavError(404, 'Not found');
     if (e.isDir) {
       for (const c of await listT(t)) await removeTree(user, childT(t, c.name));
-      if (t.cloud) await t.cloud.backend.rmdir(t.cloud.key);
-      else await fs.promises.rmdir(t.localPath);
-    } else if (t.cloud) {
-      await t.cloud.backend.remove(t.cloud.key); // cloud files are deleted directly (no recycle bin)
+      await t.cloud.backend.rmdir(t.cloud.key);
     } else {
-      await deleteFileAsync(db, user.username, t.virtual, t.localPath);
+      await t.cloud.backend.remove(t.cloud.key); // cloud files are deleted directly (no recycle bin)
     }
   }
 
   async function del(user: User, virtual: string, res: Response): Promise<void> {
-    const t = requireTarget(user, virtual);
+    const t = await requireTarget(user, virtual);
     if (isMappingRoot(t)) throw new DavError(403, 'Cannot delete a shared folder');
     await removeTree(user, t);
     getQuotaManager(db).invalidate(user.username);
@@ -432,7 +444,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
   // ── MKCOL ──
   async function mkcol(user: User, virtual: string, req: Request, res: Response): Promise<void> {
     if (Number(req.headers['content-length'] || 0) > 0 || req.headers['transfer-encoding']) throw new DavError(415, 'MKCOL with a body is not supported');
-    const t = requireTarget(user, virtual);
+    const t = await requireTarget(user, virtual);
     need(t, 'canCreateDir');
     if (await statT(t)) throw new DavError(405, 'Already exists');
     if (!(await statT(parentT(t)))?.isDir) throw new DavError(409, 'The parent folder does not exist');
@@ -468,9 +480,9 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
   }
 
   async function copyOrMove(user: User, virtual: string, req: Request, res: Response, move: boolean): Promise<void> {
-    const from = requireTarget(user, virtual);
+    const from = await requireTarget(user, virtual);
     const toVirtual = destination(req);
-    const to = requireTarget(user, toVirtual);
+    const to = await requireTarget(user, toVirtual);
     if (toVirtual === virtual) throw new DavError(403, 'Source and destination are the same');
     if (toVirtual.startsWith(`${virtual}/`)) throw new DavError(409, 'Cannot copy or move a folder into itself');
     if (!(await statT(from))) throw new DavError(404, 'Not found');
@@ -483,9 +495,14 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
       need(from, 'canRename');
       need(to, 'canRename');
     }
+    const sameStorage = (!from.cloud && !to.cloud) || (from.cloud && to.cloud && from.cloud.connectionId === to.cloud.connectionId);
+    if (!move || !sameStorage) {
+      // a copy reads the source and creates the destination: refuse before anything is replaced
+      need(from, 'canRead');
+      need(to, (await statT(from))!.isDir ? 'canCreateDir' : 'canWrite');
+    }
     if (existing) await removeTree(user, to); // needs Delete there; files go to the recycle bin
 
-    const sameStorage = (!from.cloud && !to.cloud) || (from.cloud && to.cloud && from.cloud.connectionId === to.cloud.connectionId);
     if (move && sameStorage) {
       if (from.cloud) await from.cloud.backend.rename(from.cloud.key, to.cloud!.key);
       else await fs.promises.rename(from.localPath, to.localPath);
@@ -500,7 +517,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
 
   // ── LOCK / UNLOCK / PROPPATCH: what Windows and macOS need to write ──
   async function lock(user: User, virtual: string, req: Request, res: Response): Promise<void> {
-    const found = locate(user, virtual);
+    const found = await locate(user, virtual);
     if (!found) throw new DavError(404, 'Not found');
     if (found.kind === 'target') {
       const t = found.t;
@@ -586,7 +603,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
         case 'MOVE': await copyOrMove(user, virtual, req, res, true); return;
         case 'LOCK': await lock(user, virtual, req, res); return;
         case 'UNLOCK': res.status(204).end(); return;
-        case 'PROPPATCH': requireTarget(user, virtual); proppatch(virtual, req, res); return;
+        case 'PROPPATCH': await requireTarget(user, virtual); proppatch(virtual, req, res); return;
         default: res.setHeader('Allow', ALLOW); res.status(405).end();
       }
     } catch (err) {

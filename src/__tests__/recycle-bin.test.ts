@@ -200,12 +200,17 @@ describe('deletes over every protocol land in the recycle bin', () => {
     await otherAgent.delete(`/portal/api/trash/${item.id}`).expect(404);
   });
 
-  test('deleted files no longer count against the quota', async () => {
+  test('deleted files count against the quota until purged from the recycle bin', async () => {
     fs.writeFileSync(path.join(root, 'big.bin'), Buffer.alloc(40_000));
     getQuotaManager(db).invalidate();
     await portal.put('/portal/api/upload').query({ path: '/more.bin' }).set('Content-Type', 'application/octet-stream').send(Buffer.alloc(20_000)).expect(413);
     await portal.delete('/portal/api/file').query({ path: '/big.bin' }).expect(200);
+    // still in the bin: still taking disk space
+    await portal.put('/portal/api/upload').query({ path: '/more.bin' }).set('Content-Type', 'application/octet-stream').send(Buffer.alloc(20_000)).expect(413);
+    const [item] = db.listTrashItems('del').filter(i => i.virtualPath === '/big.bin');
+    await portal.delete(`/portal/api/trash/${item.id}`).expect(200);
     await portal.put('/portal/api/upload').query({ path: '/more.bin' }).set('Content-Type', 'application/octet-stream').send(Buffer.alloc(20_000)).expect(201);
+    await portal.delete('/portal/api/file').query({ path: '/more.bin' }).expect(200); // back in the bin
   });
 
   test('admin API: list, restore, purge, empty, settings', async () => {

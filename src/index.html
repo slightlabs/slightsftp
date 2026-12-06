@@ -868,6 +868,11 @@
               </div>
               <div class="form-group checkbox-group"><input type="checkbox" name="stripDomain" id="oidcStrip"><label for="oidcStrip">Ignore the domain (alice@contoso.com signs in as alice)</label></div>
               <div class="form-group">
+                <label for="oidcDomains">Allowed domains (needed to ignore the domain)</label>
+                <input type="text" id="oidcDomains" name="domains" placeholder="contoso.com, contoso.co.uk">
+                <small style="color: #666;">Only addresses in these domains lose their domain. Others are refused, so alice@gmail.com can never sign in as alice.</small>
+              </div>
+              <div class="form-group">
                 <label>Use it for</label>
                 <div class="permissions-grid">
                   <div class="checkbox-group"><input type="checkbox" name="gui" id="oidcGui"><label for="oidcGui">Web GUI</label></div>

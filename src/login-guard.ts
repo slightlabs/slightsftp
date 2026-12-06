@@ -72,8 +72,12 @@ export function ipInList(ip: string, list: net.BlockList): boolean {
   return false;
 }
 
+/** Addresses with recent failures kept in memory at most. */
+export const MAX_TRACKED_ADDRESSES = 10_000;
+
 export class LoginGuard {
   private failures = new Map<string, number[]>();
+  private lastSweep = 0;
 
   constructor(private db: DatabaseManager) {}
 
@@ -119,7 +123,9 @@ export class LoginGuard {
     const windowStart = now - s.windowMinutes * 60_000;
     const recent = (this.failures.get(value) || []).filter(t => t > windowStart);
     recent.push(now);
+    this.failures.delete(value); // re-inserted last: the map stays in order of last failure
     this.failures.set(value, recent);
+    this.prune(windowStart);
 
     if (recent.length < s.maxFailures || this.isBanned(value)) return false;
 
@@ -129,6 +135,31 @@ export class LoginGuard {
     this.failures.delete(value);
     this.db.logActivity({ listenerId: null, username: username || 'unknown', action: 'IP_BANNED', path: `${value} until ${expiresAt}: ${reason}`, success: false });
     return true;
+  }
+
+  /**
+   * Forget addresses whose failures all left the window, and keep the map
+   * bounded: an attacker with many addresses (IPv6) must not grow it forever.
+   */
+  private prune(windowStart: number): void {
+    if (this.failures.size <= MAX_TRACKED_ADDRESSES / 2) return;
+    // a full sweep at most once a minute, so a flood of failures does not rescan the map each time
+    if (Date.now() - this.lastSweep >= 60_000) {
+      this.lastSweep = Date.now();
+      for (const [ip, times] of this.failures) {
+        if (times[times.length - 1] <= windowStart) this.failures.delete(ip);
+      }
+    }
+    // still too many: drop the addresses that failed least recently
+    for (const ip of this.failures.keys()) {
+      if (this.failures.size <= MAX_TRACKED_ADDRESSES) break;
+      this.failures.delete(ip);
+    }
+  }
+
+  /** Addresses being tracked (tests). */
+  get trackedAddresses(): number {
+    return this.failures.size;
   }
 
   /** A successful login clears the address's failure count. */

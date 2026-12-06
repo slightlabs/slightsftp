@@ -432,7 +432,9 @@ describe('Electron main process (main.ts) with real backend', () => {
       expect(byDate.count).toBeGreaterThan(0);
       await invoke('set-setting', 'setupComplete', 'true'); // no activity
       expect(await invoke('clear-all-activities')).toEqual({ count: expect.any(Number) });
-      expect(await invoke('get-activity-count')).toBe(0);
+      // only the record of the clearing itself remains
+      expect(await invoke('get-activity-count')).toBe(1);
+      expect((await invoke('get-recent-activities', undefined, 10))[0].action).toBe('ACTIVITY_LOG_CLEARED');
     });
   });
 

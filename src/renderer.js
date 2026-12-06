@@ -18,7 +18,7 @@ const CHART_DATA_POINTS = 900; // 15 minutes at 1 second intervals
 const CHART_UPDATE_INTERVAL = 1000; // 1 second
 
 // Escape untrusted text (usernames, file names, paths from FTP/SFTP clients) before
-// it goes into innerHTML. With nodeIntegration enabled, injected markup would be code execution.
+// it goes into innerHTML: injected markup would run as script in the admin GUI.
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -986,6 +986,7 @@ async function loadOidc() {
   claim.value = s.usernameClaim;
   f.namedItem('publicUrl').value = s.publicUrl || '';
   f.namedItem('stripDomain').checked = !!s.stripDomain;
+  if (f.namedItem('domains')) f.namedItem('domains').value = (s.domains || []).join(', ');
   f.namedItem('gui').checked = !!s.gui;
   f.namedItem('portal').checked = !!s.portal;
   f.namedItem('buttonLabel').value = s.buttonLabel || '';
@@ -1002,6 +1003,7 @@ document.getElementById('oidcForm')?.addEventListener('submit', async (e) => {
     usernameClaim: f.namedItem('usernameClaim').value,
     publicUrl: f.namedItem('publicUrl').value.trim(),
     stripDomain: f.namedItem('stripDomain').checked,
+    domains: f.namedItem('domains') ? f.namedItem('domains').value.split(/[\s,;]+/).filter(Boolean) : undefined,
     gui: f.namedItem('gui').checked,
     portal: f.namedItem('portal').checked,
     buttonLabel: f.namedItem('buttonLabel').value.trim(),

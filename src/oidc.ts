@@ -36,8 +36,14 @@ export interface OidcSettings {
   scopes: string;
   /** the ID token claim holding the SLightSFTP username */
   usernameClaim: string;
-  /** "alice@contoso.com" signs in as "alice" */
+  /** "alice@contoso.com" signs in as "alice" (only for a domain in `domains`) */
   stripDomain: boolean;
+  /**
+   * Domains whose addresses stripDomain may shorten, e.g. ["contoso.com"]. Without
+   * this list "alice@gmail.com" would sign in as alice wherever the provider has
+   * one issuer for every account (Google, multi-tenant Entra apps).
+   */
+  domains: string[];
   /** allow it for the web GUI / the file portal */
   gui: boolean;
   portal: boolean;
@@ -48,7 +54,7 @@ export interface OidcSettings {
 
 export const OIDC_DEFAULTS: OidcSettings = {
   enabled: false, issuer: '', clientId: '', scopes: 'openid email profile', usernameClaim: 'preferred_username',
-  stripDomain: false, gui: true, portal: true, buttonLabel: 'Sign in with single sign-on', publicUrl: '',
+  stripDomain: false, domains: [], gui: true, portal: true, buttonLabel: 'Sign in with single sign-on', publicUrl: '',
 };
 
 // ── settings ────────────────────────────────────────────────────────────
@@ -96,6 +102,14 @@ export function saveOidcSettings(db: DatabaseManager, input: Partial<OidcSetting
     next.usernameClaim = claim;
   }
   if (input.stripDomain !== undefined) next.stripDomain = input.stripDomain === true;
+  if (input.domains !== undefined) {
+    const list = (Array.isArray(input.domains) ? input.domains : String(input.domains ?? '').split(/[\s,;]+/))
+      .map(d => String(d).trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
+    if (list.length > 50 || list.some(d => !/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(d))) {
+      throw new Error('Allowed domains must be domain names such as contoso.com');
+    }
+    next.domains = Array.from(new Set(list));
+  }
   if (input.gui !== undefined) next.gui = input.gui === true;
   if (input.portal !== undefined) next.portal = input.portal === true;
   if (input.buttonLabel !== undefined) next.buttonLabel = text(input.buttonLabel, 80) || OIDC_DEFAULTS.buttonLabel;
@@ -104,6 +118,7 @@ export function saveOidcSettings(db: DatabaseManager, input: Partial<OidcSetting
     if (!next.issuer) throw new Error('Enter the issuer URL of your identity provider');
     if (!next.clientId) throw new Error('Enter the client (application) ID');
     if (!next.gui && !next.portal) throw new Error('Allow single sign-on for the web GUI, the file portal, or both');
+    if (next.stripDomain && !next.domains.length) throw new Error('List the domains whose addresses may sign in without their domain (e.g. contoso.com)');
   }
   db.setSetting(OIDC_SETTING, JSON.stringify(next));
   if (input.clientSecret !== undefined) db.setSetting(OIDC_SECRET_SETTING, String(input.clientSecret));
@@ -176,18 +191,35 @@ export async function verifyIdToken(idToken: string, opts: { discovery: Discover
   return claims;
 }
 
-/** The SLightSFTP username an identity maps to (null: no usable claim). */
-export function usernameFromClaims(claims: Record<string, any>, settings: Pick<OidcSettings, 'usernameClaim' | 'stripDomain'>): string | null {
+/** An identity that may not sign in as any SLightSFTP user (the message says why). */
+export class OidcIdentityError extends Error {}
+
+/**
+ * The SLightSFTP username an identity maps to (null: no usable claim). With
+ * stripDomain, only addresses in one of the allowed domains lose their domain;
+ * any other address is refused (OidcIdentityError), never shortened.
+ */
+export function usernameFromClaims(claims: Record<string, any>, settings: Pick<OidcSettings, 'usernameClaim' | 'stripDomain'> & { domains?: string[] }): string | null {
   const value = claims[settings.usernameClaim];
   if (typeof value !== 'string' || !value.trim()) return null;
   // an unverified email address is not an identity
   if (settings.usernameClaim === 'email' && claims.email_verified === false) return null;
   const name = value.trim();
-  return settings.stripDomain && name.includes('@') ? name.slice(0, name.lastIndexOf('@')) : name;
+  if (!settings.stripDomain || !name.includes('@')) return name;
+  const at = name.lastIndexOf('@');
+  const domain = name.slice(at + 1).toLowerCase();
+  const allowed = (settings.domains || []).map(d => d.toLowerCase());
+  if (!allowed.length) throw new OidcIdentityError('Single sign-on is set to ignore the domain, but no allowed domains are listed. Ask an administrator to add them.');
+  if (!allowed.includes(domain)) throw new OidcIdentityError(`${name} is not in a domain allowed to sign in here`);
+  return name.slice(0, at);
 }
 
+/** The user an identity names: exactly, or by a case-insensitive match that is unique. */
 function findUser(db: DatabaseManager, name: string): User | undefined {
-  return db.getUser(name) || db.getAllUsers().find(u => u.username.toLowerCase() === name.toLowerCase());
+  const exact = db.getUser(name);
+  if (exact) return exact;
+  const matches = db.getAllUsers().filter(u => u.username.toLowerCase() === name.toLowerCase());
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 // ── routes ───────────────────────────────────────────────────────────────
@@ -296,7 +328,15 @@ export function registerOidcRoutes(app: express.Application, db: DatabaseManager
         throw new Error(`The identity provider did not issue a token: ${tokens.error_description || tokens.error || tokenRes.status}`);
       }
       const claims = await verifyIdToken(tokens.id_token, { discovery: d, clientId: settings.clientId, nonce: entry.nonce });
-      const name = usernameFromClaims(claims, settings);
+      let name: string | null;
+      try {
+        name = usernameFromClaims(claims, settings);
+      } catch (err: any) {
+        if (!(err instanceof OidcIdentityError)) throw err;
+        const who = String(claims[settings.usernameClaim] || 'unknown');
+        options.logActivity(who, failed, `single sign-on: ${err.message}`, false);
+        throw Object.assign(new Error(err.message), { quiet: true });
+      }
       if (!name) throw new Error(`The identity has no usable "${settings.usernameClaim}" claim`);
       const user = findUser(db, name);
       if (!user) {

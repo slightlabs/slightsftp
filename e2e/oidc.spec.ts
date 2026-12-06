@@ -64,6 +64,7 @@ test('set up single sign-on in the Security panel', async () => {
   await card.getByLabel('Client (application) ID').fill(CLIENT);
   await card.getByLabel('Client secret').fill(SECRET);
   await card.getByLabel(/Ignore the domain/).check();
+  await card.getByLabel(/Allowed domains/).fill('contoso.com');
   await card.getByLabel('Button label').fill('Sign in with Contoso');
   const since = dialogs.mark();
   await card.getByRole('button', { name: 'Save' }).click();

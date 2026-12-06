@@ -42,7 +42,7 @@ const DEFAULT_STAT = {
 
 jest.mock('fs', () => {
   const real = jest.requireActual('fs');
-  const file = () => ({ mode: 33188, uid: 0, gid: 0, size: 0, isDirectory: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date() });
+  const file = () => ({ mode: 33188, uid: 0, gid: 0, size: 0, isDirectory: () => false, isSymbolicLink: () => false, atimeMs: 0, mtimeMs: 0, mtime: new Date() });
   return {
     ...real,
     // the SFTP data path is asynchronous: callback-style ops answer from the fake filesystem

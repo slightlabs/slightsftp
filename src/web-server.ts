@@ -10,21 +10,21 @@ import { DatabaseManager } from './database';
 import { ServerManager } from './server-manager';
 import { User, Listener, Webhook } from './types';
 import logger, { requestContext } from './logger';
-import { resolveUserPath } from './path-utils';
+import { resolveUserPathAsync, statListedEntry } from './path-utils';
 import { requiresPasswordChange, validateNewPassword } from './password';
 import { hostKeyFingerprint } from './tls';
 import { PORTAL_COOKIE, PORTAL_SESSION_TTL_MS, registerPortalRoutes } from './portal';
 import { cleanAllowedIps, getLoginGuard, saveGuardSettings, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
 import { describeShare, registerShareRoutes, shareUrl } from './shares';
 import { WebhookDispatcher, describeWebhook, validateWebhookInput } from './webhooks';
-import { beginTotpSetup, checkSecondFactor, confirmTotpSetup, disableTotp, publicUser } from './two-factor';
+import { TotpAlreadyEnabledError, beginTotpSetup, checkSecondFactor, confirmTotpSetup, disableTotp, publicUser } from './two-factor';
 import { cleanAuthorizedKeys } from './authorized-keys';
 import { SyslogForwarder, formatSyslog, readSyslogSettings, saveSyslogSettings } from './syslog';
 import { checksumsEnabled } from './checksum';
 import { getQuotaManager, quotaFromMegabytes } from './quota';
 import { limitFromForm } from './bandwidth';
 import { purgeItem, recycleSettings, restoreItem, saveRecycleSettings } from './recycle-bin';
-import { authenticateToken, createApiToken } from './api-tokens';
+import { authenticateToken, createApiToken, hashToken } from './api-tokens';
 import { BackupPassphraseError, createBackup, exportBackup, restoreBackup } from './backup';
 import { SessionStore, endSignIns, newSessionToken } from './sessions';
 import { Metrics } from './metrics';
@@ -292,7 +292,7 @@ export class WebServer {
   /**
    * Who may open the live-events WebSocket: a signed-in session (cookie) that
    * does not still owe a password change, or a valid API token. Returns the
-   * session id ('' for a token), or null to refuse.
+   * session id ("token:<hash>" for a token), or null to refuse.
    */
   private socketAuth(req: http.IncomingMessage): string | null {
     const ip = clientAddress(req, this.trustProxy);
@@ -306,7 +306,8 @@ export class WebServer {
         guard.recordFailure(ip, 'API token');
         return null;
       }
-      return '';
+      // re-checked on every sweep: a revoked or expired token loses its live connection
+      return `token:${hashToken(auth.replace(/^Bearer\s+/i, '').trim())}`;
     }
     const id = cookieValue(req.headers.cookie, 'sessionId');
     const session = this.validSession(id, ip);
@@ -336,12 +337,20 @@ export class WebServer {
     this.closeOrphanedSockets();
   }
 
-  /** Close live connections whose session has ended. */
+  /** Close live connections whose session (or API token) has ended. */
   private closeOrphanedSockets(): void {
     this.wss.clients.forEach((client: any) => {
-      const id = client.slightSessionId;
-      if (id && !this.sessions.has(id)) client.close(4401, 'Session ended');
+      const id: string = client.slightSessionId || '';
+      const alive = id.startsWith('token:') ? this.tokenStillValid(id.slice('token:'.length)) : !!id && this.sessions.has(id);
+      if (!alive) client.close(4401, 'Session ended');
     });
+  }
+
+  /** An API token (by its hash) that still exists, has not expired, and whose user still has GUI access. */
+  private tokenStillValid(tokenHash: string): boolean {
+    const row = this.db.findApiToken(tokenHash);
+    if (!row || (row.expiresAt && Date.parse(row.expiresAt) <= Date.now())) return false;
+    return !!this.db.getUser(row.username)?.guiEnabled;
   }
 
   private requireAuth(req: Request, res: Response, next: NextFunction): void {
@@ -385,6 +394,15 @@ export class WebServer {
     }
     (req as any).session = session;
     next();
+  }
+
+  /**
+   * Run a change to users' sign-in or access; the SFTP / FTP sessions of users
+   * it changes are disconnected (ServerManager.applyAccessChange).
+   */
+  private accessChange<T>(usernames: string[] | 'all', change: () => T): T {
+    const manager: any = this.serverManager;
+    return typeof manager?.applyAccessChange === 'function' ? manager.applyAccessChange(usernames, change) : change();
   }
 
   /** Is this (already authenticated) request from a read-only user? */
@@ -607,7 +625,7 @@ export class WebServer {
 
     // Change the signed-in user's password. While a change is forced the current
     // password was just verified at login; otherwise it must be supplied.
-    this.app.post('/api/change-password', (req: Request, res: Response) => {
+    this.app.post('/api/change-password', async (req: Request, res: Response) => {
       const session = (req as any).session as WebSession;
       const { newPassword, currentPassword } = req.body || {};
 
@@ -615,7 +633,14 @@ export class WebServer {
         res.status(400).json({ error: 'Your password is managed by your organisation\'s directory' });
         return;
       }
-      if (!session.mustChangePassword && !this.db.checkPassword(session.username, currentPassword || '')) {
+      // guessing the current password with a stolen session counts like a failed sign-in
+      const guard = getLoginGuard(this.db);
+      if (guard.isBanned(req.ip)) {
+        res.status(429).json({ error: TOO_MANY_ATTEMPTS });
+        return;
+      }
+      if (!session.mustChangePassword && !(await this.db.checkPasswordAsync(session.username, String(currentPassword || '')))) {
+        guard.recordFailure(req.ip, 'password change', session.username);
         res.status(401).json({ error: 'Current password is incorrect' });
         return;
       }
@@ -624,17 +649,20 @@ export class WebServer {
         res.status(400).json({ error: problem });
         return;
       }
-      if (this.db.checkPassword(session.username, newPassword)) {
+      if (await this.db.checkPasswordAsync(session.username, newPassword)) {
         res.status(400).json({ error: 'The new password must be different from the current one' });
         return;
       }
 
       this.db.updateUser(session.username, { password: newPassword, mustChangePassword: false });
       session.mustChangePassword = false;
-      // other sign-ins of this account end with the old password
+      // other sign-ins of this account end with the old password (all of them for a
+      // change made with an API token, which has no session of its own to keep)
       if (!session.viaToken) {
         this.sessions.passwordChanged(req.cookies?.sessionId);
         this.endSignIns(session.username, req.cookies?.sessionId);
+      } else {
+        this.endSignIns(session.username);
       }
       this.logActivity(session.username, 'WEB_PASSWORD_CHANGED', 'Password changed via web interface', true);
       res.json({ success: true });
@@ -974,7 +1002,7 @@ export class WebServer {
     this.app.post('/api/groups', (req: Request, res: Response) => {
       const session = (req as any).session as WebSession;
       try {
-        const group = groups.createGroup(this.db, req.body || {});
+        const group = this.accessChange('all', () => groups.createGroup(this.db, req.body || {}));
         this.logActivity(session.username, 'WEB_GROUP_CREATED', group.name, true);
         res.status(201).json(group);
       } catch (error: any) {
@@ -987,7 +1015,7 @@ export class WebServer {
       const id = parseInt(req.params.id);
       if (!this.db.getGroup(id)) { res.status(404).json({ error: 'Group not found' }); return; }
       try {
-        const group = groups.updateGroup(this.db, id, req.body || {});
+        const group = this.accessChange('all', () => groups.updateGroup(this.db, id, req.body || {}));
         this.logActivity(session.username, 'WEB_GROUP_UPDATED', group.name, true);
         res.json(group);
       } catch (error: any) {
@@ -999,7 +1027,7 @@ export class WebServer {
       const session = (req as any).session as WebSession;
       const id = parseInt(req.params.id);
       if (!this.db.getGroup(id)) { res.status(404).json({ error: 'Group not found' }); return; }
-      const group = groups.deleteGroup(this.db, id);
+      const group = this.accessChange('all', () => groups.deleteGroup(this.db, id));
       this.logActivity(session.username, 'WEB_GROUP_DELETED', group.name, true);
       res.json({ success: true });
     });
@@ -1030,7 +1058,9 @@ export class WebServer {
       }
       try {
         this.db.updateWebhook(id, validateWebhookInput(req.body || {}, true));
-        res.json(describeWebhook(this.db.getWebhook(id)!));
+        const hook = this.db.getWebhook(id)!;
+        this.logActivity((req as any).session.username, 'WEB_WEBHOOK_UPDATED', hook.name, true);
+        res.json(describeWebhook(hook));
       } catch (error: any) {
         res.status(400).json({ error: error.message });
       }
@@ -1113,6 +1143,7 @@ export class WebServer {
         return;
       }
       this.db.deleteApiToken(token.id);
+      this.closeOrphanedSockets(); // a live connection opened with it ends now
       this.logActivity(session.username, 'WEB_API_TOKEN_REVOKED', token.name, true);
       res.json({ success: true });
     });
@@ -1120,12 +1151,25 @@ export class WebServer {
     // Two-factor sign-in for the signed-in admin
     this.app.post('/api/2fa/setup', async (req: Request, res: Response) => {
       const session = (req as any).session as WebSession;
-      res.json(await beginTotpSetup(this.db, session.username));
+      try {
+        res.json(await beginTotpSetup(this.db, session.username));
+      } catch (error: any) {
+        if (!(error instanceof TotpAlreadyEnabledError)) throw error;
+        res.status(409).json({ error: error.message });
+      }
     });
 
     this.app.post('/api/2fa/enable', (req: Request, res: Response) => {
       const session = (req as any).session as WebSession;
-      if (!confirmTotpSetup(this.db, session.username, req.body?.code)) {
+      let confirmed: boolean;
+      try {
+        confirmed = confirmTotpSetup(this.db, session.username, req.body?.code);
+      } catch (error: any) {
+        if (!(error instanceof TotpAlreadyEnabledError)) throw error;
+        res.status(409).json({ error: error.message });
+        return;
+      }
+      if (!confirmed) {
         res.status(400).json({ error: 'That code is not valid. Check the time on your phone and try again.' });
         return;
       }
@@ -1411,16 +1455,20 @@ export class WebServer {
         
         // never demote / lock out the last administrator
         assertAdminRemains(this.db, username, Object.fromEntries(Object.entries(updates).filter(([, v]) => v !== undefined)));
-        this.db.updateUser(username, updates);
+        // SFTP / FTP sessions end when this changes the user's credentials or access
+        this.accessChange([username], () => {
+          this.db.updateUser(username, updates);
+          // Optional: full access replacement, as sent by the GUI "Edit User" dialog
+          if (Array.isArray(listeners) && Array.isArray(virtualPaths)) {
+            this.db.replaceUserAccess(user.id!, listeners, virtualPaths, Array.isArray(permissions) ? permissions : []);
+          }
+        });
         // a reset password signs the user out everywhere (GUI and file portal), revoked GUI
         // access out of the GUI (never the admin's own session)
         if (password) this.endSignIns(username, req.cookies?.sessionId);
         else if (guiEnabled === false) this.dropSessions(username, req.cookies?.sessionId);
 
-        // Optional: full access replacement, as sent by the GUI "Edit User" dialog
-        if (Array.isArray(listeners) && Array.isArray(virtualPaths)) {
-          this.db.replaceUserAccess(user.id, listeners, virtualPaths, Array.isArray(permissions) ? permissions : []);
-        }
+
         this.logActivity(session.username, 'WEB_USER_UPDATED', `Updated user '${username}'`, true);
         res.json({ success: true });
       } catch (error: any) {
@@ -1435,7 +1483,7 @@ export class WebServer {
         const session = (req as any).session as WebSession;
         const username = req.params.username;
         assertAdminRemains(this.db, username, 'delete');
-        this.db.deleteUser(username);
+        this.accessChange([username], () => this.db.deleteUser(username));
         this.endSignIns(username);
         this.logActivity(session.username, 'WEB_USER_DELETED', `Deleted user '${username}'`, true);
         res.json({ success: true });
@@ -1467,7 +1515,7 @@ export class WebServer {
           res.status(404).json({ error: 'User not found' });
           return;
         }
-        this.db.subscribeUserToListener(user.id, listenerId);
+        this.accessChange([username], () => this.db.subscribeUserToListener(user.id!, listenerId));
         res.json({ success: true });
       } catch (error: any) {
         res.status(400).json({ error: error.message });
@@ -1483,7 +1531,7 @@ export class WebServer {
           res.status(404).json({ error: 'User not found' });
           return;
         }
-        this.db.unsubscribeUserFromListener(user.id, listenerId);
+        this.accessChange([username], () => this.db.unsubscribeUserFromListener(user.id!, listenerId));
         res.json({ success: true });
       } catch (error: any) {
         res.status(400).json({ error: error.message });
@@ -1512,7 +1560,7 @@ export class WebServer {
           return;
         }
         virtualPath.userId = user.id;
-        this.db.addVirtualPath(virtualPath);
+        this.accessChange([username], () => this.db.addVirtualPath(virtualPath));
         res.json({ success: true });
       } catch (error: any) {
         res.status(400).json({ error: error.message });
@@ -1522,7 +1570,13 @@ export class WebServer {
     this.app.delete('/api/users/:username/virtual-paths/:id', (req: Request, res: Response) => {
       try {
         const id = parseInt(req.params.id);
-        this.db.deleteVirtualPath(id);
+        const owner = this.db.getUser(req.params.username);
+        // only a folder of the user named in the URL
+        if (!owner || !this.db.getVirtualPaths(owner.id!).some(vp => vp.id === id)) {
+          res.status(404).json({ error: 'Virtual path not found' });
+          return;
+        }
+        this.accessChange([owner.username], () => this.db.deleteVirtualPath(id));
         res.json({ success: true });
       } catch (error: any) {
         res.status(400).json({ error: error.message });
@@ -1543,6 +1597,8 @@ export class WebServer {
         const count = beforeDate
           ? this.db.clearActivitiesByDate(beforeDate)
           : this.db.clearAllActivities();
+        // clearing the log is itself logged, so it leaves a trace
+        this.logActivity((req as any).session.username, 'WEB_ACTIVITY_LOG_CLEARED', `${beforeDate ? `before ${beforeDate}` : 'all'}: ${count} entr${count === 1 ? 'y' : 'ies'}`, true);
         res.json({ success: true, count });
       } catch (error: any) {
         res.status(400).json({ error: error.message });
@@ -1560,7 +1616,9 @@ export class WebServer {
     });
 
     this.app.post('/api/activity/cleanup', (req: Request, res: Response) => {
-      res.json({ success: true, count: this.db.cleanupOldActivities() });
+      const count = this.db.cleanupOldActivities();
+      this.logActivity((req as any).session.username, 'WEB_ACTIVITY_LOG_CLEARED', `older than the retention period: ${count} entr${count === 1 ? 'y' : 'ies'}`, true);
+      res.json({ success: true, count });
     });
 
     // Settings
@@ -1640,7 +1698,7 @@ export class WebServer {
           return;
         }
 
-        const resolved = resolveUserPath(this.db.getEffectiveVirtualPaths(user.id), virtualPath);
+        const resolved = await resolveUserPathAsync(this.db.getEffectiveVirtualPaths(user.id), virtualPath);
         if (!resolved) {
           logger.warn(`File browse denied for ${username}: ${virtualPath}`);
           res.status(403).json({ error: 'No access to this path' });
@@ -1662,32 +1720,24 @@ export class WebServer {
           return;
         }
 
-        // Check if path exists and list files
-        if (!fs.existsSync(localPath)) {
+        // Check if path exists and list files (without blocking the event loop)
+        const stat = await fs.promises.stat(localPath).catch(() => null);
+        if (!stat) {
           res.status(404).json({ error: 'Path not found' });
           return;
         }
-
-        const stat = fs.statSync(localPath);
         if (!stat.isDirectory()) {
           res.status(400).json({ error: 'Path is not a directory' });
           return;
         }
 
-        // A broken symlink or an unreadable entry must not fail the whole listing
-        const statOrNull = (p: string) => {
-          try { return fs.statSync(p); } catch { /* fall through */ }
-          try { return fs.lstatSync(p); } catch { return null; }
-        };
-        const files = fs.readdirSync(localPath).flatMap((name: string) => {
-          const fileStat = statOrNull(path.join(localPath, name));
-          return fileStat ? [{
-            name,
-            type: fileStat.isDirectory() ? 'directory' : 'file',
-            size: fileStat.size,
-            modified: fileStat.mtime
-          }] : [];
-        });
+        // vanished entries and links that lead out of the mapped folder are left out
+        const root = path.resolve(resolved.virtualPath.localPath);
+        const files = [];
+        for (const name of await fs.promises.readdir(localPath)) {
+          const fileStat = await statListedEntry(root, path.join(localPath, name));
+          if (fileStat) files.push({ name, type: fileStat.isDirectory() ? 'directory' : 'file', size: fileStat.size, modified: fileStat.mtime });
+        }
 
         res.json({ files, currentPath: virtualPath });
       } catch (error: any) {
@@ -1712,7 +1762,7 @@ export class WebServer {
           return;
         }
 
-        const resolved = resolveUserPath(this.db.getEffectiveVirtualPaths(user.id), filePath);
+        const resolved = await resolveUserPathAsync(this.db.getEffectiveVirtualPaths(user.id), filePath);
         if (!resolved) {
           res.status(403).json({ error: 'No access to this path' });
           return;
@@ -1728,11 +1778,12 @@ export class WebServer {
           await sendCloudFile(res, cloud.backend, cloud.key, entry, null);
           return;
         }
-        if (!fs.existsSync(resolved.localPath)) {
+        const fileStat = await fs.promises.stat(resolved.localPath).catch(() => null);
+        if (!fileStat) {
           res.status(404).json({ error: 'File not found' });
           return;
         }
-        if (fs.statSync(resolved.localPath).isDirectory()) {
+        if (fileStat.isDirectory()) {
           res.status(400).json({ error: 'Path is a directory' });
           return;
         }

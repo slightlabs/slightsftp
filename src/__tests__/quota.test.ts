@@ -180,6 +180,9 @@ describe('quotas are enforced on every upload path', () => {
     fs.mkdirSync(root);
     db = new DatabaseManager(path.join(dir, 'config.db'));
     await db.init();
+    // deletes here free space at once; files kept in the recycle bin count against
+    // the quota until purged (recycle-bin.test.ts)
+    db.setSetting('recycleBinEnabled', 'false');
     db.createUser({ username: 'admin', password: 'Admin-Pass-1', passwordEnabled: true, guiEnabled: true });
     const id = db.createUser({ username: 'quinn', password: 'Quinn-Pass1', passwordEnabled: true, guiEnabled: false, portalEnabled: true, quotaBytes: 100 * KB });
     db.addVirtualPath({ userId: id, virtualPath: '/', localPath: root, ...FULL_VPATH_PERMS });

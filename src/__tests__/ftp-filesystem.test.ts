@@ -106,10 +106,30 @@ describe('CustomFileSystem', () => {
       expect(r.fsPath).toContain('/srv/ftp');
     });
 
-    test('absolute path already in virtual path is returned as-is', () => {
+    test('a client path that looks like a server path is still a client path', () => {
       const { cfs } = makeFs();
       const r = cfs._resolvePath('/srv/ftp/file.txt');
-      expect(r.fsPath).toBe('/srv/ftp/file.txt');
+      expect(r.clientPath).toBe('/srv/ftp/file.txt');
+      expect(r.fsPath).toBe(require('path').resolve('/srv/ftp/srv/ftp/file.txt'));
+    });
+
+    test('the server path of a read-only folder never borrows another mapping\'s permissions', async () => {
+      // "/" grants everything, "/readonly" (on /srv/readonly) grants no deletes:
+      // "DELE /srv/readonly/x" must not delete /srv/readonly/x under "/"'s rights
+      const { cfs } = makeFs([VP_ROOT, VP_READONLY]);
+      const { deleteFileAsync } = require('../recycle-bin');
+      (fs.promises.stat as jest.Mock).mockResolvedValue({ isDirectory: () => false, size: 1 });
+      await cfs.delete('/srv/readonly/x').catch(() => undefined);
+      await cfs.rename('/srv/readonly/x', '/y').catch(() => undefined);
+      await cfs.write('/srv/readonly/new.txt').catch(() => undefined);
+      const touched = [
+        ...(deleteFileAsync as jest.Mock).mock.calls.map(c => c[3]),
+        ...(fs.promises.rename as jest.Mock).mock.calls.map(c => c[0]),
+        ...(fs.createWriteStream as jest.Mock).mock.calls.map(c => c[0]),
+      ];
+      expect(touched.some((p: string) => require('path').resolve(p).startsWith(require('path').resolve('/srv/readonly')))).toBe(false);
+      // the real path of the read-only folder is still read-only
+      await expect(cfs.delete('/readonly/x')).rejects.toThrow('Permission denied');
     });
 
     test('uses first virtual path as default', () => {

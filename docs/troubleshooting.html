@@ -237,6 +237,13 @@ sqlite3 config.db "PRAGMA integrity_check;"</code></pre>
                     or choose another claim. The user also needs GUI access (web GUI) or web file access (portal).</p>
                 </div>
                 <div class="issue-card">
+                    <h3>Single sign-on stopped working after upgrading to 1.14</h3>
+                    <p>With <em>Ignore the domain</em> ticked, SLightSFTP now needs the list of <em>Allowed domains</em> (e.g.
+                    <code>contoso.com</code>). Without it, anyone whose address merely started with a user's name, at any domain the
+                    identity provider accepts, could sign in as that user. Add your domains in <em>Security → Single Sign-On</em> and
+                    save. Sign-ins refused for this reason appear in the activity log as <code>WEB_LOGIN_FAILED</code> or <code>PORTAL_LOGIN_FAILED</code>, with the reason.</p>
+                </div>
+                <div class="issue-card">
                     <h3>Single sign-on: "The ID token has expired" or "… from the future"</h3>
                     <p>The server's clock is wrong. Synchronise it with NTP.</p>
                 </div>

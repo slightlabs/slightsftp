@@ -12,13 +12,14 @@ import { QuotaExceededError, QuotaManager, getQuotaManager } from './quota';
 import { RateLimiter, getLimiter } from './bandwidth';
 import { deleteFileAsync } from './recycle-bin';
 import { verifyUserPassword } from './credentials';
+import { timingDummyHash, verifyPasswordHashAsync } from './password';
 import { maxConnections, passiveAddressResolver } from './connection-limits';
 import { waitUntilIdle } from './drain';
 import { tlsServerOptions } from './crypto-policy';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
 import { SessionTransferStats, TransferDirection, TransferHandle, TransferTracker } from './transfers';
 import { Readable, Transform, Writable } from 'stream';
-import { escapesRoot, escapesRootAsync, matchVirtualPath, normalizeClientPath, resolveCloudUserPath, resolveUserPath, resolveUserPathAsync, virtualFolderChildren, vpAllows, VpPermissionKey } from './path-utils';
+import { matchVirtualPath, statListedEntry, normalizeClientPath, resolveCloudUserPath, resolveUserPath, resolveUserPathAsync, virtualFolderChildren, vpAllows, VpPermissionKey } from './path-utils';
 import { CloudEntry, CloudTarget, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
 
 interface ClientSession {
@@ -33,8 +34,12 @@ export class FTPServer extends EventEmitter {
   private listener: Listener;
   private db: DatabaseManager;
   private activeSessions: Map<string, ClientSession> = new Map();
-  /** client IP → local address its control connection reached (passive mode) */
-  private controlAddresses = new Map<string, string>();
+  /**
+   * client IP → (connection id → local address its control connection reached),
+   * for passive mode. Per connection: clients behind one NAT share an IP, and one
+   * of them leaving must not forget the address the others reached.
+   */
+  private controlAddresses = new Map<string, Map<string, string>>();
   /** ftp-srv connection id → our session, ended on the server's 'disconnect' event */
   private sessionsByConnection = new Map<string, { sessionId: string; username: string }>();
   private transfers = new TransferTracker();
@@ -59,7 +64,7 @@ export class FTPServer extends EventEmitter {
         // Behind NAT / in containers: FTP_PASV_URL is the address clients should connect
         // back to, FTP_PASV_MIN / FTP_PASV_MAX the published passive port range
         // FTP_PASV_URL, else the binding address, else (0.0.0.0) the address the client reached
-        pasv_url: passiveAddressResolver(this.listener.bindingIp, ip => this.controlAddresses.get(ip)) as any,
+        pasv_url: passiveAddressResolver(this.listener.bindingIp, ip => this.controlAddressFor(ip)) as any,
         pasv_min: Number(process.env.FTP_PASV_MIN) || 1024,
         pasv_max: Number(process.env.FTP_PASV_MAX) || 65535,
         anonymous: false,
@@ -68,15 +73,18 @@ export class FTPServer extends EventEmitter {
       });
 
       // remember which local address each client's control connection reached (for PASV)
-      (this.server as any).on('connect', ({ connection }: any) => {
+      (this.server as any).on('connect', ({ connection, id }: any) => {
         const ip = connection?.ip;
         const local = connection?.commandSocket?.localAddress;
-        if (ip && local) this.controlAddresses.set(ip, local);
+        if (ip && local) this.rememberControlAddress(ip, id ?? connection?.id, local);
+        if (tlsMode === 'required') requireTlsBeforeSignIn(connection, (user) => {
+          this.logActivity(`LOGIN_FAILED (TLS required) [${ip || 'unknown'}]`, user || 'unknown', '/', false);
+        });
       });
       // ftp-srv connections never emit 'close' (they drop their listeners when the
       // socket closes); the server's 'disconnect' event is where a session ends
       (this.server as any).on('disconnect', ({ connection, id }: any) => {
-        if (connection?.ip) this.controlAddresses.delete(connection.ip);
+        if (connection?.ip) this.forgetControlAddress(connection.ip, id ?? connection?.id);
         const session = this.sessionsByConnection.get(id ?? connection?.id);
         if (!session) return; // never signed in
         this.sessionsByConnection.delete(id ?? connection?.id);
@@ -103,8 +111,12 @@ export class FTPServer extends EventEmitter {
           return reject(new Error('This server requires an encrypted connection (AUTH TLS)'));
         }
 
+        // Refusals before the password check take as long as a wrong password, so
+        // response times do not tell which accounts exist
+        const slowly = () => verifyPasswordHashAsync(timingDummyHash(), String(password || 'x')).catch(() => undefined);
         const user = this.db.getUser(username);
         if (!user) {
+          await slowly();
           this.logActivity(`LOGIN_FAILED (User not found) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);
           return reject(new Error('Invalid credentials'));
@@ -112,19 +124,22 @@ export class FTPServer extends EventEmitter {
 
         const userListeners = this.db.getEffectiveUserListeners(user.id!);
         if (!userListeners.includes(this.listener.id!)) {
+          await slowly();
           this.logActivity(`LOGIN_FAILED (Not authorized for this listener) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);
-          return reject(new Error('User not subscribed to this listener'));
+          return reject(new Error('Invalid credentials'));
         }
 
         if (!userIpAllowed(user, ipAddress)) {
+          await slowly();
           this.logActivity(`LOGIN_FAILED (IP not allowed) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);
           return reject(new Error('Invalid credentials'));
         }
 
         // Verify password
-        if (!user.passwordEnabled || !(await verifyUserPassword(this.db, user, password, true))) {
+        const passwordOk = user.passwordEnabled ? await verifyUserPassword(this.db, user, password, true) : (await slowly(), false);
+        if (!passwordOk) {
           this.logActivity(`LOGIN_FAILED (Invalid password) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);
           return reject(new Error('Invalid credentials'));
@@ -207,6 +222,25 @@ export class FTPServer extends EventEmitter {
    * Give transfers in progress up to graceMs to finish, then close the
    * listener and every client connection.
    */
+  private rememberControlAddress(ip: string, connectionId: string | undefined, local: string): void {
+    let byConnection = this.controlAddresses.get(ip);
+    if (!byConnection) this.controlAddresses.set(ip, byConnection = new Map());
+    byConnection.set(String(connectionId ?? ''), local);
+  }
+
+  private forgetControlAddress(ip: string, connectionId: string | undefined): void {
+    const byConnection = this.controlAddresses.get(ip);
+    if (!byConnection) return;
+    byConnection.delete(String(connectionId ?? ''));
+    if (!byConnection.size) this.controlAddresses.delete(ip);
+  }
+
+  /** The local address a control connection from this client IP reached (the most recent one). */
+  controlAddressFor(ip: string): string | undefined {
+    const byConnection = this.controlAddresses.get(ip);
+    return byConnection ? Array.from(byConnection.values()).pop() : undefined;
+  }
+
   /** Use a renewed certificate for new FTPS connections (no restart). */
   updateCertificate(cert: { key: string; cert: string }): boolean {
     const srv: any = this.server;
@@ -278,6 +312,26 @@ export class FTPServer extends EventEmitter {
       success
     });
   }
+}
+
+/**
+ * With "TLS required", refuse USER and PASS until the client has switched to
+ * TLS (AUTH TLS). Checking at sign-in alone (ftp-srv's login event comes after
+ * PASS) refused the session only after the password had crossed the network
+ * in the clear.
+ */
+export function requireTlsBeforeSignIn(connection: any, onRefused?: (username?: string) => void): void {
+  const commands = connection?.commands;
+  if (!commands || typeof commands.handle !== 'function') return;
+  const handle = commands.handle.bind(commands);
+  commands.handle = (command: any) => {
+    const parsed = typeof command === 'string' ? commands.parse(command) : command;
+    if ((parsed?.directive === 'USER' || parsed?.directive === 'PASS') && !connection.secure) {
+      onRefused?.(parsed.directive === 'USER' ? parsed.arg : connection.username);
+      return connection.reply(530, 'This server requires an encrypted connection: use AUTH TLS before signing in');
+    }
+    return handle(parsed);
+  };
 }
 
 /**
@@ -499,166 +553,43 @@ export class CustomFileSystem extends FileSystem {
     this.logCallback = logCallback;
   }
 
-  // Override _resolvePath to fix double path resolution issue
-  _resolvePath(inputPath: string = '.'): { clientPath: string; fsPath: string } {
-    // Normalize separators to forward slashes
-    const resolvedPath = inputPath.replace(/\\/g, '/');
-    
-    // Join cwd with new path
-    const joinedPath = path.posix.normalize(path.posix.isAbsolute(resolvedPath)
-      ? resolvedPath
-      : path.posix.join('/', this.cwd, resolvedPath));
-    
-    // Map through our virtual path system
-    let fsPath: string;
-    
-    // Check if we already have an absolute path within our virtual paths
-    if (path.isAbsolute(resolvedPath)) {
-      for (const vp of this.virtualPaths) {
-        if (resolvedPath.startsWith(vp.localPath) || resolvedPath.replace(/\\/g, '/').startsWith(vp.localPath.replace(/\\/g, '/'))) {
-          // Already correctly resolved
-          fsPath = this.confine(resolvedPath);
-          return {
-            clientPath: joinedPath.replace(/\\/g, '/'),
-            fsPath: fsPath
-          };
-        }
-      }
-    }
-    
-    // Otherwise map the virtual path to local path (the most specific virtual path wins)
-    const best = resolveUserPath(this.virtualPaths, joinedPath);
-    if (best && !isCloudPath(best.localPath)) {
-      return { clientPath: joinedPath.replace(/\\/g, '/'), fsPath: this.confine(best.localPath) };
-    }
-    // outside every mapping (or out of one through a symlink): it does not exist for this user
-    this.logCallback('PATH_ESCAPE_DENIED', joinedPath, false);
-    throw new Error('Permission denied');
-  }
+  /*
+   * Every path ftp-srv hands to this file system is the client's own (see
+   * ftp-srv's commands/registration): it is always read as a virtual path,
+   * never as a path on the server. Reading an absolute client path that
+   * happened to start with a mapped folder's server path as that server path
+   * applied one mapping's permissions to another mapping's files.
+   */
 
-  private mapPath(virtualPath: string): string {
-    // Normalize path separators
-    const normalizedPath = virtualPath.replace(/\\/g, '/');
-    
-    // If path is already absolute (Windows or Unix), check if it's within our allowed paths
-    if (path.isAbsolute(virtualPath)) {
-      // Check if the path is already within one of our virtual paths
-      for (const vp of this.virtualPaths) {
-        const normalizedLocalPath = vp.localPath.replace(/\\/g, '/');
-        const normalizedVirtualPath = virtualPath.replace(/\\/g, '/');
-        
-        if (normalizedVirtualPath.startsWith(normalizedLocalPath) || 
-            normalizedVirtualPath.startsWith(normalizedLocalPath.replace(/\//g, '\\'))) {
-          // Already an absolute local path - only accept it if it stays inside the root
-          return this.confine(virtualPath);
-        }
-      }
-      
-      // If root is set and path starts with it, also return as-is
-      const rootPath = this.root as string;
-      if (rootPath && (virtualPath.startsWith(rootPath) || virtualPath.startsWith(rootPath.replace(/\\/g, '/')))) {
-        return this.confine(virtualPath);
-      }
-    }
-    
-    // Handle relative/virtual paths: resolve against the cwd and collapse ".."
-    // so a client can never climb above the virtual root
-    const virtual = path.posix.normalize(
-      normalizedPath.startsWith('/') ? normalizedPath : path.posix.join('/', (this as any).cwd || '/', normalizedPath)
-    );
+  /** ftp-srv's path resolver: the client path and where it lives on disk. */
+  _resolvePath(inputPath: string = '.'): { clientPath: string; fsPath: string } {
+    const virtual = this.toVirtual(inputPath);
     const best = resolveUserPath(this.virtualPaths, virtual);
-    if (best && !isCloudPath(best.localPath)) return this.confine(best.localPath);
+    if (best && !isCloudPath(best.localPath)) return { clientPath: virtual, fsPath: best.localPath };
     // outside every mapping (or out of one through a symlink): it does not exist for this user
     this.logCallback('PATH_ESCAPE_DENIED', virtual, false);
-    throw new Error('Permission denied');
-  }
-
-  /** Throw unless fsPath lies inside one of the user's local roots. */
-  private confine(fsPath: string): string {
-    const resolved = path.resolve(fsPath);
-    const roots = [...this.virtualPaths.map(vp => vp.localPath), this.root as string].filter(Boolean);
-    for (const rootPath of roots) {
-      const root = path.resolve(rootPath);
-      if (resolved === root || resolved.startsWith(root + path.sep)) {
-        // a symlink inside the folder must not lead out of it
-        if (escapesRoot(root, resolved)) break;
-        return resolved;
-      }
-    }
-    this.logCallback('PATH_ESCAPE_DENIED', fsPath, false);
     throw new Error('Permission denied');
   }
 
   /*
-   * The same three mappings without blocking the event loop (the symlink
-   * checks stat every folder of the path). Every command below uses these:
-   * the synchronous ones remain for ftp-srv internals that need an answer at
-   * once.
+   * The same mapping without blocking the event loop (the symlink checks stat
+   * every folder of the path). Every command below uses these: the
+   * synchronous one remains for ftp-srv internals that need an answer at once.
    */
 
   /** _resolvePath, asynchronously. */
   private async resolvePathAsync(inputPath: string = '.'): Promise<{ clientPath: string; fsPath: string }> {
-    const resolvedPath = inputPath.replace(/\\/g, '/');
-    const joinedPath = path.posix.normalize(path.posix.isAbsolute(resolvedPath)
-      ? resolvedPath
-      : path.posix.join('/', this.cwd, resolvedPath));
-    if (path.isAbsolute(resolvedPath)) {
-      for (const vp of this.virtualPaths) {
-        if (resolvedPath.startsWith(vp.localPath) || resolvedPath.replace(/\\/g, '/').startsWith(vp.localPath.replace(/\\/g, '/'))) {
-          return { clientPath: joinedPath.replace(/\\/g, '/'), fsPath: await this.confineAsync(resolvedPath) };
-        }
-      }
-    }
-    // resolveUserPathAsync has already checked the path against its mapping's
-    // root, symlinks included: confining it again would only repeat that walk
-    const best = await resolveUserPathAsync(this.virtualPaths, joinedPath, this.realRoots);
-    if (best && !isCloudPath(best.localPath)) {
-      return { clientPath: joinedPath.replace(/\\/g, '/'), fsPath: best.localPath };
-    }
-    this.logCallback('PATH_ESCAPE_DENIED', joinedPath, false);
-    throw new Error('Permission denied');
-  }
-
-  /** mapPath, asynchronously. */
-  private async mapPathAsync(virtualPath: string): Promise<string> {
-    const normalizedPath = virtualPath.replace(/\\/g, '/');
-    if (path.isAbsolute(virtualPath)) {
-      for (const vp of this.virtualPaths) {
-        const normalizedLocalPath = vp.localPath.replace(/\\/g, '/');
-        const normalizedVirtualPath = virtualPath.replace(/\\/g, '/');
-        if (normalizedVirtualPath.startsWith(normalizedLocalPath) ||
-            normalizedVirtualPath.startsWith(normalizedLocalPath.replace(/\//g, '\\'))) {
-          return this.confineAsync(virtualPath);
-        }
-      }
-      const rootPath = this.root as string;
-      if (rootPath && (virtualPath.startsWith(rootPath) || virtualPath.startsWith(rootPath.replace(/\\/g, '/')))) {
-        return this.confineAsync(virtualPath);
-      }
-    }
-    const virtual = path.posix.normalize(
-      normalizedPath.startsWith('/') ? normalizedPath : path.posix.join('/', (this as any).cwd || '/', normalizedPath)
-    );
-    // (already checked against its mapping's root, symlinks included: see resolvePathAsync)
+    const virtual = this.toVirtual(inputPath);
+    // resolveUserPathAsync checks the path against its mapping's root, symlinks included
     const best = await resolveUserPathAsync(this.virtualPaths, virtual, this.realRoots);
-    if (best && !isCloudPath(best.localPath)) return best.localPath;
+    if (best && !isCloudPath(best.localPath)) return { clientPath: virtual, fsPath: best.localPath };
     this.logCallback('PATH_ESCAPE_DENIED', virtual, false);
     throw new Error('Permission denied');
   }
 
-  /** confine, asynchronously. */
-  private async confineAsync(fsPath: string): Promise<string> {
-    const resolved = path.resolve(fsPath);
-    const roots = [...this.virtualPaths.map(vp => vp.localPath), this.root as string].filter(Boolean);
-    for (const rootPath of roots) {
-      const root = path.resolve(rootPath);
-      if (resolved === root || resolved.startsWith(root + path.sep)) {
-        if (await escapesRootAsync(root, resolved)) break;
-        return resolved;
-      }
-    }
-    this.logCallback('PATH_ESCAPE_DENIED', fsPath, false);
-    throw new Error('Permission denied');
+  /** Where a client path lives on disk (asynchronously). */
+  private async mapPathAsync(clientPath: string): Promise<string> {
+    return (await this.resolvePathAsync(clientPath)).fsPath;
   }
 
   /** The absolute virtual path for a client path (which may be relative to the cwd). */
@@ -770,8 +701,10 @@ export class CustomFileSystem extends FileSystem {
     // stat objects (with their methods) named after each entry, as ftp-srv's own list
     return this.resolvePathAsync(dirPath).then(async ({ fsPath }) => {
       const names = await fs.promises.readdir(fsPath);
-      const entries = await Promise.all(names.map(name => fs.promises.stat(path.join(fsPath, name)).then(
-        (stat: any) => { stat.name = name; return stat; },
+      // links that lead out of the mapped folder are not listed (nor their targets' details)
+      const root = path.resolve(this.findVirtualPath(dirPath)!.localPath);
+      const entries = await Promise.all(names.map(name => statListedEntry(root, path.join(fsPath, name)).then(
+        (stat: any) => { if (stat) stat.name = name; return stat; },
         () => null // removed meanwhile, or a dangling symlink
       )));
       return entries.filter(Boolean);

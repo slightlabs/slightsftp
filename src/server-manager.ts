@@ -211,6 +211,40 @@ export class ServerManager extends EventEmitter {
     return sessions;
   }
 
+  /**
+   * Disconnect a user's SFTP / FTP sessions (e.g. their account was deleted or
+   * their access changed). Returns how many were ended.
+   */
+  disconnectUser(username: string, reason = 'access changed'): number {
+    let ended = 0;
+    for (const server of this.servers.values()) {
+      for (const session of server.getActiveSessions()) {
+        if (session.username === username && server.disconnectSession(session.sessionId)) ended++;
+      }
+    }
+    if (ended) {
+      this.db.logActivity({ listenerId: null, username, action: `SESSIONS_ENDED (${reason})`, path: `${ended} SFTP/FTP session(s)`, success: true });
+    }
+    return ended;
+  }
+
+  /**
+   * Run a change to users' sign-in or access, then disconnect the SFTP / FTP
+   * sessions of every user it actually changed for. Sessions keep what they
+   * were given at sign-in (folders, permissions), so without this a deleted
+   * user, a reset password or revoked access would only take effect at their
+   * next connection. A save that changes nothing disconnects nobody.
+   */
+  applyAccessChange<T>(usernames: string[] | 'all', change: () => T): T {
+    const names = () => (usernames === 'all' ? this.db.getAllUsers().map(u => u.username) : usernames);
+    const before = new Map(names().map(n => [n, protocolAccessFingerprint(this.db, n)]));
+    const result = change();
+    for (const name of new Set([...before.keys(), ...names()])) {
+      if (before.get(name) !== protocolAccessFingerprint(this.db, name)) this.disconnectUser(name);
+    }
+    return result;
+  }
+
   disconnectSession(sessionId: string): boolean {
     for (const server of this.servers.values()) {
       if (server.disconnectSession(sessionId)) {
@@ -219,4 +253,25 @@ export class ServerManager extends EventEmitter {
     }
     return false;
   }
+}
+
+/**
+ * Everything an SFTP / FTP session took from the configuration at sign-in:
+ * credentials, allowed addresses, listeners, folders and permissions. null for
+ * a user that does not exist.
+ */
+export function protocolAccessFingerprint(db: DatabaseManager, username: string): string | null {
+  const user = db.getUser(username);
+  if (!user || !user.id) return null;
+  const listeners = [...db.getEffectiveUserListeners(user.id)].sort((a, b) => a - b);
+  return JSON.stringify({
+    password: user.password ?? null,
+    passwordEnabled: !!user.passwordEnabled,
+    publicKey: user.publicKey ?? null,
+    allowedIps: user.allowedIps ?? null,
+    authSource: user.authSource ?? 'local',
+    listeners,
+    folders: db.getEffectiveVirtualPaths(user.id).map(({ id: _id, ...vp }) => vp),
+    permissions: listeners.map(id => db.getEffectivePermission(user.id!, id) ?? null),
+  });
 }

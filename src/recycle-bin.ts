@@ -9,6 +9,7 @@ import * as path from 'path';
 import { DatabaseManager } from './database';
 import { getCertificateDir } from './tls';
 import logger from './logger';
+import { getQuotaManager } from './quota';
 
 export interface TrashItem {
   id: number;
@@ -149,6 +150,8 @@ export function restoreItem(db: DatabaseManager, item: TrashItem): string {
 export function purgeItem(db: DatabaseManager, item: TrashItem): void {
   fs.rmSync(path.dirname(item.trashPath), { recursive: true, force: true });
   db.deleteTrashItem(item.id);
+  // items in the bin count against their owner's quota until purged
+  getQuotaManager(db).invalidate(item.username);
 }
 
 /** Remove items older than the retention period; returns how many were purged. */

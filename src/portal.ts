@@ -11,7 +11,7 @@ import { pipeline } from 'stream/promises';
 import express, { Request, Response, NextFunction } from 'express';
 import { DatabaseManager } from './database';
 import { Session, SessionStore, endSignIns, newSessionToken } from './sessions';
-import { resolveUserPath, ResolvedUserPath, virtualFolderChildren, vpAllows } from './path-utils';
+import { resolveUserPath, ResolvedUserPath, statListedEntry, virtualFolderChildren, vpAllows } from './path-utils';
 import { requiresPasswordChange, validateNewPassword, timingDummyHash, verifyPasswordHashAsync } from './password';
 import { User, VirtualPath } from './types';
 import logger from './logger';
@@ -19,7 +19,7 @@ import { hashStage, uploadChecksum, uploadHasher } from './checksum';
 import QRCode from 'qrcode';
 import { createShare, describeShare, shareUrl, ShareError } from './shares';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
-import { beginTotpSetup, checkSecondFactor, confirmTotpSetup, disableTotp } from './two-factor';
+import { TotpAlreadyEnabledError, beginTotpSetup, checkSecondFactor, confirmTotpSetup, disableTotp } from './two-factor';
 import { QuotaExceededError, getQuotaManager, quotaLimiter } from './quota';
 import { getLimiter, sendFileThrottled, throttle } from './bandwidth';
 import { isDirectoryUser, verifyUserPassword } from './credentials';
@@ -185,17 +185,21 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     });
   }));
 
-  router.post('/change-password', handle((req, res) => {
+  router.post('/change-password', handle(async (req, res) => {
     const user: User = (req as any).portalUser;
     const session: PortalSession = (req as any).portalSession;
     const { newPassword, currentPassword } = req.body || {};
     if (isDirectoryUser(user)) throw new HttpError(400, 'Your password is managed by your organisation\'s directory');
-    if (!session.mustChangePassword && !db.checkPassword(user.username, currentPassword || '')) {
+    // guessing the current password with a stolen session counts like a failed sign-in
+    const guard = getLoginGuard(db);
+    if (guard.isBanned(req.ip)) throw new HttpError(429, TOO_MANY_ATTEMPTS);
+    if (!session.mustChangePassword && !(await db.checkPasswordAsync(user.username, String(currentPassword || '')))) {
+      guard.recordFailure(req.ip, 'password change', user.username);
       throw new HttpError(401, 'Current password is incorrect');
     }
     const problem = validateNewPassword(newPassword);
     if (problem) throw new HttpError(400, problem);
-    if (db.checkPassword(user.username, newPassword)) throw new HttpError(400, 'The new password must be different from the current one');
+    if (await db.checkPasswordAsync(user.username, newPassword)) throw new HttpError(400, 'The new password must be different from the current one');
     db.updateUser(user.username, { password: newPassword, mustChangePassword: false });
     session.mustChangePassword = false;
     const token = req.cookies?.[PORTAL_COOKIE];
@@ -209,12 +213,24 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   // ── two-factor sign-in ─────────────────────────────────────────────────
   router.post('/2fa/setup', handle(async (req, res) => {
     const user: User = (req as any).portalUser;
-    res.json(await beginTotpSetup(db, user.username));
+    try {
+      res.json(await beginTotpSetup(db, user.username));
+    } catch (err) {
+      if (err instanceof TotpAlreadyEnabledError) throw new HttpError(409, err.message);
+      throw err;
+    }
   }));
 
   router.post('/2fa/enable', handle((req, res) => {
     const user: User = (req as any).portalUser;
-    if (!confirmTotpSetup(db, user.username, req.body?.code)) throw new HttpError(400, 'That code is not valid. Check the time on your phone and try again.');
+    let confirmed: boolean;
+    try {
+      confirmed = confirmTotpSetup(db, user.username, req.body?.code);
+    } catch (err) {
+      if (err instanceof TotpAlreadyEnabledError) throw new HttpError(409, err.message);
+      throw err;
+    }
+    if (!confirmed) throw new HttpError(400, 'That code is not valid. Check the time on your phone and try again.');
     options.logActivity(user.username, 'PORTAL_2FA_ENABLED', '/', true);
     res.json({ success: true });
   }));
@@ -255,11 +271,11 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     if (!stat.isDirectory()) throw new HttpError(400, 'Not a folder');
     const names = await fs.promises.readdir(target.localPath);
     const files = [];
+    const root = path.resolve(target.virtualPath.localPath);
     for (const name of names) {
-      try {
-        const st = await fs.promises.stat(path.join(target.localPath, name));
-        files.push({ name, type: st.isDirectory() ? 'directory' : 'file', size: st.isDirectory() ? 0 : st.size, modified: st.mtime });
-      } catch { /* vanished or unreadable entry */ }
+      // vanished entries and links that lead out of the mapped folder are left out
+      const st = await statListedEntry(root, path.join(target.localPath, name));
+      if (st) files.push({ name, type: st.isDirectory() ? 'directory' : 'file', size: st.isDirectory() ? 0 : st.size, modified: st.mtime });
     }
     files.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
     options.logActivity(user.username, 'PORTAL_LIST', virtual, true);

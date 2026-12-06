@@ -14,16 +14,20 @@ import { getQuotaManager } from './quota';
 import { getLimiter } from './bandwidth';
 import { deleteFileAsync } from './recycle-bin';
 import { verifyUserPassword } from './credentials';
+import { timingDummyHash, verifyPasswordHashAsync } from './password';
 import { maxConnections, preAuthTimeoutMs } from './connection-limits';
 import { FORCE_CLOSE_AFTER_MS, waitUntilIdle } from './drain';
 import { sshAlgorithmProfile, sshServerAlgorithms } from './crypto-policy';
 import { SessionTransferStats, TransferHandle, TransferTracker } from './transfers';
 import {
-  PathEscapeError, VpPermissionKey, matchVirtualPath, normalizeClientPath, resolveUserPathAsync, virtualFolderChildren, vpAllows,
+  PathEscapeError, VpPermissionKey, matchVirtualPath, statListedEntry, normalizeClientPath, resolveUserPathAsync, virtualFolderChildren, vpAllows,
 } from './path-utils';
 import { CloudEntry, CloudTarget, StagedDownload, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
 
 let cryptoModeLogged = false;
+
+/** Failed password / signed-key attempts one SSH connection may make (OpenSSH's MaxAuthTries). */
+export const MAX_AUTH_ATTEMPTS = 6;
 
 /**
  * Say once whether ssh2 is using its native crypto binding. Without it SFTP
@@ -77,6 +81,8 @@ interface CloudFile {
 interface OpenFile {
   path: string;
   localPath: string;
+  /** opened with the READ flag (Read permission checked): only then may READs use it */
+  read: boolean;
   write: boolean;
   appendOnly?: boolean;
   bytes: number;
@@ -235,7 +241,7 @@ export class SFTPServer extends EventEmitter {
   private db: DatabaseManager;
   private hostKeys: Buffer[] = [];
   /** files: names still to send (local folders); entries: the whole listing (cloud / virtual folders) */
-  private dirHandles: Map<string, { path: string; files: string[]; next?: number; entries?: CloudEntry[]; sentAll: boolean; client: any }> | null = null;
+  private dirHandles: Map<string, { path: string; root?: string; files: string[]; next?: number; entries?: CloudEntry[]; sentAll: boolean; client: any }> | null = null;
   private idleTimeoutMs: number = 300000; // 5 minutes default
   /** every SSH connection, signed in or not (stop() disconnects them) */
   private connections = new Set<any>();
@@ -312,14 +318,42 @@ export class SFTPServer extends EventEmitter {
 
         // "none" and key-probe attempts are normal parts of the SSH handshake;
         // only real password / signed public-key attempts count as failures
+        let failedAttempts = 0;
         const countFailure = (ctx: any) => {
           if (ctx.method === 'password' || (ctx.method === 'publickey' && ctx.signature)) {
+            failedAttempts++;
             guard.recordFailure(ipAddress, 'SFTP', ctx.username);
           }
+        };
+        // One connection may not keep guessing: after MAX_AUTH_ATTEMPTS failures, or
+        // once the address is banned (by this connection or another), hang up
+        const hangUpIfDone = () => {
+          if (failedAttempts >= MAX_AUTH_ATTEMPTS || guard.isBanned(ipAddress)) {
+            logger.warn(`SFTP client ${ipAddress}: too many failed sign-in attempts; disconnecting`);
+            client.end();
+          }
+        };
+        // A refusal before the password is checked (unknown user, wrong listener, address
+        // not allowed) waits as long as a wrong password would, so response times do
+        // not tell which accounts exist
+        const refuse = (ctx: any) => {
+          const done = () => {
+            countFailure(ctx);
+            ctx.reject();
+            hangUpIfDone();
+          };
+          if (ctx.method === 'password') verifyPasswordHashAsync(timingDummyHash(), String(ctx.password || 'x')).then(done, done);
+          else done();
         };
 
         client.on('authentication', (ctx) => {
           username = ctx.username;
+          // banned meanwhile (e.g. by attempts on other connections): no more tries here
+          if (guard.isBanned(ipAddress)) {
+            ctx.reject();
+            client.end();
+            return;
+          }
           const user = this.db.getUser(username);
 
           if (!user) {
@@ -330,8 +364,7 @@ export class SFTPServer extends EventEmitter {
               path: '/',
               success: false
             });
-            countFailure(ctx);
-            return ctx.reject();
+            return refuse(ctx);
           }
 
           const userListeners = this.db.getEffectiveUserListeners(user.id!);
@@ -343,8 +376,7 @@ export class SFTPServer extends EventEmitter {
               path: '/',
               success: false
             });
-            countFailure(ctx);
-            return ctx.reject();
+            return refuse(ctx);
           }
 
           if (!userIpAllowed(user, ipAddress)) {
@@ -355,8 +387,7 @@ export class SFTPServer extends EventEmitter {
               path: '/',
               success: false
             });
-            countFailure(ctx);
-            return ctx.reject();
+            return refuse(ctx);
           }
 
           if (ctx.method === 'password' && user.passwordEnabled) {
@@ -390,7 +421,8 @@ export class SFTPServer extends EventEmitter {
                 success: false
               });
               countFailure(ctx);
-              return ctx.reject();
+              ctx.reject();
+              return hangUpIfDone();
             };
             // verified off the event loop (scrypt thread pool / LDAP)
             const verdict = verifyUserPassword(this.db, user, ctx.password, true);
@@ -437,6 +469,7 @@ export class SFTPServer extends EventEmitter {
           });
           countFailure(ctx);
           ctx.reject();
+          hangUpIfDone();
         });
 
         client.on('ready', () => {
@@ -664,6 +697,7 @@ export class SFTPServer extends EventEmitter {
                     openFiles.set(fd, {
                       path: filename,
                       localPath: realPath,
+                      read: !!readFlag,
                       write: !!writeFlag,
                       appendOnly: access === 'append',
                       bytes: 0,
@@ -711,6 +745,7 @@ export class SFTPServer extends EventEmitter {
                     openFiles.set(handle, {
                       path: filename,
                       localPath: realPath,
+                      read: !!readFlag,
                       write: !!writeFlag,
                       appendOnly: access === 'append',
                       bytes: 0,
@@ -761,6 +796,12 @@ export class SFTPServer extends EventEmitter {
                 // only a handle this session opened: never another fd of the server process
                 const open = openFiles.get(handleNum);
                 if (!open) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid handle');
+                // a handle opened only for writing was never checked for Read permission
+                // (a cloud file's staging copy is readable, so the fd alone does not stop it)
+                if (!open.read) {
+                  logActivity('READ_DENIED (not opened for reading)', open.path, false);
+                  return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
+                }
                 const staged = open.cloud?.download;
                 if (staged && !staged.done && staged.written < offset + length) {
                   // a cloud file still downloading: answer once these bytes are here
@@ -824,8 +865,9 @@ export class SFTPServer extends EventEmitter {
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED, 'You may only append to this file');
                 }
 
-                // Storage quota: only growth of the file counts
-                const growth = Math.max(0, offset + data.length - open.end);
+                // Storage quota: only growth of the file counts. With O_APPEND the kernel
+                // writes at the end whatever the offset, so every byte is growth.
+                const growth = open.appendMode ? data.length : Math.max(0, offset + data.length - open.end);
                 if (growth && authenticatedUser?.quotaBytes && quota.wouldExceed(authenticatedUser, growth)) {
                   logActivity('WRITE_DENIED (quota exceeded)', open.path, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Storage quota exceeded');
@@ -849,7 +891,7 @@ export class SFTPServer extends EventEmitter {
                   if (growth) {
                     quota.adjust(username!, -growth); // those bytes never landed
                     // and the file did not grow, unless a later write has extended it since
-                    if (open.end === offset + data.length) open.end -= growth;
+                    if (open.appendMode || open.end === offset + data.length) open.end -= growth;
                   }
                   open.hasher?.giveUp();
                   logger.warn('SFTP WRITE error:', err);
@@ -860,7 +902,9 @@ export class SFTPServer extends EventEmitter {
               sftp.on('CLOSE', (reqId, handle) => {
                 // Try to parse as a directory handle first
                 const handleStr = handle.toString();
-                if (this.dirHandles && this.dirHandles.has(handleStr)) {
+                const dirHandle = this.dirHandles?.get(handleStr);
+                if (dirHandle && dirHandle.client !== client) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid handle');
+                if (dirHandle && this.dirHandles) {
                   logger.debug(`[CLOSE] Closing directory handle: ${handleStr}`);
                   this.dirHandles.delete(handleStr);
                   return sftp.status(reqId, SFTP_STATUS_CODE.OK);
@@ -915,7 +959,7 @@ export class SFTPServer extends EventEmitter {
                 
                 const children = virtualFolder(dirPath);
                 if (children) {
-                  const handleId = `dir_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+                  const handleId = `dir_${randomBytes(12).toString('hex')}`;
                   if (!this.dirHandles) this.dirHandles = new Map();
                   const entries: CloudEntry[] = children.map(name => ({ name, isDir: true, size: 0, mtime: new Date() }));
                   this.dirHandles.set(handleId, { path: dirPath, files: [], entries, sentAll: false, client });
@@ -934,7 +978,7 @@ export class SFTPServer extends EventEmitter {
 
                 return ordered('read', async () => {
                   const realPath = await pathMapper(dirPath, true);
-                  const handleId = `dir_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+                  const handleId = `dir_${randomBytes(12).toString('hex')}`;
                   if (!this.dirHandles) this.dirHandles = new Map();
 
                   if (isCloudPath(realPath)) {
@@ -960,7 +1004,9 @@ export class SFTPServer extends EventEmitter {
                     }
                     if (channelClosed) return;
                     // entries are stat'ed and sent a page at a time by READDIR
-                    this.dirHandles.set(handleId, { path: realPath, files, next: 0, sentAll: false, client });
+                    // the mapped folder: entries that are links leading out of it are not listed
+                    const root = path.resolve(matchVirtualPath(virtualPaths, normalizeClientPath(dirPath))!.localPath);
+                    this.dirHandles.set(handleId, { path: realPath, root, files, next: 0, sentAll: false, client });
                   }
                   logActivity('OPENDIR', dirPath, true);
                   sftp.handle(reqId, Buffer.from(handleId));
@@ -986,6 +1032,7 @@ export class SFTPServer extends EventEmitter {
 
                 // Local folders: stat the next page of names in parallel (off the event loop)
                 const { path: dirPath, files } = handleData;
+                const root = handleData.root ?? dirPath;
                 const sendPage = (): void => {
                   const start = handleData.next ?? 0;
                   if (start >= files.length) {
@@ -994,7 +1041,7 @@ export class SFTPServer extends EventEmitter {
                   }
                   const names = files.slice(start, start + READDIR_PAGE);
                   handleData.next = start + names.length; // claimed before the stats run
-                  Promise.all(names.map(file => fs.promises.stat(path.join(dirPath, file)).then(stats => ({
+                  Promise.all(names.map(file => statListedEntry(root, path.join(dirPath, file)).then(stats => !stats ? null : ({
                     filename: file,
                     longname: this.formatLongname(file, stats),
                     attrs: {
@@ -1307,7 +1354,7 @@ export class SFTPServer extends EventEmitter {
             }
           }
           
-          if (username) {
+          if (authenticatedUser) {
             this.emit('activity', {
               listenerId: this.listener.id!,
               username: username,

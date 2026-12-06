@@ -34,8 +34,21 @@ export interface TotpSetup {
   qrSvg: string;
 }
 
+/**
+ * Setup while two-factor sign-in is on would let anyone holding a session
+ * (no code needed) replace the user's authenticator with their own: it must
+ * be turned off first, which takes a current code.
+ */
+export class TotpAlreadyEnabledError extends Error {
+  constructor() {
+    super('Two-factor sign-in is already on. Turn it off first (with a code from your app) to set up a new authenticator.');
+    this.name = 'TotpAlreadyEnabledError';
+  }
+}
+
 /** Start (or restart) setup: a new pending secret the user must confirm. */
 export async function beginTotpSetup(db: DatabaseManager, username: string): Promise<TotpSetup> {
+  if (db.getUser(username)?.totpEnabled) throw new TotpAlreadyEnabledError();
   const secret = generateTotpSecret();
   db.updateUser(username, { totpPendingSecret: secret });
   const url = otpauthUrl(secret, username);
@@ -46,6 +59,7 @@ export async function beginTotpSetup(db: DatabaseManager, username: string): Pro
 export function confirmTotpSetup(db: DatabaseManager, username: string, code: unknown): boolean {
   const user = db.getUser(username);
   if (!user?.totpPendingSecret) return false;
+  if (user.totpEnabled) throw new TotpAlreadyEnabledError();
   if (verifyTotp(user.totpPendingSecret, code) === null) return false;
   db.updateUser(username, { totpSecret: user.totpPendingSecret, totpPendingSecret: null, totpEnabled: true });
   // the confirmation code may not be reused to sign in

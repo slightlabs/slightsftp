@@ -413,6 +413,7 @@ describe('WebServer REST API', () => {
     });
 
     test('DELETE /api/users/:username/virtual-paths/:id — removes path', async () => {
+      mockDb.getVirtualPaths.mockReturnValue([{ id: 1, userId: 1, virtualPath: '/x', localPath: '/tmp/x' }]);
       const res = await request(app).delete('/api/users/admin/virtual-paths/1').set('Cookie', cookie);
       expect(res.status).toBe(200);
       expect(mockDb.deleteVirtualPath).toHaveBeenCalledWith(1);

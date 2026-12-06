@@ -158,6 +158,7 @@ test('admin GUI', async ({ browser }) => {
   await sso.getByLabel('Issuer URL').fill('https://login.microsoftonline.com/8a1f0c3e-6b2d-4e57-9c11-2f7d3a9b5e40/v2.0');
   await sso.getByLabel('Client (application) ID').fill('3c9e1b7a-52d4-4f0e-a6b8-91d2c7e4f053');
   await sso.getByLabel(/Ignore the domain/).check();
+  await sso.getByLabel(/Allowed domains/).fill('contoso.com');
   await sso.getByLabel('Button label').fill('Sign in with Microsoft');
   await sso.getByLabel(/Public address of this server/).fill('https://files.contoso.com');
   await sso.getByRole('button', { name: 'Save' }).click(); // (enabled stays off; this shows the redirect URI)

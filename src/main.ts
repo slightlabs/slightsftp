@@ -900,17 +900,17 @@ function setupIpcHandlers(): void {
   });
   handle('get-group-memberships', async () => groups.groupNamesByUser(db));
   handle('create-group', async (event, input) => {
-    const group = groups.createGroup(db, input);
+    const group = serverManager.applyAccessChange('all', () => groups.createGroup(db, input));
     logGroup('GROUP_CREATED', group.name);
     return group;
   });
   handle('update-group', async (event, id, input) => {
-    const group = groups.updateGroup(db, Number(id), input);
+    const group = serverManager.applyAccessChange('all', () => groups.updateGroup(db, Number(id), input));
     logGroup('GROUP_UPDATED', group.name);
     return group;
   });
   handle('delete-group', async (event, id) => {
-    const group = groups.deleteGroup(db, Number(id));
+    const group = serverManager.applyAccessChange('all', () => groups.deleteGroup(db, Number(id)));
     logGroup('GROUP_DELETED', group.name);
     return { success: true };
   });
@@ -928,7 +928,9 @@ function setupIpcHandlers(): void {
   handle('update-webhook', async (event, id, input) => {
     if (!db.getWebhook(id)) throw new Error('Webhook not found');
     db.updateWebhook(id, validateWebhookInput(input || {}, true));
-    return describeWebhook(db.getWebhook(id)!);
+    const hook = db.getWebhook(id)!;
+    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'WEBHOOK_UPDATED', path: hook.name, success: true });
+    return describeWebhook(hook);
   });
 
   handle('delete-webhook', async (event, id) => {
@@ -1085,7 +1087,14 @@ function setupIpcHandlers(): void {
     if (updates && updates.guiRole !== undefined) updates = { ...updates, guiRole: guiRoleFrom(updates.guiRole) };
     // never demote / lock out the last administrator
     if (updates) assertAdminRemains(db, username, Object.fromEntries(Object.entries(updates).filter(([, v]) => v !== undefined)));
-    db.updateUser(username, updates);
+    // SFTP / FTP sessions end when this changes the user's credentials or access
+    serverManager.applyAccessChange([username], () => {
+      db.updateUser(username, updates);
+      // Replace subscriptions / permissions / virtual paths as sent by the Edit User dialog
+      if (Array.isArray(listeners) && Array.isArray(virtualPaths)) {
+        db.replaceUserAccess(user.id!, listeners, virtualPaths, Array.isArray(permissions) ? permissions : []);
+      }
+    });
     // a new password signs the user out everywhere (web GUI and file portal), revoked
     // GUI access out of the web GUI; sessions live in the database, so this works
     // whether or not the web server is running
@@ -1094,12 +1103,7 @@ function setupIpcHandlers(): void {
       db.deleteSessionsForUser('admin', username);
       webServer?.dropSessions(username);
     }
-    
-    // Replace subscriptions / permissions / virtual paths as sent by the Edit User dialog
-    if (Array.isArray(listeners) && Array.isArray(virtualPaths)) {
-      db.replaceUserAccess(user.id!, listeners, virtualPaths, Array.isArray(permissions) ? permissions : []);
-    }
-    
+
     // Log user update
     db.logActivity({
       listenerId: null,
@@ -1112,7 +1116,7 @@ function setupIpcHandlers(): void {
   
   handle('delete-user', async (event, username) => {
     assertAdminRemains(db, username, 'delete');
-    db.deleteUser(username);
+    serverManager.applyAccessChange([username], () => db.deleteUser(username));
     endSignIns(db, username);
     webServer?.dropSessions(username);
     
@@ -1301,18 +1305,26 @@ function setupIpcHandlers(): void {
     return db.getActivityCount();
   });
 
+  // Clearing the log is itself logged (who, what, how much), so it leaves a trace
+  const logCleared = (what: string, count: number) => db.logActivity({
+    listenerId: null, username: authenticatedUser?.username || 'system', action: 'ACTIVITY_LOG_CLEARED', path: `${what}: ${count} entr${count === 1 ? 'y' : 'ies'}`, success: true,
+  });
+
   handle('clear-activities-by-date', async (event, beforeDate) => {
     const count = db.clearActivitiesByDate(beforeDate);
+    logCleared(`before ${beforeDate}`, count);
     return { count };
   });
 
   handle('clear-all-activities', async () => {
     const count = db.clearAllActivities();
+    logCleared('all', count);
     return { count };
   });
 
   handle('cleanup-old-activities', async () => {
     const count = db.cleanupOldActivities();
+    logCleared('older than the retention period', count);
     return { count };
   });
 

@@ -242,6 +242,24 @@ async function escapesRealRootAsync(realRoot: string, localPath: string): Promis
   }
 }
 
+/**
+ * The stats of one entry of a folder listing, or null when it should not be
+ * listed: it vanished, or it is a symlink that leads outside `root` (the mapped
+ * folder). Listings used to stat every entry through its links, which showed
+ * the size and times of files outside the user's folders.
+ */
+export async function statListedEntry(root: string, entryPath: string): Promise<fs.Stats | null> {
+  let st: fs.Stats;
+  try {
+    st = await fs.promises.lstat(entryPath);
+  } catch {
+    return null;
+  }
+  if (!st.isSymbolicLink()) return st;
+  if (await escapesRootAsync(root, entryPath)) return null;
+  return fs.promises.stat(entryPath).catch(() => null);
+}
+
 /** Throw PathEscapeError when localPath leads outside root through a symlink. */
 export function assertInsideRoot(root: string, localPath: string): string {
   if (escapesRoot(root, localPath)) throw new PathEscapeError(localPath);

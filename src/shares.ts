@@ -12,7 +12,7 @@ import * as path from 'path';
 import { pipeline } from 'stream/promises';
 import express, { Request, Response } from 'express';
 import { DatabaseManager } from './database';
-import { resolveUserPath, vpAllows } from './path-utils';
+import { resolveUserPath, statListedEntry, vpAllows } from './path-utils';
 import { hashPassword, verifyPasswordHash, verifyPasswordHashAsync } from './password';
 import { Share, ShareType, User } from './types';
 import logger from './logger';
@@ -24,6 +24,8 @@ import { checksumsEnabled } from './checksum';
 import { cloudTarget, isCloudPath, joinKey, receiveCloudFile, sendCloudFile, statPath } from './cloud-storage';
 
 const UNLOCK_TTL_MS = 60 * 60 * 1000;
+/** How long range requests may continue a download without counting as a new one. */
+const CONTINUE_DOWNLOAD_MS = 60 * 60 * 1000;
 
 export class ShareError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -112,11 +114,19 @@ function normalizeVirtual(p: unknown): string {
   return path.posix.normalize('/' + posix).replace(/(.)\/$/, '$1');
 }
 
-/** A safe single file name for uploads: no separators, no dot names, no control characters. */
+/** Names Windows reserves for devices, with or without an extension ("CON", "nul.txt", "COM1"). */
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\..*)?$/i;
+
+/**
+ * A safe single file name for uploads: no separators, no dot names, no control
+ * characters, and nothing Windows would read differently (":" names an
+ * alternate data stream of another file, device names, trailing dots / spaces).
+ */
 export function safeFileName(name: unknown): string | null {
   if (typeof name !== 'string') return null;
   const base = name.replace(/\\/g, '/').split('/').pop()!.replace(/[\x00-\x1f\x7f]/g, '').trim();
   if (!base || base === '.' || base === '..' || base.length > 255) return null;
+  if (/[<>:"|?*]/.test(base) || /[. ]$/.test(base) || WINDOWS_DEVICE.test(base)) return null;
   return base;
 }
 
@@ -127,23 +137,48 @@ export interface ShareRouteOptions {
 
 export function registerShareRoutes(app: express.Application, db: DatabaseManager, options: ShareRouteOptions): void {
   const unlocked = new Map<string, { shareId: number; expires: number }>();
+  /** Forget expired unlocks (and bound the memory many unlocks can take). */
+  const sweepUnlocked = () => {
+    const now = Date.now();
+    for (const [id, u] of unlocked) if (u.expires < now) unlocked.delete(id);
+    while (unlocked.size > 10_000) unlocked.delete(unlocked.keys().next().value!);
+  };
   /** Drop-box file names being uploaded right now (two uploads never pick the same name). */
   const reserved = new Set<string>();
   const router = express.Router({ mergeParams: true });
 
   /** Look the share up and confirm it is usable right now. */
-  const load = async (req: Request, opts: { unlock?: boolean } = {}) => {
+  /** Downloads claimed recently, by share, client address and file: their range requests are not new downloads. */
+  const downloads = new Map<string, number>();
+  const downloadKey = (shareId: number, ip: string | undefined, file: string) => `${shareId}|${ip || ''}|${file}`;
+  const rememberDownload = (shareId: number, ip: string | undefined, virtual: string) => {
+    const now = Date.now();
+    for (const [k, until] of downloads) if (until < now) downloads.delete(k);
+    while (downloads.size > 10_000) downloads.delete(downloads.keys().next().value!);
+    downloads.set(downloadKey(shareId, ip, virtual), now + CONTINUE_DOWNLOAD_MS);
+  };
+  const recentDownload = (shareId: number, ip: string | undefined, relative: string) => {
+    const share = db.getShare(shareId);
+    if (!share) return false;
+    // the same virtual path claim() records (a shared file ignores ?path)
+    const virtual = relative === '/' ? share.virtualPath : path.posix.join(share.virtualPath, relative);
+    const until = downloads.get(downloadKey(shareId, ip, virtual)) ?? downloads.get(downloadKey(shareId, ip, share.virtualPath));
+    return until !== undefined && until >= Date.now();
+  };
+
+  const load = async (req: Request, opts: { unlock?: boolean; exhaustedOk?: boolean } = {}) => {
     const share = db.getShareByToken(String(req.params.token));
     if (!share || share.revoked) throw new ShareError(404, 'This link does not exist or was revoked');
     const status = shareStatus(share);
     if (status === 'expired') throw new ShareError(410, 'This link has expired');
-    if (status === 'exhausted') throw new ShareError(410, 'This link has reached its download limit');
+    if (status === 'exhausted' && !opts.exhaustedOk) throw new ShareError(410, 'This link has reached its download limit');
 
     // the owner's *current* access, every time: revoking it disables the link
     const owner = db.getUser(share.owner);
     const resolved = owner ? resolveUserPath(db.getEffectiveVirtualPaths(owner.id!), share.virtualPath) : null;
     const found = owner && resolved ? await statPath(db, resolved.localPath).catch(() => null) : null;
-    if (!owner || !resolved || !found || !shareAllowed(resolved.virtualPath, share.type, found.isDir, share.virtualPath)) {
+    // links belong to the web file portal: an owner who lost web file access loses them too
+    if (!owner || !owner.portalEnabled || !resolved || !found || !shareAllowed(resolved.virtualPath, share.type, found.isDir, share.virtualPath)) {
       throw new ShareError(404, 'This link is no longer available');
     }
 
@@ -164,7 +199,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
    */
   const inside = (ctx: ShareContext, rel: unknown, perm: 'canList' | 'canRead') => {
     const relative = normalizeVirtual(rel);
-    if (!ctx.isDir) return { virtual: ctx.share.virtualPath, localPath: ctx.resolved.localPath, relative: '/' };
+    if (!ctx.isDir) return { virtual: ctx.share.virtualPath, localPath: ctx.resolved.localPath, relative: '/', root: ctx.resolved.localPath };
     const virtual = path.posix.join(ctx.share.virtualPath, relative);
     const target = resolveUserPath(db.getEffectiveVirtualPaths(ctx.owner.id!), virtual);
     const cloud = isCloudPath(ctx.resolved.localPath);
@@ -174,7 +209,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
       throw new ShareError(403, 'Invalid path');
     }
     if (!vpAllows(target.virtualPath, perm, virtual)) throw new ShareError(403, 'Permission denied');
-    return { virtual, localPath: target.localPath, relative };
+    return { virtual, localPath: target.localPath, relative, root: cloud ? root : path.resolve(target.virtualPath.localPath) };
   };
 
   const handle = (fn: (req: Request, res: Response) => Promise<void> | void) => async (req: Request, res: Response) => {
@@ -202,7 +237,8 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
       name: ctx.found.name || path.posix.basename(ctx.share.virtualPath) || ctx.share.virtualPath,
       isDirectory: ctx.isDir,
       size: ctx.isDir ? null : ctx.found.size,
-      owner: ctx.share.owner,
+      // who shared it is only shown once the link is unlocked
+      owner: locked ? undefined : ctx.share.owner,
       expiresAt: ctx.share.expiresAt,
       remainingDownloads: ctx.share.maxDownloads ? ctx.share.maxDownloads - (ctx.share.downloadCount || 0) : null,
       requiresPassword: !!ctx.share.passwordHash,
@@ -226,6 +262,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     }
     guard.recordSuccess(ip);
     const id = crypto.randomBytes(24).toString('hex');
+    sweepUnlocked();
     unlocked.set(id, { shareId: ctx.share.id!, expires: Date.now() + UNLOCK_TTL_MS });
     res.cookie(`share_${ctx.share.id}`, id, { httpOnly: true, sameSite: 'lax', secure: options.secureCookies(), maxAge: UNLOCK_TTL_MS, path: `/s/${ctx.share.token}` });
     res.json({ success: true });
@@ -246,7 +283,8 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     const names = await fs.promises.readdir(target.localPath);
     const files = [];
     for (const name of names) {
-      const st = await fs.promises.stat(path.join(target.localPath, name)).catch(() => null);
+      // links that lead out of the owner's folder are not listed
+      const st = await statListedEntry(target.root, path.join(target.localPath, name));
       if (st) files.push({ name, type: st.isDirectory() ? 'directory' : 'file', size: st.isDirectory() ? 0 : st.size, modified: st.mtime });
     }
     files.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
@@ -254,12 +292,20 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
   }));
 
   router.get('/download', handle(async (req, res) => {
-    const ctx = await load(req);
+    // A range request that continues a download this client started (video players,
+    // download managers, a resumed download) is not another download: it is neither
+    // counted nor refused when that download used up the link's last one
+    const relative = normalizeVirtual(req.query.path);
+    // (a range from byte 0 is a whole new copy and counts)
+    const continuing = /^bytes=\s*[1-9]\d*-/.test(String(req.headers.range || '')) && recentDownload(Number(db.getShareByToken(String(req.params.token))?.id), req.ip, relative);
+    const ctx = await load(req, { exhaustedOk: continuing });
     if (ctx.share.type !== 'download') throw new ShareError(400, 'This is an upload link');
     const target = inside(ctx, req.query.path, 'canRead');
     // counted before sending, atomically: concurrent downloads cannot exceed the limit
     const claim = () => {
+      if (continuing) return;
       if (!db.claimShareDownload(ctx.share.id!)) throw new ShareError(410, 'This link has reached its download limit');
+      rememberDownload(ctx.share.id!, req.ip, target.virtual);
     };
     const cloud = cloudTarget(db, target.localPath);
     if (cloud) {

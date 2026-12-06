@@ -139,7 +139,9 @@
                                 <li>Keycloak: <code>https://keycloak.example.com/realms/&lt;realm&gt;</code></li>
                             </ul>
                         </li>
-                        <li>Tick <em>Ignore the domain</em> if <code>alice@contoso.com</code> should sign in as the SLightSFTP user <code>alice</code>.</li>
+                        <li>Tick <em>Ignore the domain</em> if <code>alice@contoso.com</code> should sign in as the SLightSFTP user <code>alice</code>,
+                            and list the domains this applies to under <em>Allowed domains</em> (e.g. <code>contoso.com</code>). Addresses
+                            from other domains are refused, so <code>alice@gmail.com</code> can't sign in as <code>alice</code>.</li>
                     </ol>
                     <ul>
                         <li>Sign-in never creates an account. The person needs an existing SLightSFTP user with that name and <em>GUI access</em>

@@ -286,7 +286,7 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 <h2>Single sign-on (OpenID Connect)</h2>
                 <div class="api-item">
                     <h3><code>GET /api/oidc</code></h3>
-                    <p><code>{ enabled, issuer, clientId, scopes, usernameClaim, stripDomain, gui, portal, buttonLabel, publicUrl, hasClientSecret, redirectUri }</code>. The client secret is never returned.</p>
+                    <p><code>{ enabled, issuer, clientId, scopes, usernameClaim, stripDomain, domains, gui, portal, buttonLabel, publicUrl, hasClientSecret, redirectUri }</code>. The client secret is never returned. <code>domains</code> lists the email domains whose addresses <code>stripDomain</code> applies to; it is required when <code>stripDomain</code> is on, and addresses from other domains are refused.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>PUT /api/oidc</code></h3>

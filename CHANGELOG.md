@@ -1,5 +1,66 @@
 # Changelog
 
+## v1.14.0 — 2026-12-07
+
+Fixes from a full security review of the code.
+
+### Upgrade note
+- **Single sign-on with "Ignore the domain"** now needs the new *Allowed domains* list
+  (e.g. `contoso.com`). Until you fill it in, single sign-on refuses those sign-ins. Before,
+  `alice@gmail.com` could sign in as your user `alice` whenever the identity provider accepted
+  outside accounts (guests, personal accounts). Add your domains under
+  *Security → Single Sign-On* and save.
+
+### Security
+- FTP: a client path that looked like a server path (e.g. `/srv/data/file`) was used as that
+  server path directly. This skipped the read-only and per-folder permission checks for files
+  inside the user's own folders. Every FTP path is now read as a path in the user's view.
+- SFTP: a file opened only for writing (or appending) could also be read. A drop-box user with
+  append access but no read access could download other people's files.
+- SFTP: appending to a file always counted against the quota as if it were a rewrite at the
+  offset the client sent, so appends at offset 0 never used any quota.
+- SFTP: one connection could keep guessing passwords until the address was banned, and with
+  `127.0.0.1` and other allowlisted addresses it could guess forever. A connection is now dropped
+  after 6 failed attempts, and as soon as its address is banned.
+- SFTP and FTP: refusals for unknown users, the wrong listener or a blocked address took less
+  time than a wrong password, so the response time showed which accounts exist. They now take the
+  same time, and FTP no longer says "not subscribed to this listener".
+- SFTP and FTP sessions now end when an administrator deletes the user, resets their password,
+  or changes their keys, allowed addresses, listeners, folders, groups or permissions. Before,
+  the session kept what it was given at sign-in until the client disconnected. A save that
+  changes nothing doesn't disconnect anyone.
+- FTP with "TLS required" now refuses `USER` and `PASS` until the client has switched to TLS.
+  Before, it refused the session only after the password had already crossed the network in plain
+  text.
+- Listings over SFTP, FTP, WebDAV, the file portal, share links and the admin file browser leave
+  out symbolic links that lead outside the shared folder.
+- WebDAV: deleting a folder that contained a symbolic link to another folder deleted the files
+  in that other folder. A `COPY` or `MOVE` with overwrite removed the existing destination
+  before checking the user was allowed to write there.
+- Files in the recycle bin count against their owner's quota until they are purged (users can
+  empty their own bin in the file portal). Uploading and deleting in a loop could otherwise fill
+  the server's disk past any quota.
+- Share links stop working when the owner loses web file access. A password-protected link
+  only shows who shared it once it is unlocked. A range request that continues a download (video
+  players, resumed downloads) no longer counts as another download, and a range from the start
+  of the file can't be used to get past the download limit.
+- Two-factor sign-in can't be set up again while it is on. Before, someone using an open
+  session could replace the authenticator without the current code.
+- Live connections to the web GUI opened with an API token are closed when the token is revoked
+  or expires, or when the user loses GUI access.
+- "Change password" (web GUI and file portal): wrong current passwords count towards an address
+  ban, as failed sign-ins do. A password changed with an API token ends every sign-in.
+- Clearing the activity log, and editing a webhook, are now recorded in the activity log.
+- The admin API refuses to delete a virtual path through another user's URL.
+- Upload file names that Windows reads differently (`:`, `<>"|?*`, device names such as `CON`
+  or `nul.txt`, a trailing dot or space) are refused.
+- Memory used to track failed sign-ins and unlocked share links is now bounded.
+
+### Fixed
+- FTP passive mode: when two clients behind the same NAT address were connected and one left,
+  the other could get the wrong passive address.
+- The web GUI's file browser and download no longer block the server while reading large folders.
+
 ## v1.13.0 — 2026-12-06
 
 ### Security
