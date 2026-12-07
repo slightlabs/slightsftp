@@ -430,7 +430,7 @@ export function testConnectionInput(db: DatabaseManager, input: any, id?: number
 }
 
 /** Refuse virtual paths that point at a connection that does not exist. */
-export function assertCloudTarget(db: DatabaseManager, localPath: string): void {
+export function assertCloudTarget(db: Pick<DatabaseManager, 'getStorageConnection'>, localPath: string): void {
   if (!isCloudPath(localPath)) return;
   let parsed: ReturnType<typeof parseCloudPath>;
   try {
