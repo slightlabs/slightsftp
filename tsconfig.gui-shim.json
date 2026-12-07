@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.gui.json",
+  "files": [
+    "gui-types/shim-globals.d.ts",
+    "src/web-shim.js"
+  ]
+}

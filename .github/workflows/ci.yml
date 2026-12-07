@@ -54,6 +54,10 @@ jobs:
       - name: Type-check tools
         run: npx tsc -p tools --noEmit
 
+      # renderer.js and web-shim.js are plain browser JavaScript, checked by tsc
+      - name: Type-check GUI scripts
+        run: npm run typecheck:gui
+
       # the build uses TypeScript 6 (ts-jest has no TypeScript 7 support yet);
       # keep the code compiling with the native TypeScript 7 compiler too
       - name: Type-check with TypeScript 7

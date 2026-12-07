@@ -454,7 +454,7 @@ async function loadDashboard() {
   
   // Calculate unique active users from sessions
   const uniqueActiveUsers = new Set(activeSessions.map(s => s.username)).size;
-  document.getElementById('activeUsersCount').textContent = uniqueActiveUsers;
+  document.getElementById('activeUsersCount').textContent = String(uniqueActiveUsers);
   
   document.getElementById('server-overview').innerHTML = `
     <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px;">
@@ -1399,7 +1399,7 @@ async function deleteWebhook(id) {
 
 document.getElementById('addWebhookForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const formData = new FormData(e.target);
+  const formData = new FormData(/** @type {HTMLFormElement} */ (e.target));
   const data = {
     name: formData.get('name'),
     url: formData.get('url'),
@@ -1837,6 +1837,7 @@ function readGroupForm() {
         permissions: Object.fromEntries([...div.querySelectorAll('.gl-perm')].map(c => [c.dataset.perm, c.checked])),
       })),
     folders: [...document.querySelectorAll('#groupFolders .group-folder')].map(row => {
+      /** @type {Record<string, any>} */
       const folder = {
         virtualPath: row.querySelector('.gf-virtual').value.trim(),
         localPath: row.querySelector('.gf-local').value.trim(),
@@ -2511,7 +2512,7 @@ document.querySelector('#addListenerForm [name=protocol]').addEventListener('cha
 // Form submissions
 document.getElementById('addListenerForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const formData = new FormData(e.target);
+  const formData = new FormData(/** @type {HTMLFormElement} */ (e.target));
   const data = {
     name: formData.get('name'),
     protocol: formData.get('protocol'),
@@ -2534,7 +2535,7 @@ document.getElementById('addListenerForm').addEventListener('submit', async (e) 
 
 document.getElementById('editListenerForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const formData = new FormData(e.target);
+  const formData = new FormData(/** @type {HTMLFormElement} */ (e.target));
   const id = parseInt(formData.get('id'));
   const updates = {
     name: formData.get('name'),
@@ -2556,7 +2557,7 @@ document.getElementById('editListenerForm').addEventListener('submit', async (e)
 
 document.getElementById('addUserForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const formData = new FormData(e.target);
+  const formData = new FormData(/** @type {HTMLFormElement} */ (e.target));
   const data = {
     username: formData.get('username'),
     password: formData.get('password') || undefined,
@@ -2621,7 +2622,7 @@ document.getElementById('virtualPathForm').addEventListener('submit', (e) => {
 
 document.getElementById('editUserForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const formData = new FormData(e.target);
+  const formData = new FormData(/** @type {HTMLFormElement} */ (e.target));
   const username = formData.get('username');
   
   const data = {

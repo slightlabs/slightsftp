@@ -97,6 +97,20 @@ describe('Web GUI IPC shim (WebServer.injectWebAPI)', () => {
     }
   });
 
+  test('a 401 for an API call made with a URL object also leaves the page', async () => {
+    const navigation = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      fetchMock.mockImplementation(async () => ({ ok: false, status: 401, json: async () => ({}) }));
+      const outcome = await Promise.race([
+        window.fetch(new URL('/api/users', 'http://localhost/')).then(() => 'resolved', () => 'rejected'),
+        new Promise(r => setTimeout(() => r('pending'), 200)),
+      ]);
+      expect(outcome).toBe('pending');
+    } finally {
+      navigation.mockRestore();
+    }
+  });
+
   test('rejects channels that do not exist', async () => {
     await expect(ipc().invoke('format-disk')).rejects.toThrow('Unknown IPC channel: format-disk');
   });

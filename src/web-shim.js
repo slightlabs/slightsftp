@@ -15,7 +15,7 @@
   let leaving = false;
   window.fetch = async (input, init) => {
     const response = await nativeFetch(input, init);
-    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input && input.url) || '';
     if (response.status === 401 && location.pathname !== '/login' && /^(\/|https?:\/\/[^/]+\/)api\//.test(url) && !/\/api\/(login|logout)\b/.test(url)) {
       if (!leaving) {
         leaving = true;
