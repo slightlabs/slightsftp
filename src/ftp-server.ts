@@ -19,7 +19,8 @@ import { tlsServerOptions } from './crypto-policy';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
 import { SessionTransferStats, TransferDirection, TransferHandle, TransferTracker } from './transfers';
 import { Readable, Transform, Writable } from 'stream';
-import { matchVirtualPath, statListedEntry, normalizeClientPath, resolveCloudUserPath, resolveUserPath, resolveUserPathAsync, virtualFolderChildren, vpAllows, VpPermissionKey } from './path-utils';
+import { matchVirtualPath, statListedEntry, resolveCloudUserPath, resolveUserPath, resolveUserPathAsync, virtualFolderChildren } from './path-utils';
+import { ListenerAction, protocolAllows } from './access-policy';
 import { CloudEntry, CloudTarget, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
 
 interface ClientSession {
@@ -616,31 +617,9 @@ export class CustomFileSystem extends FileSystem {
     return virtualFolderChildren(this.virtualPaths, this.toVirtual(clientPath));
   }
 
-  private checkVpPermission(action: keyof Permission, virtualPath: string): boolean {
-    // First check listener-level permissions
-    if (!this.permissions[action]) return false;
-
-    // Then check virtual path permissions
-    const vp = this.findVirtualPath(virtualPath);
-    if (!vp) return false;
-
-    // Map Permission keys to VirtualPath permission keys
-    const vpPermMap: Record<string, VpPermissionKey> = {
-      'canRead': 'canRead',
-      'canCreate': 'canWrite',
-      'canEdit': 'canWrite',
-      'canAppend': 'canAppend',
-      'canDelete': 'canDelete',
-      'canList': 'canList',
-      'canCreateDir': 'canCreateDir',
-      'canRename': 'canRename'
-    };
-
-    const vpPermKey = vpPermMap[action];
-    if (!vpPermKey || !vp.hasOwnProperty(vpPermKey)) return false;
-
-    // the flag, and whether it reaches this deep ("Apply to subdirectories")
-    return vpAllows(vp, vpPermKey, this.toVirtual(virtualPath));
+  /** The listener permission and the folder's flags (access-policy.ts). */
+  private checkVpPermission(action: ListenerAction, virtualPath: string): boolean {
+    return protocolAllows(this.virtualPaths, this.permissions, action, this.toVirtual(virtualPath));
   }
 
   /** A directory entry for a folder that only leads to mappings. */

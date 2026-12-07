@@ -24,7 +24,9 @@ import { isDirectoryUser, verifyUserPassword } from './credentials';
 import { HSTS_HEADER, cleanBindAddress, cleanTrustProxy, clientAddress, sameOriginOnly, securityHeaders, shouldSendHsts, trustFunction } from './http-security';
 import { isReadOnly, READ_ONLY_ERROR, viewerMayCallApi } from './gui-roles';
 import { AdminService, AuditEntry } from './admin-service';
+import type { ServerActivity } from './types';
 import { registerAdminApi } from './admin-api';
+import type { WebSession } from './express-types';
 import { timingDummyHash, verifyPasswordHashAsync } from './password';
 import { WEBDAV_MOUNT, createWebdavHandler } from './webdav';
 import { AcmeManager, answerChallenge } from './acme';
@@ -42,16 +44,6 @@ function webShimScript(): string {
 
 // Get __dirname for CommonJS compatibility
 declare const __dirname: string;
-
-/** A cookie session (see sessions.ts), or a request authenticated with an API token. */
-interface WebSession {
-  username: string;
-  createdAt: number;
-  /** set until the user replaces the default / admin-reset password */
-  mustChangePassword?: boolean;
-  viaToken?: boolean;
-}
-
 
 // API paths a session may use while a password change is still required
 const PASSWORD_CHANGE_ALLOWED = new Set(['/change-password', '/user', '/logout']);
@@ -127,6 +119,9 @@ export class WebServer {
   private sweepTimer: NodeJS.Timeout;
   private trustProxy: (addr: string, i: number) => boolean = () => false;
   private admin: AdminService;
+  /** The session (or "token:<hash>") each live connection was opened with: closed when it ends. */
+  private socketSessions = new WeakMap<object, string>();
+  private upgradeSessions = new WeakMap<http.IncomingMessage, string>();
 
   constructor(db: DatabaseManager, serverManager: ServerManager, port: number = 3000, options: WebServerOptions = {}) {
     this.db = db;
@@ -174,7 +169,7 @@ export class WebServer {
           done(false, 401, 'Unauthorized');
           return;
         }
-        (info.req as any).slightSessionId = id;
+        this.upgradeSessions.set(info.req, id);
         done(true);
       },
     });
@@ -203,7 +198,7 @@ export class WebServer {
     this.broadcast({ type: 'listener-stopped', data: listenerId });
   };
 
-  private onServerActivity = (activity: any): void => {
+  private onServerActivity = (activity: ServerActivity): void => {
     this.broadcast({ type: 'activity', data: { ...activity, timestamp: activity.timestamp || new Date().toISOString() } });
   };
 
@@ -339,8 +334,8 @@ export class WebServer {
 
   /** Close live connections whose session (or API token) has ended. */
   closeEndedConnections(): void {
-    this.wss.clients.forEach((client: any) => {
-      const id: string = client.slightSessionId || '';
+    this.wss.clients.forEach(client => {
+      const id = this.socketSessions.get(client) || '';
       const alive = id.startsWith('token:') ? this.tokenStillValid(id.slice('token:'.length)) : !!id && this.sessions.has(id);
       if (!alive) client.close(4401, 'Session ended');
     });
@@ -374,7 +369,7 @@ export class WebServer {
         res.status(403).json({ error: READ_ONLY_ERROR });
         return;
       }
-      (req as any).session = { username: user.username, createdAt: Date.now(), viaToken: true };
+      req.session = { username: user.username, createdAt: Date.now(), viaToken: true };
       next();
       return;
     }
@@ -392,7 +387,7 @@ export class WebServer {
       res.status(403).json({ error: READ_ONLY_ERROR });
       return;
     }
-    (req as any).session = session;
+    req.session = session;
     next();
   }
 
@@ -615,7 +610,7 @@ export class WebServer {
     // Change the signed-in user's password. While a change is forced the current
     // password was just verified at login; otherwise it must be supplied.
     this.app.post('/api/change-password', async (req: Request, res: Response) => {
-      const session = (req as any).session as WebSession;
+      const session = req.session!;
       const { newPassword, currentPassword } = req.body || {};
 
       if (isDirectoryUser(this.db.getUser(session.username))) {
@@ -668,7 +663,7 @@ export class WebServer {
     // Events are pushed by broadcast(); here we only tag the socket with its
     // session so it is closed when that session ends
     this.wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
-      (ws as any).slightSessionId = (req as any).slightSessionId || '';
+      this.socketSessions.set(ws, this.upgradeSessions.get(req) || '');
       logger.info('WebSocket client connected');
 
       ws.on('close', () => {
@@ -753,9 +748,9 @@ export class WebServer {
     return new Promise((resolve, reject) => {
       this.wss.close(() => {
         // idle keep-alive connections would hold close() open; busy ones get 3 s
-        const force = setTimeout(() => (this.server as any).closeAllConnections?.(), 3000);
+        const force = setTimeout(() => this.server.closeAllConnections(), 3000);
         force.unref();
-        (this.server as any).closeIdleConnections?.();
+        this.server.closeIdleConnections();
         this.server.close((err?: Error) => {
           clearTimeout(force);
           if (err) {

@@ -12,6 +12,7 @@ import { sendCloudFile } from './cloud-storage';
 import { callbackUrl } from './oidc';
 import { Actor, AdminService } from './admin-service';
 import { BadRequestError, NotFoundError, ServiceError } from './service-errors';
+import './express-types';
 
 /** What the routes need to know about the web server they run in. */
 export interface AdminApiHost {
@@ -21,7 +22,7 @@ export interface AdminApiHost {
 
 /** The signed-in user making this (already authenticated) request. */
 function actorOf(req: Request): Actor {
-  const session = (req as any).session as { username: string; viaToken?: boolean };
+  const session = req.session!;
   return { username: session.username, channel: 'web', sessionId: session.viaToken ? undefined : req.cookies?.sessionId };
 }
 

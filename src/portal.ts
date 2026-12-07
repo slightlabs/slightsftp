@@ -11,7 +11,9 @@ import { pipeline } from 'stream/promises';
 import express, { Request, Response, NextFunction } from 'express';
 import { DatabaseManager } from './database';
 import { Session, SessionStore, endSignIns, newSessionToken } from './sessions';
-import { resolveUserPath, ResolvedUserPath, statListedEntry, virtualFolderChildren, vpAllows } from './path-utils';
+import { resolveUserPath, ResolvedUserPath, statListedEntry, virtualFolderChildren } from './path-utils';
+import './express-types';
+import { vpAllows } from './access-policy';
 import { requiresPasswordChange, validateNewPassword, timingDummyHash, verifyPasswordHashAsync } from './password';
 import { User, VirtualPath } from './types';
 import logger from './logger';
@@ -50,7 +52,8 @@ class HttpError extends Error {
  * loaded from the database always carry explicit booleans; "Apply to
  * subdirectories" limits how deep they reach.
  */
-const allowed = (vp: VirtualPath, perm: VpPermission, virtual: string) => !!vp[perm] && vpAllows(vp, perm, virtual);
+// the folder's flag, and whether it reaches this deep (access-policy.ts)
+const allowed = (vp: VirtualPath, perm: VpPermission, virtual: string) => vpAllows(vp, perm, virtual);
 
 function normalizeVirtual(p: unknown): string {
   if (typeof p !== 'string' || p.length === 0) return '/';
@@ -88,8 +91,8 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
       res.status(403).json({ error: 'Password change required', requirePasswordChange: true });
       return;
     }
-    (req as any).portalUser = current.user;
-    (req as any).portalSession = current.session;
+    req.portalUser = current.user;
+    req.portalSession = current.session;
     next();
   };
 
@@ -174,11 +177,11 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   router.use(requireUser);
 
   router.get('/me', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     const usage = user.quotaBytes ? await getQuotaManager(db).usage(user) : null;
     res.json({
       username: user.username,
-      requirePasswordChange: (req as any).portalSession.mustChangePassword,
+      requirePasswordChange: req.portalSession!.mustChangePassword,
       totpEnabled: !!user.totpEnabled,
       roots: db.getEffectiveVirtualPaths(user.id!).map(vp => vp.virtualPath),
       ...(usage ? { usedBytes: usage.usedBytes, quotaBytes: usage.quotaBytes } : {}),
@@ -186,8 +189,8 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   router.post('/change-password', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
-    const session: PortalSession = (req as any).portalSession;
+    const user: User = req.portalUser!;
+    const session: PortalSession = req.portalSession!;
     const { newPassword, currentPassword } = req.body || {};
     if (isDirectoryUser(user)) throw new HttpError(400, 'Your password is managed by your organisation\'s directory');
     // guessing the current password with a stolen session counts like a failed sign-in
@@ -212,7 +215,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
 
   // ── two-factor sign-in ─────────────────────────────────────────────────
   router.post('/2fa/setup', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     try {
       res.json(await beginTotpSetup(db, user.username));
     } catch (err) {
@@ -222,7 +225,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   router.post('/2fa/enable', handle((req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     let confirmed: boolean;
     try {
       confirmed = confirmTotpSetup(db, user.username, req.body?.code);
@@ -236,7 +239,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   router.post('/2fa/disable', handle((req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     if (!disableTotp(db, user.username, req.body?.code)) throw new HttpError(400, 'Invalid two-factor code');
     options.logActivity(user.username, 'PORTAL_2FA_DISABLED', '/', true);
     res.json({ success: true });
@@ -244,7 +247,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
 
   // ── files ───────────────────────────────────────────────────────────────
   router.get('/list', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     const virtual = normalizeVirtual(req.query.path);
     const vps = db.getEffectiveVirtualPaths(user.id!);
 
@@ -283,7 +286,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   router.get('/download', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     const target = resolveFor(user, req.query.path, 'canRead');
     const cloud = cloudTarget(db, target.localPath);
     if (cloud) {
@@ -301,7 +304,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   router.put('/upload', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     const target = resolveFor(user, req.query.path, 'canWrite');
     if (target.virtual === '/' || path.basename(target.localPath) === '') throw new HttpError(400, 'A file name is required');
     const cloud = cloudTarget(db, target.localPath);
@@ -382,7 +385,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   router.post('/mkdir', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     const target = resolveFor(user, req.body?.path, 'canCreateDir');
     const cloud = cloudTarget(db, target.localPath);
     if (cloud) {
@@ -397,7 +400,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   router.post('/rename', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     const from = resolveFor(user, req.body?.from, 'canRename');
     const to = resolveFor(user, req.body?.to, 'canRename');
     if (isCloudPath(from.localPath) || isCloudPath(to.localPath)) {
@@ -424,7 +427,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   router.delete('/file', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     const target = resolveFor(user, req.query.path, 'canDelete');
     const cloud = cloudTarget(db, target.localPath);
     if (cloud) {
@@ -454,14 +457,14 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
 
   // ── recycle bin (own items) ───────────────────────────────────────────
   const ownTrash = (req: Request) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     const item = db.getTrashItem(Number(req.params.id));
     if (!item || item.username !== user.username) throw new HttpError(404, 'Not in the recycle bin');
     return item;
   };
 
   router.get('/trash', (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     res.json(db.listTrashItems(user.username).map(({ trashPath, originalPath, ...rest }) => rest));
   });
 
@@ -482,12 +485,12 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
 
   // ── share links ─────────────────────────────────────────────────────────
   router.get('/shares', (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     res.json(db.listShares(user.username).map(sh => describeShare(sh, shareUrl(req, sh.token))));
   });
 
   router.post('/shares', handle(async (req, res) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     try {
       const share = await createShare(db, user, req.body || {});
       options.logActivity(user.username, share.type === 'upload' ? 'SHARE_CREATED_UPLOAD' : 'SHARE_CREATED', share.virtualPath, true);
@@ -499,7 +502,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   const ownShare = (req: Request) => {
-    const user: User = (req as any).portalUser;
+    const user: User = req.portalUser!;
     const share = db.getShare(Number(req.params.id));
     if (!share || share.owner !== user.username) throw new HttpError(404, 'Link not found');
     return share;

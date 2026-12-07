@@ -22,7 +22,9 @@ import { pipeline } from 'stream/promises';
 import express, { Request, Response } from 'express';
 import { DatabaseManager } from './database';
 import { User, VirtualPath } from './types';
-import { resolveUserPathAsync, statListedEntry, virtualFolderChildren, vpAllows } from './path-utils';
+import { resolveUserPathAsync, statListedEntry, virtualFolderChildren } from './path-utils';
+import './express-types';
+import { vpAllows } from './access-policy';
 import { CloudTarget, cloudPath, cloudTarget, parseCloudPath, receiveCloudFile } from './cloud-storage';
 import { getLoginGuard, userIpAllowed } from './login-guard';
 import { verifyUserPassword, isDirectoryUser } from './credentials';
@@ -271,7 +273,8 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
     return { kind: 'target', t: { virtual, vp: resolved.virtualPath, localPath: resolved.localPath, cloud: cloudTarget(db, resolved.localPath) } };
   }
 
-  const can = (t: Target, perm: Perm, at = t.virtual) => !!t.vp[perm] && vpAllows(t.vp, perm, at);
+  // the folder's flag, and whether it reaches this deep (access-policy.ts)
+  const can = (t: Target, perm: Perm, at = t.virtual) => vpAllows(t.vp, perm, at);
   const need = (t: Target, perm: Perm, at?: string) => {
     if (!can(t, perm, at)) throw new DavError(403, 'Permission denied');
   };
@@ -547,7 +550,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
 
   function proppatch(virtual: string, req: Request, res: Response): void {
     // properties are not stored; report each one as set so clients carry on (Windows sets file times)
-    const body = String((req as any).davBody || '');
+    const body = String(req.davBody || '');
     const namespaces = new Map<string, string>();
     for (const m of body.matchAll(/xmlns(?::([\w.-]+))?\s*=\s*"([^"]*)"/g)) namespaces.set(m[1] || '', m[2]);
     const names = new Set<string>();
@@ -590,7 +593,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
       const user = await authenticate(req, res);
       if (!user) return;
       const virtual = virtualFromUrlPath(req.path);
-      if (['PROPFIND', 'PROPPATCH', 'LOCK'].includes(req.method)) (req as any).davBody = await readSmallBody(req);
+      if (['PROPFIND', 'PROPPATCH', 'LOCK'].includes(req.method)) req.davBody = await readSmallBody(req);
       switch (req.method) {
         case 'OPTIONS': res.setHeader('Allow', ALLOW); res.status(200).end(); return;
         case 'PROPFIND': await propfind(user, virtual, req, res); return;

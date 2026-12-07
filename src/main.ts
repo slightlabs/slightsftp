@@ -21,6 +21,7 @@ import { seedDefaultAdmin } from './default-admin';
 import { ServiceState, WindowsService } from './windows-service';
 import { isReadOnly, PRE_LOGIN_CHANNELS, READ_ONLY_ERROR, viewerMayInvoke } from './gui-roles';
 import { AdminService, Actor } from './admin-service';
+import type { User } from './types';
 import { pipeline } from 'stream/promises';
 
 let mainWindow: BrowserWindow | null = null;
@@ -31,7 +32,7 @@ let serverManager: ServerManager;
 let webServer: WebServer | null = null;
 let isQuitting = false;
 let isLoggingOut = false;
-let authenticatedUser: any = null;
+let authenticatedUser: User | null = null;
 
 /**
  * Every IPC handler goes through here: apart from the sign-in channels, the
@@ -50,7 +51,7 @@ function handle(channel: string, fn: (event: Electron.IpcMainInvokeEvent, ...arg
   });
 }
 
-let pendingPasswordChangeUser: any = null;
+let pendingPasswordChangeUser: User | null = null;
 let webhooks: WebhookDispatcher;
 let syslog: SyslogForwarder;
 let backupScheduler: BackupScheduler | undefined;
@@ -559,7 +560,7 @@ async function createWebServer(port: number): Promise<WebServer> {
 }
 
 /** Successful GUI sign-in: swap the login window for the dashboard. */
-function completeLogin(user: any): void {
+function completeLogin(user: User): void {
   authenticatedUser = user;
   pendingPasswordChangeUser = null;
   logger.info('Authentication successful! User:', { username: user.username });
@@ -666,7 +667,13 @@ function setupIpcHandlers(): void {
       success: true
     });
 
-    completeLogin(db.getUser(user.username));
+    const current = db.getUser(user.username);
+    if (!current) {
+      // deleted meanwhile
+      pendingPasswordChangeUser = null;
+      return { success: false, error: 'Invalid username or password' };
+    }
+    completeLogin(current);
     return { success: true };
   });
 

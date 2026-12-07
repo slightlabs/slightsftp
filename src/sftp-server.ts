@@ -20,8 +20,9 @@ import { FORCE_CLOSE_AFTER_MS, waitUntilIdle } from './drain';
 import { sshAlgorithmProfile, sshServerAlgorithms } from './crypto-policy';
 import { SessionTransferStats, TransferHandle, TransferTracker } from './transfers';
 import {
-  PathEscapeError, VpPermissionKey, matchVirtualPath, statListedEntry, normalizeClientPath, resolveUserPathAsync, virtualFolderChildren, vpAllows,
+  PathEscapeError, matchVirtualPath, statListedEntry, normalizeClientPath, resolveUserPathAsync, virtualFolderChildren,
 } from './path-utils';
+import { ListenerAction, protocolAllows, writeAccess as writeAccessFor } from './access-policy';
 import { CloudEntry, CloudTarget, StagedDownload, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
 
 let cryptoModeLogged = false;
@@ -577,35 +578,17 @@ export class SFTPServer extends EventEmitter {
               const now = () => Math.floor(Date.now() / 1000);
               const virtualFolderAttrs = () => ({ mode: fs.constants.S_IFDIR | 0o555, uid: 0, gid: 0, size: 0, atime: now(), mtime: now() });
 
-              // Listener-level permission keys and the virtual-path flag each one needs
-              const vpPermMap: Record<keyof Permission, VpPermissionKey | undefined> = {
-                canRead: 'canRead', canCreate: 'canWrite', canEdit: 'canWrite', canAppend: 'canAppend',
-                canDelete: 'canDelete', canList: 'canList', canCreateDir: 'canCreateDir', canRename: 'canRename',
-              } as any;
-
-              // Both the listener-level permission (when the user has one for this
-              // listener) and the virtual path's permission must allow the action
-              const checkPermission = (action: keyof Permission, virtualPath: string = '/'): boolean => {
+              // the listener permission and the folder's flags (access-policy.ts)
+              const checkPermission = (action: ListenerAction, virtualPath: string = '/'): boolean => {
                 const normalized = normalizeClientPath(virtualPath);
-                const vp = matchVirtualPath(virtualPaths, normalized);
-                const vpPermKey = vpPermMap[action];
-                if (!vp || !vpPermKey) return false;
-                const allowed = vpAllows(vp, vpPermKey, normalized);
-                const result = userPermissions ? Boolean(userPermissions[action]) && allowed : allowed;
-                logger.debug(`[PERMISSION CHECK] ${action} ${normalized} via ${vp.virtualPath}: ${result}`);
+                const result = protocolAllows(virtualPaths, userPermissions, action, normalized);
+                logger.debug(`[PERMISSION CHECK] ${action} ${normalized}: ${result}`);
                 return result;
               };
 
-              /**
-               * Write access for an OPEN: 'full' (create / overwrite / edit), 'append'
-               * (only add to the end of an existing file) or null.
-               */
-              const writeAccess = (filename: string, exists: boolean, truncate: boolean): 'full' | 'append' | null => {
-                if (!exists) return checkPermission('canCreate', filename) ? 'full' : null;
-                if (checkPermission('canEdit', filename)) return 'full';
-                if (!truncate && checkPermission('canAppend', filename)) return 'append';
-                return null;
-              };
+              /** Write access for an OPEN (see access-policy.ts). */
+              const writeAccess = (filename: string, exists: boolean, truncate: boolean) =>
+                writeAccessFor(action => checkPermission(action, filename), exists, truncate);
 
               const logActivity = (action: string, filePath: string, success: boolean, bytes?: number, checksum?: string) => {
                 this.emit('activity', {
