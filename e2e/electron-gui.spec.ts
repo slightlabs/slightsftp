@@ -116,7 +116,7 @@ test('a listener and user created in the desktop GUI serve real SFTP traffic', a
   await lf.locator('[name=bindingIp]').fill('127.0.0.1');
   await lf.locator('[name=port]').fill(String(sftpPort));
   await lf.getByRole('button', { name: 'Create Listener' }).click();
-  await card('Desktop SFTP').getByRole('button', { name: 'Start' }).click();
+  // an enabled listener starts as soon as it is created (as in the web GUI)
   await expect(card('Desktop SFTP')).toContainText('Running');
 
   await nav('users');
