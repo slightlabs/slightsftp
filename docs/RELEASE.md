@@ -63,6 +63,21 @@ repository secret, a classic personal access token with the `public_repo` scope 
 account that owns your winget-pkgs fork. Without the secret the job is skipped, and it
 never runs for pre-release tags such as `v1.12.0-beta.1`.
 
+Status: the first submission (v1.11.0, microsoft/winget-pkgs#497437) was closed unmerged:
+the CLA was not signed, and the folder was lowercase (`slightlabs/slightsftp`). To submit
+again, copy `packaging/winget/<version>/` (or the files in the release's
+`package-manifests.zip`) to `manifests/s/SLightLabs/SLightSFTP/<version>/` in your
+winget-pkgs fork, open the pull request, and sign the CLA when the bot asks.
+
+### Homebrew (macOS)
+
+Every release attaches `package-manifests.zip`, written by `tools/package-manifests.js`:
+the winget manifests above and `homebrew/Casks/slightsftp.rb`. Put the cask in a tap
+repository named `homebrew-slightsftp` under the organization (`Casks/slightsftp.rb`);
+users then install with `brew install --cask slightlabs/slightsftp/slightsftp`. Copy the new
+cask in after each release (its `livecheck` block lets `brew livecheck` spot new versions).
+The main homebrew-cask repository asks for a notarized app and some popularity first.
+
 ### What every release publishes
 
 - The installers (.msi, .dmg, .AppImage, .deb)

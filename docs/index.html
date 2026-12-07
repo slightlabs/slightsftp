@@ -13,7 +13,7 @@
     <meta property="og:url" content="https://slightsftp.download/">
     <meta property="og:image" content="https://slightsftp.download/images/dashboard.png">
     <meta name="twitter:card" content="summary_large_image">
-    <link rel="stylesheet" href="css/styles.css?v=1.12.0">
+    <link rel="stylesheet" href="css/styles.css?v=1.15.0">
 </head>
 <body>
     <header>
@@ -40,6 +40,10 @@
             <div class="cta-buttons">
                 <a href="https://github.com/slightlabs/slightsftp/releases/latest" class="btn btn-primary">Download v1.15.0</a>
                 <a href="guides/windows-sftp-server.html" class="btn btn-secondary">5-minute setup guide</a>
+            </div>
+            <div class="hero-try">
+                <p>Or try it in one command, then open <code>http://localhost:3000</code> and sign in as <code>admin</code> / <code>admin123</code>:</p>
+                <pre><code>docker run -d -p 3000:3000 -p 2222:2222 -v slightsftp-data:/data ghcr.io/slightlabs/slightsftp</code></pre>
             </div>
             <img class="hero-shot" src="images/demo.gif" alt="A short tour: adding a user, putting them in a group, then signing in to the file portal" width="1100" height="690">
         </div>

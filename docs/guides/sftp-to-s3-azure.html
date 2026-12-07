@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SFTP and FTP straight to Amazon S3 or Azure Blob Storage - SLightSFTP</title>
+    <meta name="description" content="Give partners an SFTP or FTP login that reads and writes an Amazon S3 bucket, an S3-compatible store or an Azure Blob container, with a free server.">
+    <link rel="canonical" href="https://slightsftp.download/guides/sftp-to-s3-azure.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="SLightSFTP">
+    <meta property="og:title" content="SFTP and FTP straight to Amazon S3 or Azure Blob Storage - SLightSFTP">
+    <meta property="og:description" content="Give partners an SFTP or FTP login that reads and writes an Amazon S3 bucket, an S3-compatible store or an Azure Blob container, with a free server.">
+    <meta property="og:url" content="https://slightsftp.download/guides/sftp-to-s3-azure.html">
+    <meta property="og:image" content="https://slightsftp.download/images/users.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="../css/styles.css?v=1.15.0">
+</head>
+<body>
+    <header>
+        <nav class="navbar">
+            <div class="container">
+                <div class="logo"><a href="../index.html">SLightSFTP</a></div>
+                <ul class="nav-links">
+                    <li><a href="../index.html#features">Features</a></li>
+                    <li><a href="../compare.html">Compare</a></li>
+                    <li><a href="../guides/index.html">Guides</a></li>
+                    <li><a href="../index.html#documentation">Documentation</a></li>
+                    <li><a href="../index.html#installation">Download</a></li>
+                    <li><a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a></li>
+                </ul>
+            </div>
+        </nav>
+    </header>
+
+    <section class="page-header">
+        <div class="container">
+            <h1>SFTP to S3 or Azure Blob</h1>
+            <p>Cloud storage behind an ordinary SFTP login</p>
+        </div>
+    </section>
+
+    <main class="guide">
+        <div class="container guide-body">
+
+            <p class="guide-lead">Many partners and devices can only send files by SFTP or FTP, while your files live in cloud storage.
+            SLightSFTP lets a user's folder, over SFTP, FTP and the browser file portal, be an Amazon S3 bucket, any S3-compatible store
+            (MinIO, Wasabi, Cloudflare R2, Backblaze B2) or an Azure Blob container. You don't need a separate managed transfer service.</p>
+
+            <h2>1. Add a storage connection</h2>
+            <p>Open <em>Cloud Storage</em> and click <em>Add Connection</em>.</p>
+            <ul>
+                <li><strong>Amazon S3 or compatible:</strong> the bucket, its region or endpoint, and an access key. For MinIO and some
+                    other stores, tick <em>Path-style URLs</em>.</li>
+                <li><strong>Azure Blob:</strong> the container and a connection string.</li>
+            </ul>
+            <p>Click <em>Test connection</em> before saving. Secrets are stored encrypted, and the GUI never shows them again.</p>
+
+            <h2>2. Map a user's folder to it</h2>
+            <p>Edit the user, click <em>Add Virtual Path</em>, choose the connection under storage, and give a folder inside the
+            bucket or container (for example <code>partners/acme</code>). The user sees it as an ordinary folder, say
+            <code>/incoming</code>, and can't reach anything above the folder you chose.</p>
+            <figure class="guide-shot"><a href="../images/users.png"><img src="../images/users.png" alt="The users list" loading="lazy" width="1440" height="900"></a><figcaption>Users and their folders</figcaption></figure>
+
+            <h2>3. Set the permissions</h2>
+            <p>The folder's flags (read, write, delete, list, create folders, rename) work as for local folders. For a drop box that
+            only receives files, allow write and list and leave read and delete off.</p>
+
+            <h2>4. Connect</h2>
+<pre><code>sftp -P 2222 acme@&lt;server&gt;
+sftp&gt; put invoice-0042.pdf incoming/</code></pre>
+            <p>The file is in the bucket under <code>partners/acme/</code>. Local folders and cloud folders can be mixed for the same
+            user, and the <em>Activity Log</em>, webhooks and email notifications cover both.</p>
+
+            <h2>Good to know</h2>
+            <ul>
+                <li>Object stores have no real folders: a folder is a key prefix, and an empty one is kept as a zero-byte marker object.</li>
+                <li>SFTP transfers to and from cloud folders pass through a temporary file on the server, so leave free disk space for the largest file.</li>
+                <li>WebDAV serves local folders only.</li>
+                <li>The same folder is also available in the browser <a href="share-files-with-clients.html">file portal and share links</a>.</li>
+            </ul>
+
+        </div>
+    </main>
+
+    <footer>
+        <div class="container">
+            <p>&copy; 2024–2026 SLightSFTP. Free & Open Source MIT License.</p>
+            <div class="footer-links">
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a>
+                <a href="https://github.com/slightlabs/slightsftp/issues" target="_blank">Issues</a>
+                <a href="https://github.com/slightlabs/slightsftp/blob/master/LICENSE" target="_blank">MIT License</a>
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">⭐ Star on GitHub</a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>

@@ -17,6 +17,13 @@ or Linux · [Docker](#docker) · [Website](https://slightsftp.download/) ·
 
 ![A short tour: adding a user, putting them in a group, then signing in to the file portal](docs/images/demo.gif)
 
+**Try it in one command** (Docker), then open http://localhost:3000 and sign in as
+`admin` / `admin123`:
+
+```bash
+docker run -d --name slightsftp -p 3000:3000 -p 2222:2222 -v slightsftp-data:/data ghcr.io/slightlabs/slightsftp
+```
+
 ## Why SLightSFTP
 
 - **Point and click.** A desktop app and a browser admin GUI. There's no YAML and no command line

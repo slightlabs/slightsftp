@@ -43,7 +43,8 @@ function resolveTarget(fromPage: string, href: string): { file: string; anchor?:
 describe('website (docs/)', () => {
   test('has the pages the README and the navigation point to', () => {
     for (const p of ['index.html', 'compare.html', 'guides/index.html', 'guides/windows-sftp-server.html',
-      'guides/share-files-with-clients.html', 'guides/microsoft-365-google-sign-in.html', '404.html']) {
+      'guides/share-files-with-clients.html', 'guides/microsoft-365-google-sign-in.html',
+      'guides/linux-sftp-server-docker.html', 'guides/sftp-to-s3-azure.html', '404.html']) {
       expect(pages).toContain(p);
     }
   });

@@ -293,7 +293,17 @@ jobs:
           # checksums for every installer, and the SBOM
           sha256sum "${FILES[@]}" | sed 's#  [^ ]*/#  #' > SHA256SUMS
           cat SHA256SUMS
+
+          # winget and Homebrew manifests for this release (docs/RELEASE.md: where to submit them)
+          VERSION="${TAG#v}"
           FILES+=(SHA256SUMS sbom.cdx.json)
+          # a missing installer leaves the manifests out; it never stops the release
+          if node tools/package-manifests.js "$VERSION" SHA256SUMS package-manifests; then
+            (cd package-manifests && zip -qr ../package-manifests.zip .)
+            FILES+=(package-manifests.zip)
+          else
+            echo "::warning::Package manifests not written (see above)"
+          fi
 
           echo "Resolved artifacts:"
           if [[ ${#FILES[@]} -eq 0 ]]; then

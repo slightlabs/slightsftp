@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Run an SFTP server on Linux with Docker - SLightSFTP</title>
+    <meta name="description" content="Run a free SFTP, FTPS and WebDAV server on Linux with one Docker command: a browser admin GUI, persistent data, HTTPS and a reverse proxy.">
+    <link rel="canonical" href="https://slightsftp.download/guides/linux-sftp-server-docker.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="SLightSFTP">
+    <meta property="og:title" content="Run an SFTP server on Linux with Docker - SLightSFTP">
+    <meta property="og:description" content="Run a free SFTP, FTPS and WebDAV server on Linux with one Docker command: a browser admin GUI, persistent data, HTTPS and a reverse proxy.">
+    <meta property="og:url" content="https://slightsftp.download/guides/linux-sftp-server-docker.html">
+    <meta property="og:image" content="https://slightsftp.download/images/dashboard.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="../css/styles.css?v=1.15.0">
+</head>
+<body>
+    <header>
+        <nav class="navbar">
+            <div class="container">
+                <div class="logo"><a href="../index.html">SLightSFTP</a></div>
+                <ul class="nav-links">
+                    <li><a href="../index.html#features">Features</a></li>
+                    <li><a href="../compare.html">Compare</a></li>
+                    <li><a href="../guides/index.html">Guides</a></li>
+                    <li><a href="../index.html#documentation">Documentation</a></li>
+                    <li><a href="../index.html#installation">Download</a></li>
+                    <li><a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a></li>
+                </ul>
+            </div>
+        </nav>
+    </header>
+
+    <section class="page-header">
+        <div class="container">
+            <h1>SFTP server on Linux with Docker</h1>
+            <p>One container, a browser admin GUI, no config files</p>
+        </div>
+    </section>
+
+    <main class="guide">
+        <div class="container guide-body">
+
+            <p class="guide-lead">SLightSFTP's Docker image is a complete SFTP, FTPS and WebDAV server with its admin GUI in the browser.
+            You configure users, folders and permissions by pointing and clicking; there is no configuration file to write.</p>
+
+            <h2>1. Start the container</h2>
+<pre><code>docker run -d --name slightsftp --restart unless-stopped \
+  -p 3000:3000 -p 2222:2222 \
+  -v slightsftp-data:/data -v /srv/files:/files \
+  -e WEB_HTTPS=true \
+  ghcr.io/slightlabs/slightsftp:latest</code></pre>
+            <ul>
+                <li><code>/data</code> keeps the configuration, host keys and the recycle bin: keep this volume and you keep everything.</li>
+                <li><code>/files</code> is where users' files live. Map it to any folder on the host.</li>
+                <li><code>3000</code> is the web admin GUI, <code>2222</code> the SFTP port you will create in the next step.</li>
+            </ul>
+            <p>A <code>docker-compose.yml</code> with the same settings is in the
+            <a href="https://github.com/slightlabs/slightsftp/blob/master/docker-compose.yml" target="_blank">repository</a>.</p>
+
+            <h2>2. Sign in and create a listener</h2>
+            <p>Open <code>https://&lt;server&gt;:3000</code>, sign in as <code>admin</code> / <code>admin123</code> and choose a new password.
+            Under <em>Listeners</em>, click <em>Add Listener</em>, choose SFTP, port <code>2222</code>, and create it: an enabled listener
+            starts straight away.</p>
+
+            <h2>3. Add a user</h2>
+            <p>Under <em>Users</em>, click <em>Add User</em>, give a password or paste an SSH public key, and add a virtual path such as
+            <code>/</code> mapped to <code>/files/alice</code>. Users can never leave the folders you map for them.</p>
+            <figure class="guide-shot"><a href="../images/edit-user.png"><img src="../images/edit-user.png" alt="Editing a user: keys, folders, quota and limits" loading="lazy" width="1440" height="900"></a><figcaption>Per-user keys, folders, quota and speed limits</figcaption></figure>
+
+            <h2>4. Connect</h2>
+<pre><code>sftp -P 2222 alice@&lt;server&gt;</code></pre>
+            <p>Check the host key fingerprint shown on the dashboard the first time you connect.</p>
+
+            <h2>FTP and FTPS</h2>
+            <p>Also publish port <code>2121</code> and the passive range <code>30000-30009</code>, and set <code>FTP_PASV_URL</code> to the
+            server's public address so clients behind NAT can connect.</p>
+
+            <h2>Behind a reverse proxy</h2>
+            <p>With nginx, Caddy or Traefik in front, set <code>TRUST_PROXY</code> to the proxy's address or range
+            (for example <code>TRUST_PROXY=172.16.0.0/12</code>), so brute-force protection sees real client addresses. For a public
+            address you can also let SLightSFTP get a <a href="../configuration.html#lets-encrypt">Let's Encrypt certificate</a> itself.
+            Health checks are at <code>/healthz</code> and <code>/readyz</code>, and Prometheus metrics at <code>/metrics</code>;
+            see <a href="../operations.html">Running in production</a>.</p>
+
+            <h2>Updating</h2>
+<pre><code>docker pull ghcr.io/slightlabs/slightsftp:latest
+docker rm -f slightsftp   # the /data volume keeps your settings
+# then run the same docker run command again</code></pre>
+            <p>Images are signed: <code>cosign verify ghcr.io/slightlabs/slightsftp:&lt;version&gt;</code> (see the release notes).</p>
+
+        </div>
+    </main>
+
+    <footer>
+        <div class="container">
+            <p>&copy; 2024–2026 SLightSFTP. Free & Open Source MIT License.</p>
+            <div class="footer-links">
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a>
+                <a href="https://github.com/slightlabs/slightsftp/issues" target="_blank">Issues</a>
+                <a href="https://github.com/slightlabs/slightsftp/blob/master/LICENSE" target="_blank">MIT License</a>
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">⭐ Star on GitHub</a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>
