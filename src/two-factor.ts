@@ -3,6 +3,7 @@
  * the file portal: self-service setup, verification with replay protection,
  * and safe user objects for clients.
  */
+import { ConflictError } from './service-errors';
 import QRCode from 'qrcode';
 import { DatabaseManager } from './database';
 import { TotpReplayGuard, generateTotpSecret, otpauthUrl, verifyTotp } from './totp';
@@ -39,10 +40,10 @@ export interface TotpSetup {
  * (no code needed) replace the user's authenticator with their own: it must
  * be turned off first, which takes a current code.
  */
-export class TotpAlreadyEnabledError extends Error {
+/** A conflict (HTTP 409) for the REST API, see service-errors.ts. */
+export class TotpAlreadyEnabledError extends ConflictError {
   constructor() {
     super('Two-factor sign-in is already on. Turn it off first (with a code from your app) to set up a new authenticator.');
-    this.name = 'TotpAlreadyEnabledError';
   }
 }
 

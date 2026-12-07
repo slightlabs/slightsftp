@@ -5,35 +5,23 @@ import { DatabaseManager } from './database';
 import { ServerManager } from './server-manager';
 import { WebServer } from './web-server';
 import logger from './logger';
-import { resolveUserPath } from './path-utils';
 import { requiresPasswordChange, validateNewPassword } from './password';
-import { getServerCertificate, hostKeyFingerprint, setCertificateDir } from './tls';
-import { describeShare } from './shares';
-import { WebhookDispatcher, describeWebhook, validateWebhookInput } from './webhooks';
-import * as groups from './groups';
-import { AcmeManager, describeAcme, saveAcmeSettings } from './acme';
-import { EmailNotifier, publicSmtpSettings, saveSmtpSettings } from './email-notify';
-import { callbackUrl, publicOidcSettings, saveOidcSettings } from './oidc';
-import { cleanAllowedIps, getLoginGuard, saveGuardSettings } from './login-guard';
-import { beginTotpSetup, checkSecondFactor, confirmTotpSetup, disableTotp, publicUser } from './two-factor';
-import { cleanAuthorizedKeys } from './authorized-keys';
-import { SyslogForwarder, formatSyslog, readSyslogSettings, saveSyslogSettings } from './syslog';
-import { checksumsEnabled } from './checksum';
-import { getQuotaManager, quotaFromMegabytes } from './quota';
-import { limitFromForm } from './bandwidth';
-import { purgeExpired, purgeItem, recycleSettings, restoreItem, saveRecycleSettings } from './recycle-bin';
-import { createApiToken } from './api-tokens';
-import { exportBackup, restoreBackup } from './backup';
+import { getServerCertificate, setCertificateDir } from './tls';
+import { WebhookDispatcher } from './webhooks';
+import { AcmeManager } from './acme';
+import { EmailNotifier } from './email-notify';
+import { callbackUrl } from './oidc';
+import { checkSecondFactor } from './two-factor';
+import { SyslogForwarder } from './syslog';
+import { purgeExpired } from './recycle-bin';
 import { endSignIns } from './sessions';
-import { BackupScheduler, readBackupSchedule, runBackup, saveBackupSchedule } from './backup-schedule';
-import { checkForUpdate } from './update-check';
+import { BackupScheduler } from './backup-schedule';
 import { isDirectoryUser, verifyUserPassword } from './credentials';
-import { publicLdapSettings, readLdapSettings, saveLdapSettings, testLdap } from './ldap-auth';
-import { cloudTarget, deleteConnection, listConnectionsForAdmin, saveConnection, testConnectionInput } from './cloud-storage';
 import { seedDefaultAdmin } from './default-admin';
 import { ServiceState, WindowsService } from './windows-service';
-import { assertAdminRemains, guiRoleFrom, isReadOnly, PRE_LOGIN_CHANNELS, READ_ONLY_ERROR, viewerMayInvoke } from './gui-roles';
-import { SECRET_SETTINGS, publicSettings, validateSetting } from './settings-policy';
+import { isReadOnly, PRE_LOGIN_CHANNELS, READ_ONLY_ERROR, viewerMayInvoke } from './gui-roles';
+import { AdminService, Actor } from './admin-service';
+import { pipeline } from 'stream/promises';
 
 let mainWindow: BrowserWindow | null = null;
 let loginWindow: BrowserWindow | null = null;
@@ -62,13 +50,33 @@ function handle(channel: string, fn: (event: Electron.IpcMainInvokeEvent, ...arg
   });
 }
 
-const desktopViewer = () => isReadOnly(authenticatedUser ? db.getUser(authenticatedUser.username) : undefined);
 let pendingPasswordChangeUser: any = null;
 let webhooks: WebhookDispatcher;
 let syslog: SyslogForwarder;
 let backupScheduler: BackupScheduler | undefined;
 let acmeManager: AcmeManager | undefined;
 let emailNotifier: EmailNotifier | undefined;
+let admin: AdminService;
+
+/** The admin service behind the IPC handlers, wired to this app's web GUI (when running). */
+function createAdminService(): AdminService {
+  return new AdminService({
+    db,
+    serverManager,
+    appVersion: app.getVersion(),
+    audit: entry => db.logActivity(entry),
+    // sessions live in the database, so this works whether or not the web GUI runs;
+    // a running one also closes the user's live connections
+    endSignIns: username => (webServer ? webServer.endSignIns(username) : endSignIns(db, username)),
+    endGuiSessions: username => (webServer ? webServer.dropSessions(username) : db.deleteSessionsForUser('admin', username)),
+    tokenRevoked: () => webServer?.closeEndedConnections(),
+    settingChanged: key => { if (key === 'trustProxy') webServer?.applyTrustProxy(); },
+    webhooks,
+    syslog,
+    acme: acmeManager,
+    email: emailNotifier,
+  });
+}
 
 // Get application directories
 function getAppDirectories() {
@@ -662,52 +670,27 @@ function setupIpcHandlers(): void {
     return { success: true };
   });
 
-  // Share links created in the web file portal
-  handle('get-shares', async () => {
-    // link tokens grant access to files: never shown to read-only users
-    return db.listShares().map(share => desktopViewer() ? { ...describeShare(share), token: undefined } : describeShare(share));
-  });
+  // Everything below is a thin wrapper over the admin service (admin-service.ts),
+  // which the web GUI uses too: the rules and the audit trail live there.
+  const actor = (): Actor => ({ username: authenticatedUser?.username || 'system', channel: 'desktop' });
 
-  handle('revoke-share', async (event, id) => {
-    const share = db.getShare(id);
-    if (!share) throw new Error('Link not found');
-    db.revokeShare(id);
-    db.logActivity({
-      listenerId: null,
-      username: authenticatedUser?.username || 'system',
-      action: 'SHARE_REVOKED',
-      path: `${share.owner}:${share.virtualPath}`,
-      success: true
-    });
-    return { success: true };
-  });
+  // Share links created in the web file portal (link tokens are never shown to read-only users)
+  handle('get-shares', async () => admin.shares(actor()));
+  handle('revoke-share', async (event, id) => admin.revokeShare(actor(), Number(id)));
 
   // Brute-force protection
-  handle('get-ip-bans', async () => getLoginGuard(db).listBans());
-
-  handle('unban-ip', async (event, ip) => {
-    getLoginGuard(db).unban(ip);
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'IP_UNBANNED', path: ip, success: true });
-    return { success: true };
-  });
-
-  handle('get-security-settings', async () => getLoginGuard(db).settings());
-
-  handle('set-security-settings', async (event, settings) => {
-    saveGuardSettings(db, settings || {});
-    return getLoginGuard(db).settings();
-  });
+  handle('get-ip-bans', async () => admin.listBans());
+  handle('unban-ip', async (event, ip) => admin.unban(actor(), String(ip)));
+  handle('get-security-settings', async () => admin.guardSettings());
+  handle('set-security-settings', async (event, settings) => admin.saveGuardSettings(actor(), settings));
 
   // Directory (LDAP / Active Directory) sign-in
-  handle('get-ldap-settings', async () => publicLdapSettings(db));
-  handle('set-ldap-settings', async (event, settings) => {
-    saveLdapSettings(db, settings || {});
-    return publicLdapSettings(db);
-  });
-  handle('test-ldap', async (event, username) => testLdap(readLdapSettings(db), username || undefined));
+  handle('get-ldap-settings', async () => admin.ldapSettings());
+  handle('set-ldap-settings', async (event, settings) => admin.saveLdapSettings(actor(), settings));
+  handle('test-ldap', async (event, username) => admin.testLdap(actor(), username || undefined));
 
   // Update notifications (GitHub Releases)
-  handle('check-for-update', async () => checkForUpdate(db, app.getVersion()));
+  handle('check-for-update', async () => admin.checkForUpdate());
 
   handle('open-external', async (event, url) => {
     // only release pages of this project
@@ -721,7 +704,7 @@ function setupIpcHandlers(): void {
   // Configuration backup / restore
   handle('export-backup', async (_event: any, passphrase?: string) => {
     // encrypt first: a passphrase that is too short fails before the save dialog
-    const bundle = exportBackup(db, app.getVersion(), typeof passphrase === 'string' && passphrase ? passphrase : undefined);
+    const bundle = admin.exportBackup(actor(), passphrase);
     const result = await dialog.showSaveDialog(mainWindow!, {
       title: 'Save configuration backup',
       defaultPath: `slightsftp-backup-${bundle.createdAt.slice(0, 10)}.json`,
@@ -729,7 +712,7 @@ function setupIpcHandlers(): void {
     });
     if (result.canceled || !result.filePath) return { cancelled: true };
     fs.writeFileSync(result.filePath, JSON.stringify(bundle), { mode: 0o600 });
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'BACKUP_SAVED', path: result.filePath, success: true });
+    admin.audit(actor(), 'BACKUP_SAVED', result.filePath);
     return { success: true, path: result.filePath, encrypted: !!passphrase };
   });
 
@@ -746,245 +729,108 @@ function setupIpcHandlers(): void {
     } catch {
       throw new Error('This is not a SLightSFTP configuration backup');
     }
-    await serverManager.stopAllListeners();
-    try {
-      const summary = await restoreBackup(db, bundle, typeof passphrase === 'string' ? passphrase : undefined);
-      getQuotaManager(db).invalidate();
-      db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'BACKUP_RESTORED', path: result.filePaths[0], success: true });
-      return { success: true, ...summary };
-    } finally {
-      await serverManager.startAllEnabledListeners();
-    }
+    return admin.restoreBackup(actor(), bundle, passphrase, result.filePaths[0]);
   });
 
   // Scheduled backups
-  handle('get-backup-schedule', async () => readBackupSchedule(db));
-  handle('set-backup-schedule', async (_event: any, input: any) => saveBackupSchedule(db, input || {}));
-  handle('run-backup-now', async () => ({ success: true, ...runBackup(db, app.getVersion()), schedule: readBackupSchedule(db) }));
+  handle('get-backup-schedule', async () => admin.backupSchedule());
+  handle('set-backup-schedule', async (_event: any, input: any) => admin.saveBackupSchedule(actor(), input));
+  handle('run-backup-now', async () => admin.runBackupNow(actor()));
 
   // Personal access tokens for the REST API (signed-in user)
-  handle('get-api-tokens', async () => (authenticatedUser ? db.listApiTokens(authenticatedUser.username) : []));
+  handle('get-api-tokens', async () => (authenticatedUser ? admin.apiTokens(actor()) : []));
   handle('create-api-token', async (event, name, expiresInDays) => {
     if (!authenticatedUser) throw new Error('Not signed in');
-    const { token, info } = createApiToken(db, authenticatedUser.username, name, expiresInDays);
-    db.logActivity({ listenerId: null, username: authenticatedUser.username, action: 'API_TOKEN_CREATED', path: info.name, success: true });
-    return { ...info, token };
+    return admin.createApiToken(actor(), name, expiresInDays);
   });
   handle('revoke-api-token', async (event, id) => {
-    const token = authenticatedUser && db.listApiTokens(authenticatedUser.username).find(t => t.id === id);
-    if (!token) throw new Error('Token not found');
-    db.deleteApiToken(id);
-    return { success: true };
+    if (!authenticatedUser) throw new Error('Token not found');
+    return admin.revokeApiToken(actor(), Number(id));
   });
 
   // Recycle bin
-  const trashView = (item: any) => { const { trashPath, ...rest } = item; return rest; };
-  handle('get-trash', async () => ({ settings: recycleSettings(db), items: db.listTrashItems().map(trashView) }));
-  handle('set-trash-settings', async (event, settings) => {
-    saveRecycleSettings(db, settings || {});
-    return recycleSettings(db);
-  });
-  handle('restore-trash-item', async (event, id) => {
-    const item = db.getTrashItem(id);
-    if (!item) throw new Error('Not in the recycle bin');
-    restoreItem(db, item);
-    getQuotaManager(db).invalidate(item.username);
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'TRASH_RESTORED', path: `${item.username}:${item.virtualPath}`, success: true });
-    return { success: true };
-  });
-  handle('purge-trash-item', async (event, id) => {
-    const item = db.getTrashItem(id);
-    if (!item) throw new Error('Not in the recycle bin');
-    purgeItem(db, item);
-    return { success: true };
-  });
-  handle('empty-trash', async () => {
-    const items = db.listTrashItems();
-    items.forEach(item => purgeItem(db, item));
-    return { success: true, count: items.length };
-  });
+  handle('get-trash', async () => admin.trash());
+  handle('set-trash-settings', async (event, settings) => admin.saveTrashSettings(actor(), settings));
+  handle('restore-trash-item', async (event, id) => admin.restoreTrashItem(actor(), Number(id)));
+  handle('purge-trash-item', async (event, id) => admin.purgeTrashItem(actor(), Number(id)));
+  handle('empty-trash', async () => admin.emptyTrash(actor()));
 
   // Audit export
-  handle('get-audit-settings', async () => ({ syslog: readSyslogSettings(db), checksumUploads: checksumsEnabled(db) }));
-
-  handle('set-audit-settings', async (event, input) => {
-    if (input?.syslog) saveSyslogSettings(db, input.syslog);
-    if (input?.checksumUploads !== undefined) db.setSetting('checksumUploads', input.checksumUploads ? 'true' : 'false');
-    return { syslog: readSyslogSettings(db), checksumUploads: checksumsEnabled(db) };
-  });
-
-  handle('test-syslog', async () => {
-    try {
-      await syslog.send(formatSyslog({ listenerId: null, username: authenticatedUser?.username || 'admin', action: 'SYSLOG_TEST', path: '/', success: true, timestamp: new Date().toISOString() }, readSyslogSettings(db).facility));
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err.message };
-    }
-  });
+  handle('get-audit-settings', async () => admin.auditSettings());
+  handle('set-audit-settings', async (event, input) => admin.saveAuditSettings(actor(), input));
+  handle('test-syslog', async () => admin.testSyslog(actor()));
 
   // Cloud storage connections
-  handle('get-storage-connections', async () => listConnectionsForAdmin(db));
+  handle('get-storage-connections', async () => admin.storageConnections());
+  handle('create-storage-connection', async (event, input) => admin.createStorage(actor(), input));
+  handle('update-storage-connection', async (event, id, input) => admin.updateStorage(actor(), Number(id), input));
+  handle('delete-storage-connection', async (event, id) => admin.deleteStorage(actor(), Number(id)));
+  handle('test-storage-connection', async (event, input, id) => admin.testStorage(actor(), input, id));
 
-  handle('create-storage-connection', async (event, input) => {
-    const conn = saveConnection(db, input || {});
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'STORAGE_CREATED', path: conn.name, success: true });
-    return conn;
-  });
-
-  handle('update-storage-connection', async (event, id, input) => {
-    const conn = saveConnection(db, input || {}, Number(id));
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'STORAGE_UPDATED', path: conn.name, success: true });
-    return conn;
-  });
-
-  handle('delete-storage-connection', async (event, id) => {
-    const conn = deleteConnection(db, Number(id));
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'STORAGE_DELETED', path: conn.name, success: true });
-    return { success: true };
-  });
-
-  handle('test-storage-connection', async (event, input, id) => testConnectionInput(db, input || {}, id));
-
-  // Webhooks
   // ── single sign-on (web GUI and portal; the desktop sign-in keeps passwords) ──
   const oidcRedirect = (settings: any) => (settings.publicUrl ? callbackUrl(settings) : `${webServer?.getUrl() || 'http://localhost:3000'}/auth/oidc/callback`);
   handle('get-oidc-settings', async () => {
-    const settings = publicOidcSettings(db);
+    const settings = admin.oidcSettings();
     return { ...settings, redirectUri: oidcRedirect(settings) };
   });
   handle('set-oidc-settings', async (event, input) => {
-    const saved = saveOidcSettings(db, input || {});
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'OIDC_SETTINGS_CHANGED', path: saved.issuer || '-', success: true });
+    const saved = admin.saveOidcSettings(actor(), input);
     return { ...saved, redirectUri: oidcRedirect(saved) };
   });
 
   // ── email notifications ──
-  handle('get-email-settings', async () => {
-    const settings: any = { ...publicSmtpSettings(db), lastResult: db.getSetting('smtpLastResult') || null };
-    if (desktopViewer()) { settings.username = settings.username ? '…' : ''; settings.to = settings.to.map(() => '…'); }
-    return settings;
-  });
-  handle('set-email-settings', async (event, input) => {
-    const saved = saveSmtpSettings(db, input || {});
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'EMAIL_SETTINGS_CHANGED', path: saved.host || '-', success: true });
-    return saved;
-  });
-  handle('test-email', async (event, input) => {
-    await (emailNotifier ?? new EmailNotifier(db)).test(input || {});
-    return { ok: true };
-  });
+  handle('get-email-settings', async () => admin.emailSettings(actor()));
+  handle('set-email-settings', async (event, input) => admin.saveEmailSettings(actor(), input));
+  handle('test-email', async (event, input) => admin.testEmail(actor(), input));
 
   // ── Let's Encrypt certificates ──
-  handle('get-acme', async () => describeAcme(db));
-  handle('set-acme', async (event, input) => {
-    const settings = saveAcmeSettings(db, input || {});
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'ACME_SETTINGS_CHANGED', path: settings.domains.join(', ') || '-', success: true });
-    if (settings.enabled && !serverManager.isManagedElsewhere) void acmeManager?.renewIfDue();
-    return describeAcme(db);
-  });
-  handle('issue-acme-certificate', async () => {
-    if (serverManager.isManagedElsewhere) throw new Error('The Windows service manages the certificate: restart it to renew now.');
-    if (!acmeManager) throw new Error('Not ready yet');
-    await acmeManager.issueNow();
-    return describeAcme(db);
-  });
+  handle('get-acme', async () => admin.acme());
+  handle('set-acme', async (event, input) => admin.saveAcme(actor(), input));
+  handle('issue-acme-certificate', async () => admin.issueAcmeCertificate(actor()));
 
   // ── user groups ──
-  const logGroup = (action: string, name: string) =>
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action, path: name, success: true });
-  handle('get-groups', async () => groups.listGroups(db));
-  handle('get-group', async (event, id) => {
-    const group = groups.describeGroup(db, Number(id));
-    if (!group) throw new Error('Group not found');
-    return group;
-  });
-  handle('get-group-memberships', async () => groups.groupNamesByUser(db));
-  handle('create-group', async (event, input) => {
-    const group = serverManager.applyAccessChange('all', () => groups.createGroup(db, input));
-    logGroup('GROUP_CREATED', group.name);
-    return group;
-  });
-  handle('update-group', async (event, id, input) => {
-    const group = serverManager.applyAccessChange('all', () => groups.updateGroup(db, Number(id), input));
-    logGroup('GROUP_UPDATED', group.name);
-    return group;
-  });
-  handle('delete-group', async (event, id) => {
-    const group = serverManager.applyAccessChange('all', () => groups.deleteGroup(db, Number(id)));
-    logGroup('GROUP_DELETED', group.name);
-    return { success: true };
-  });
+  handle('get-groups', async () => admin.groups());
+  handle('get-group', async (event, id) => admin.group(Number(id)));
+  handle('get-group-memberships', async () => admin.groupMemberships());
+  handle('create-group', async (event, input) => admin.createGroup(actor(), input));
+  handle('update-group', async (event, id, input) => admin.updateGroup(actor(), Number(id), input));
+  handle('delete-group', async (event, id) => admin.deleteGroup(actor(), Number(id)));
 
-  handle('get-webhooks', async () => db.listWebhooks().map(describeWebhook).map(h =>
-    desktopViewer() ? { ...h, url: (() => { try { return `${new URL(h.url).origin}/…`; } catch { return '…'; } })() } : h));
-
-  handle('create-webhook', async (event, input) => {
-    const clean = validateWebhookInput(input || {});
-    const id = db.createWebhook({ format: 'json', enabled: true, ...clean } as any);
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'WEBHOOK_CREATED', path: clean.name!, success: true });
-    return describeWebhook(db.getWebhook(id)!);
-  });
-
-  handle('update-webhook', async (event, id, input) => {
-    if (!db.getWebhook(id)) throw new Error('Webhook not found');
-    db.updateWebhook(id, validateWebhookInput(input || {}, true));
-    const hook = db.getWebhook(id)!;
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'WEBHOOK_UPDATED', path: hook.name, success: true });
-    return describeWebhook(hook);
-  });
-
-  handle('delete-webhook', async (event, id) => {
-    const hook = db.getWebhook(id);
-    if (!hook) throw new Error('Webhook not found');
-    db.deleteWebhook(id);
-    db.logActivity({ listenerId: null, username: authenticatedUser?.username || 'system', action: 'WEBHOOK_DELETED', path: hook.name, success: true });
-    return { success: true };
-  });
-
-  handle('test-webhook', async (event, id) => {
-    const hook = db.getWebhook(id);
-    if (!hook) throw new Error('Webhook not found');
-    return webhooks.test(hook, authenticatedUser?.username || 'admin');
-  });
+  // ── webhooks (read-only users see only each URL's host) ──
+  handle('get-webhooks', async () => admin.webhooks(actor()));
+  handle('create-webhook', async (event, input) => admin.createWebhook(actor(), input));
+  handle('update-webhook', async (event, id, input) => admin.updateWebhook(actor(), Number(id), input));
+  handle('delete-webhook', async (event, id) => admin.deleteWebhook(actor(), Number(id)));
+  handle('test-webhook', async (event, id) => admin.testWebhook(actor(), Number(id)));
 
   // Server identity that admins can hand to users for verification
-  handle('get-server-identity', async () => {
-    return { sshHostKeyFingerprint: hostKeyFingerprint() };
-  });
+  handle('get-server-identity', async () => admin.serverIdentity());
 
   // Two-factor sign-in for the signed-in user
   handle('totp-setup', async () => {
     if (!authenticatedUser) throw new Error('Not signed in');
-    return beginTotpSetup(db, authenticatedUser.username);
+    return admin.beginTotpSetup(actor());
   });
 
   handle('totp-enable', async (event, code) => {
-    if (!authenticatedUser || !confirmTotpSetup(db, authenticatedUser.username, code)) {
+    if (!authenticatedUser || !admin.enableTotp(actor(), code)) {
       throw new Error('That code is not valid. Check the time on your phone and try again.');
     }
-    db.logActivity({ listenerId: null, username: authenticatedUser.username, action: 'GUI_2FA_ENABLED', path: '/', success: true });
     return { success: true };
   });
 
   handle('totp-disable', async (event, code) => {
-    if (!authenticatedUser || !disableTotp(db, authenticatedUser.username, code)) {
+    if (!authenticatedUser || !admin.disableTotp(actor(), code)) {
       throw new Error('Invalid two-factor code');
     }
-    db.logActivity({ listenerId: null, username: authenticatedUser.username, action: 'GUI_2FA_DISABLED', path: '/', success: true });
     return { success: true };
   });
 
   // Get authenticated user info
   handle('get-authenticated-user', async () => {
-    logger.debug('IPC: get-authenticated-user called');
-    const result = authenticatedUser ? { 
-      username: authenticatedUser.username, 
-      id: authenticatedUser.id,
-      totpEnabled: !!db.getUser(authenticatedUser.username)?.totpEnabled,
-      guiRole: guiRoleFrom(db.getUser(authenticatedUser.username)?.guiRole)
-    } : null;
-    logger.debug('Returning:', result);
-    return result;
+    if (!authenticatedUser) return null;
+    const current = admin.currentUser(actor());
+    return { username: authenticatedUser.username, id: authenticatedUser.id, totpEnabled: current.totpEnabled, guiRole: current.guiRole };
   });
 
   // Logout handler
@@ -1022,132 +868,19 @@ function setupIpcHandlers(): void {
     return { success: true };
   });
 
-  // User operations
-  handle('create-user', async (event, user) => {
-    const { quotaMb, ...fields } = user || {};
-    const userId = db.createUser({
-      ...fields,
-      guiRole: guiRoleFrom(fields.guiRole),
-      allowedIps: cleanAllowedIps(fields.allowedIps),
-      publicKey: cleanAuthorizedKeys(fields.publicKey),
-      quotaBytes: quotaFromMegabytes(quotaMb),
-      uploadLimitKBps: limitFromForm(fields.uploadLimitKBps),
-      downloadLimitKBps: limitFromForm(fields.downloadLimitKBps)
-    });
-    
-    // Log user creation
-    db.logActivity({
-      listenerId: null,
-      username: authenticatedUser?.username || 'system',
-      action: 'USER_CREATED',
-      path: `/users/${user.username}`,
-      success: true
-    });
-    
-    return userId;
-  });
-  
-  // Password hashes and TOTP secrets never leave the main process
-  const withoutPassword = (user: any) => (user ? publicUser(user) : user);
-
-  handle('get-user', async (event, username) => {
-    return withoutPassword(db.getUser(username));
-  });
-  
-  handle('get-all-users', async () => {
-    return db.getAllUsers().map(withoutPassword);
-  });
-  
+  // Users (password hashes and TOTP secrets never leave the main process)
+  handle('create-user', async (event, user) => (await admin.createUser(actor(), user)).id);
+  handle('get-user', async (event, username) => (db.getUser(username) ? admin.user(username) : undefined));
+  handle('get-all-users', async () => admin.users());
   handle('update-user', async (event, username, updates, listeners, virtualPaths, permissions) => {
-    const user = db.getUser(username);
-    if (!user) throw new Error('User not found');
-    
-    // Update user
-    if (updates && updates.allowedIps !== undefined) {
-      updates = { ...updates, allowedIps: cleanAllowedIps(updates.allowedIps) };
-    }
-    if (updates && updates.publicKey !== undefined) {
-      updates = { ...updates, publicKey: cleanAuthorizedKeys(updates.publicKey) };
-    }
-    if (updates) {
-      for (const key of ['uploadLimitKBps', 'downloadLimitKBps'] as const) {
-        if (updates[key] !== undefined) updates = { ...updates, [key]: limitFromForm(updates[key]) };
-      }
-    }
-    if (updates && updates.quotaMb !== undefined) {
-      const { quotaMb, ...rest } = updates;
-      updates = { ...rest, quotaBytes: quotaFromMegabytes(quotaMb) };
-      getQuotaManager(db).invalidate(username);
-    }
-    if (updates) {
-      // Admins may reset (turn off) two-factor sign-in, never set secrets or turn it on
-      const { totpSecret: _s, totpPendingSecret: _p, totpEnabled, ...rest } = updates;
-      updates = totpEnabled === false ? { ...rest, totpEnabled: false } : rest;
-    }
-    if (updates && updates.guiRole !== undefined) updates = { ...updates, guiRole: guiRoleFrom(updates.guiRole) };
-    // never demote / lock out the last administrator
-    if (updates) assertAdminRemains(db, username, Object.fromEntries(Object.entries(updates).filter(([, v]) => v !== undefined)));
-    // SFTP / FTP sessions end when this changes the user's credentials or access
-    serverManager.applyAccessChange([username], () => {
-      db.updateUser(username, updates);
-      // Replace subscriptions / permissions / virtual paths as sent by the Edit User dialog
-      if (Array.isArray(listeners) && Array.isArray(virtualPaths)) {
-        db.replaceUserAccess(user.id!, listeners, virtualPaths, Array.isArray(permissions) ? permissions : []);
-      }
-    });
-    // a new password signs the user out everywhere (web GUI and file portal), revoked
-    // GUI access out of the web GUI; sessions live in the database, so this works
-    // whether or not the web server is running
-    if (updates?.password) endSignIns(db, username);
-    if (updates && (updates.password || updates.guiEnabled === false)) {
-      db.deleteSessionsForUser('admin', username);
-      webServer?.dropSessions(username);
-    }
+    await admin.updateUser(actor(), username, updates || {}, { listeners, virtualPaths, permissions });
+  });
+  handle('delete-user', async (event, username) => { await admin.deleteUser(actor(), username); });
+  handle('get-user-usage', async (event, username) => admin.userUsage(username));
+  handle('get-user-listeners', async (event, userId) => admin.userListeners(userId));
+  handle('get-virtual-paths', async (event, userId) => admin.virtualPaths(userId));
+  handle('get-permission', async (event, userId, listenerId) => admin.permission(userId, listenerId));
 
-    // Log user update
-    db.logActivity({
-      listenerId: null,
-      username: authenticatedUser?.username || 'system',
-      action: 'USER_UPDATED',
-      path: `/users/${username}`,
-      success: true
-    });
-  });
-  
-  handle('delete-user', async (event, username) => {
-    assertAdminRemains(db, username, 'delete');
-    serverManager.applyAccessChange([username], () => db.deleteUser(username));
-    endSignIns(db, username);
-    webServer?.dropSessions(username);
-    
-    // Log user deletion
-    db.logActivity({
-      listenerId: null,
-      username: authenticatedUser?.username || 'system',
-      action: 'USER_DELETED',
-      path: `/users/${username}`,
-      success: true
-    });
-  });
-  
-  handle('get-user-usage', async (event, username) => {
-    const user = db.getUser(username);
-    if (!user) throw new Error('User not found');
-    return getQuotaManager(db).usage(user);
-  });
-
-  handle('get-user-listeners', async (event, userId) => {
-    return db.getUserListeners(userId);
-  });
-  
-  handle('get-virtual-paths', async (event, userId) => {
-    return db.getVirtualPaths(userId);
-  });
-  
-  handle('get-permission', async (event, userId, listenerId) => {
-    return db.getPermission(userId, listenerId);
-  });
-  
   handle('select-directory', async () => {
     const result = await dialog.showOpenDialog({
       properties: ['openDirectory']
@@ -1155,109 +888,18 @@ function setupIpcHandlers(): void {
     return result.canceled ? null : result.filePaths[0];
   });
   
-  // Listener operations
-  handle('create-listener', async (event, listener) => {
-    const listenerId = db.createListener(listener);
-    
-    // Log listener creation
-    db.logActivity({
-      listenerId: listenerId,
-      username: authenticatedUser?.username || 'system',
-      action: 'LISTENER_CREATED',
-      path: `/listeners/${listener.name}`,
-      success: true
-    });
-    
-    return listenerId;
-  });
-  
-  handle('get-listener', async (event, id) => {
-    return db.getListener(id);
-  });
-  
-  handle('get-all-listeners', async () => {
-    return db.getAllListeners();
-  });
-  
-  handle('update-listener', async (event, id, updates) => {
-    db.updateListener(id, updates);
-    
-    const listener = db.getListener(id);
+  // Listeners
+  handle('create-listener', async (event, listener) => (await admin.createListener(actor(), listener)).id);
+  handle('get-listener', async (event, id) => db.getListener(id));
+  handle('get-all-listeners', async () => admin.listeners());
+  handle('update-listener', async (event, id, updates) => { await admin.updateListener(actor(), Number(id), updates); });
+  handle('delete-listener', async (event, id) => { await admin.deleteListener(actor(), Number(id)); });
+  handle('start-listener', async (event, id) => { await admin.startListener(actor(), Number(id)); });
+  handle('stop-listener', async (event, id) => { await admin.stopListener(actor(), Number(id)); });
+  handle('get-listener-status', async (event, id) => serverManager.getListenerStatus(id));
 
-    // Apply the new settings (e.g. port) to a running listener
-    if (serverManager.isListenerRunning(id)) {
-      if (listener?.enabled) {
-        await serverManager.restartListener(id);
-      } else {
-        await serverManager.stopListener(id);
-      }
-    }
-    
-    // Log listener update
-    db.logActivity({
-      listenerId: id,
-      username: authenticatedUser?.username || 'system',
-      action: 'LISTENER_UPDATED',
-      path: `/listeners/${listener?.name || id}`,
-      success: true
-    });
-  });
-  
-  handle('delete-listener', async (event, id) => {
-    const listener = db.getListener(id);
-    
-    if (serverManager.isListenerRunning(id)) {
-      await serverManager.stopListener(id);
-    }
-    db.deleteListener(id);
-    
-    // Log listener deletion
-    db.logActivity({
-      listenerId: id,
-      username: authenticatedUser?.username || 'system',
-      action: 'LISTENER_DELETED',
-      path: `/listeners/${listener?.name || id}`,
-      success: true
-    });
-  });
-  
-  // Server management
-  handle('start-listener', async (event, id) => {
-    await serverManager.startListener(id);
-    
-    const listener = db.getListener(id);
-    
-    // Log listener start
-    db.logActivity({
-      listenerId: id,
-      username: authenticatedUser?.username || 'system',
-      action: 'LISTENER_STARTED',
-      path: `/listeners/${listener?.name || id}`,
-      success: true
-    });
-  });
-  
-  handle('stop-listener', async (event, id) => {
-    await serverManager.stopListener(id);
-    
-    const listener = db.getListener(id);
-    
-    // Log listener stop
-    db.logActivity({
-      listenerId: id,
-      username: authenticatedUser?.username || 'system',
-      action: 'LISTENER_STOPPED',
-      path: `/listeners/${listener?.name || id}`,
-      success: true
-    });
-  });
-  
-  handle('get-listener-status', async (event, id) => {
-    return serverManager.getListenerStatus(id);
-  });
-  
   handle('get-all-listener-statuses', async () => {
-    const statuses = serverManager.getAllListenerStatuses();
+    const statuses: any[] = admin.listenerStatuses();
     
     // Always add Web GUI Server to the list
     statuses.push({
@@ -1276,62 +918,20 @@ function setupIpcHandlers(): void {
     return statuses;
   });
   
-  // Active sessions
-  handle('get-active-sessions', async () => {
-    return serverManager.getActiveSessions();
-  });
+  // Active SFTP / FTP sessions
+  handle('get-active-sessions', async () => admin.activeSessions());
+  handle('disconnect-session', async (event, sessionId) => admin.disconnectSession(actor(), String(sessionId)));
 
-  handle('disconnect-session', async (event, sessionId) => {
-    const result = serverManager.disconnectSession(sessionId);
-    
-    // Log session disconnect
-    db.logActivity({
-      listenerId: null,
-      username: authenticatedUser?.username || 'system',
-      action: 'SESSION_DISCONNECTED',
-      path: `/sessions/${sessionId}`,
-      success: result
-    });
-    
-    return result;
-  });
-  
-  // Activity log
-  handle('get-recent-activities', async (event, listenerId, limit) => {
-    return db.getRecentActivities(listenerId, limit);
-  });
-
-  handle('get-activity-count', async () => {
-    return db.getActivityCount();
-  });
-
-  // Clearing the log is itself logged (who, what, how much), so it leaves a trace
-  const logCleared = (what: string, count: number) => db.logActivity({
-    listenerId: null, username: authenticatedUser?.username || 'system', action: 'ACTIVITY_LOG_CLEARED', path: `${what}: ${count} entr${count === 1 ? 'y' : 'ies'}`, success: true,
-  });
-
+  // Activity log (clearing it is itself logged)
+  handle('get-recent-activities', async (event, listenerId, limit) => admin.recentActivities(listenerId, limit));
+  handle('get-activity-count', async () => admin.activityCount());
   handle('clear-activities-by-date', async (event, beforeDate) => {
-    const count = db.clearActivitiesByDate(beforeDate);
-    logCleared(`before ${beforeDate}`, count);
-    return { count };
+    if (!beforeDate) throw new Error('Choose a date');
+    return admin.clearActivities(actor(), String(beforeDate));
   });
-
-  handle('clear-all-activities', async () => {
-    const count = db.clearAllActivities();
-    logCleared('all', count);
-    return { count };
-  });
-
-  handle('cleanup-old-activities', async () => {
-    const count = db.cleanupOldActivities();
-    logCleared('older than the retention period', count);
-    return { count };
-  });
-
-  handle('get-old-logs-stats', async (event, retentionDays) => {
-    const count = db.getOldLogsStats(retentionDays);
-    return { count };
-  });
+  handle('clear-all-activities', async () => admin.clearActivities(actor()));
+  handle('cleanup-old-activities', async () => admin.cleanupOldActivities(actor()));
+  handle('get-old-logs-stats', async (event, retentionDays) => ({ count: admin.oldActivityCount(parseInt(retentionDays, 10)) }));
 
   handle('save-activity-log', async (event, csvContent) => {
     try {
@@ -1355,108 +955,28 @@ function setupIpcHandlers(): void {
     }
   });
 
-  // Settings
-  handle('get-setting', async (event, key) => {
-    return SECRET_SETTINGS.has(key) ? undefined : db.getSetting(key);
-  });
+  // Settings (secrets are never returned)
+  handle('get-setting', async (event, key) => admin.setting(key));
+  handle('set-setting', async (event, key, value) => { admin.setSetting(actor(), String(key), value); });
+  handle('get-all-settings', async () => admin.settings());
 
-  handle('set-setting', async (event, key, value) => {
-    const problem = validateSetting(String(key), String(value));
-    if (problem) throw new Error(problem);
-    db.setSetting(key, String(value));
-  });
-
-  handle('get-all-settings', async () => {
-    return publicSettings(db.getAllSettings());
-  });
-
-  // File browsing
-  handle('browse-files', async (event, username, path) => {
-    const fs = require('fs');
-    const pathModule = require('path');
-    
-    const user = db.getUser(username);
-    if (!user) throw new Error('User not found');
-    
-    const virtualPaths = db.getEffectiveVirtualPaths(user.id!);
-    if (virtualPaths.length === 0) {
-      throw new Error('User has no virtual paths configured');
-    }
-    
-    const resolved = resolveUserPath(virtualPaths, path);
-    if (!resolved) throw new Error('No access to this path');
-    const realPath = resolved.localPath;
-
-    const cloud = cloudTarget(db, realPath);
-    if (cloud) {
-      const entries = await cloud.backend.list(cloud.key).catch(() => { throw new Error('Path not found'); });
-      return { files: entries.map(e => ({ name: e.name, size: e.size, mtime: e.mtime, isDirectory: e.isDir })) };
-    }
-    
-    if (!fs.existsSync(realPath) || !fs.statSync(realPath).isDirectory()) {
-      throw new Error('Path not found');
-    }
-    
-    const files = fs.readdirSync(realPath);
-    const fileList = files.map((file: string) => {
-      const filePath = pathModule.join(realPath, file);
-      const stats = fs.statSync(filePath);
-      return {
-        name: file,
-        size: stats.size,
-        mtime: stats.mtime,
-        isDirectory: stats.isDirectory()
-      };
-    });
-    
-    return { files: fileList };
+  // Users' files
+  handle('browse-files', async (event, username, virtualPath) => {
+    const { files } = await admin.browse(username, virtualPath);
+    return { files: files.map(f => ({ name: f.name, size: f.size, mtime: f.modified, isDirectory: f.type === 'directory' })) };
   });
 
   handle('download-file', async (event, username, filePath) => {
-    const fs = require('fs');
-    const pathModule = require('path');
-    
-    const user = db.getUser(username);
-    if (!user) throw new Error('User not found');
-    
-    const virtualPaths = db.getEffectiveVirtualPaths(user.id!);
-    if (virtualPaths.length === 0) {
-      throw new Error('User has no virtual paths configured');
+    const target = await admin.downloadTarget(actor(), username, filePath);
+    const saveTo = await dialog.showSaveDialog({ defaultPath: target.name, filters: [{ name: 'All Files', extensions: ['*'] }] });
+    if (saveTo.canceled || !saveTo.filePath) return { success: false };
+    if (target.kind === 'cloud') {
+      await pipeline(await target.backend.read(target.key), fs.createWriteStream(saveTo.filePath));
+    } else {
+      await fs.promises.copyFile(target.localPath, saveTo.filePath);
     }
-    
-    const resolved = resolveUserPath(virtualPaths, filePath);
-    if (!resolved) throw new Error('No access to this path');
-    const realPath = resolved.localPath;
-
-    const cloud = cloudTarget(db, realPath);
-    if (cloud) {
-      const entry = await cloud.backend.stat(cloud.key);
-      if (!entry || entry.isDir) throw new Error('File not found');
-      const saveTo = await dialog.showSaveDialog({ defaultPath: entry.name, filters: [{ name: 'All Files', extensions: ['*'] }] });
-      if (saveTo.canceled || !saveTo.filePath) return { success: false };
-      const { pipeline } = require('stream/promises');
-      await pipeline(await cloud.backend.read(cloud.key), fs.createWriteStream(saveTo.filePath));
-      return { success: true, savedPath: saveTo.filePath };
-    }
-    
-    if (!fs.existsSync(realPath) || fs.statSync(realPath).isDirectory()) {
-      throw new Error('File not found');
-    }
-    
-    // Show save dialog
-    const result = await dialog.showSaveDialog({
-      defaultPath: pathModule.basename(realPath),
-      filters: [
-        { name: 'All Files', extensions: ['*'] }
-      ]
-    });
-    
-    if (!result.canceled && result.filePath) {
-      fs.copyFileSync(realPath, result.filePath);
-      return { success: true, savedPath: result.filePath };
-    }
-    
-    return { success: false };
+    admin.audit(actor(), 'FILE_DOWNLOAD', `${username}:${filePath}`);
+    return { success: true, savedPath: saveTo.filePath };
   });
 
   // Windows service: run the server in the background, across sign-outs and reboots
@@ -1668,6 +1188,7 @@ app.whenReady().then(async () => {
   setInterval(cleanupActivities, 86_400_000).unref();
   
   setupServerManager();
+  admin = createAdminService();
   setupIpcHandlers();
   
   // Show login window instead of main window

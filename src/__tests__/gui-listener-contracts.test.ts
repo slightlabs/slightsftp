@@ -18,7 +18,7 @@ describe('Web GUI Listener Contracts', () => {
   test('web API listener statuses include Web GUI server entry', () => {
     const src = readSource('web-server.ts');
 
-    expect(src).toContain("this.app.get('/api/listener-statuses'");
+    expect(src).toMatch(/\.get\('\/api\/listener-statuses'/);
     expect(src).toContain("name: 'Web GUI Server'");
     expect(src).toMatch(/protocol: .*'HTTPS' : 'HTTP'/);
     expect(src).toContain('id: -1');

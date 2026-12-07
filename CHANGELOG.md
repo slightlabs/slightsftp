@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+The desktop app and the web GUI now share one implementation of every admin action
+(`src/admin-service.ts`). Before, each had its own copy, and the copies had drifted apart.
+
+### Security
+- Desktop app: these changes were not recorded in the activity log, but are now: brute-force,
+  directory (LDAP), audit-export, recycle-bin and backup-schedule settings, plain settings,
+  revoking an API token, and purging or emptying the recycle bin. Revoking a token from the
+  desktop app also closes live web GUI connections opened with it.
+- Read-only GUI users are refused by the admin service itself, in addition to the checks in
+  each front end.
+- Desktop file browser: links that lead outside the user's folder are left out of listings, as
+  in the web GUI, and one broken link no longer makes the whole listing fail. Downloads from the
+  desktop app are recorded in the activity log.
+
+### Fixed
+- Web GUI / REST API: saving a running listener as disabled restarted it, which then failed.
+  It now stops it.
+- Desktop app: an enabled listener now starts when you create or re-enable it, as in the web
+  GUI. Changing the trusted proxies setting in the desktop app applies to its running web GUI
+  straight away.
+- Desktop app: "clear entries before a date" with no date no longer reaches the database.
+- REST API: adding or removing a user's listener subscription or virtual path for an unknown
+  user answers 404, and these changes are now recorded in the activity log, as is disconnecting
+  an SFTP / FTP session.
+
+### Changed
+- Activity log entries for the same action now read the same from both front ends (for example
+  `Deleted user 'bob'` instead of `/users/bob` from the desktop app). Action names are
+  unchanged: entries from the web GUI keep their `WEB_` prefix.
+
 ## v1.14.0 — 2026-12-07
 
 Fixes from a full security review of the code.

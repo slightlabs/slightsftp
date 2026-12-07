@@ -325,7 +325,7 @@ describe('Electron main process (main.ts) with real backend', () => {
       await invoke('delete-user', 'bob');
       expect(await invoke('get-user', 'bob')).toBeUndefined();
       const recent = await invoke('get-recent-activities', undefined, 20);
-      expect(recent.find((a: any) => a.action === 'USER_DELETED')).toMatchObject({ username: 'admin', path: '/users/bob' });
+      expect(recent.find((a: any) => a.action === 'USER_DELETED')).toMatchObject({ username: 'admin', path: "Deleted user 'bob'" });
     });
   });
 
@@ -336,6 +336,9 @@ describe('Electron main process (main.ts) with real backend', () => {
     beforeAll(async () => {
       port = await getFreePort();
       sftpId = await invoke('create-listener', { name: 'IPC SFTP', protocol: 'SFTP', bindingIp: '127.0.0.1', port, enabled: true });
+      // an enabled listener starts as soon as it is created (as in the web GUI)
+      expect((await invoke('get-listener-status', sftpId)).running).toBe(true);
+      await invoke('stop-listener', sftpId);
       const admin = await invoke('get-user', 'admin');
       const subs = await invoke('get-user-listeners', admin.id);
       await invoke('update-user', 'admin', {}, [...subs, sftpId], await invoke('get-virtual-paths', admin.id), []);
@@ -427,6 +430,12 @@ describe('Electron main process (main.ts) with real backend', () => {
       expect(await invoke('save-activity-log', 'x')).toEqual({ success: false, cancelled: true });
     });
 
+    test('clear-activities-by-date without a date clears nothing', async () => {
+      const before = await invoke('get-activity-count');
+      await expect(invoke('clear-activities-by-date', '')).rejects.toThrow(/Choose a date/);
+      expect(await invoke('get-activity-count')).toBe(before);
+    });
+
     test('clear-activities-by-date and clear-all-activities report counts', async () => {
       const byDate = await invoke('clear-activities-by-date', new Date(Date.now() + 60_000).toISOString());
       expect(byDate.count).toBeGreaterThan(0);
@@ -464,7 +473,7 @@ describe('Electron main process (main.ts) with real backend', () => {
       expect(fs.readFileSync(target, 'utf8')).toBe('hi');
 
       await expect(invoke('download-file', 'admin', '/../../config/outside.txt')).rejects.toThrow(/No access/);
-      await expect(invoke('download-file', 'admin', '/sub')).rejects.toThrow(/not found/);
+      await expect(invoke('download-file', 'admin', '/sub')).rejects.toThrow(/is a directory/);
     });
 
     test('select-directory returns the chosen folder or null', async () => {
