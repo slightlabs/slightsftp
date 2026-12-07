@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.15.1 — 2026-12-07
 
 ### Security
 - Single sign-on: an ID token whose algorithm is the name of a built-in JavaScript property
