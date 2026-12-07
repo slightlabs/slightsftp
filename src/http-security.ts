@@ -137,7 +137,7 @@ export function sameOriginOnly(req: Request, res: Response, next: NextFunction):
   }
   const allowed = new Set([String(req.headers.host || '').toLowerCase()]);
   // behind a trusted proxy that rewrites Host, Express exposes the original via req.host
-  if ((req as any).host) allowed.add(String((req as any).host).toLowerCase());
+  if (req.host) allowed.add(String(req.host).toLowerCase());
   if (host && allowed.has(host)) {
     next();
     return;

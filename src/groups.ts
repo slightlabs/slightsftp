@@ -98,7 +98,7 @@ function validateInput(db: DatabaseManager, raw: unknown, creating: boolean): Gr
       const key = virtualPath.slice(0, end) || '/';
       if (seen.has(key)) throw new Error(`Folder ${virtualPath} is listed twice`);
       seen.add(key);
-      const folder: any = { virtualPath, localPath };
+      const folder: NonNullable<typeof out.folders>[number] = { virtualPath, localPath };
       if (f.id !== undefined) folder.id = Number(f.id);
       for (const k of FOLDER_KEYS) if (f[k] !== undefined) folder[k] = f[k] === true;
       return folder;

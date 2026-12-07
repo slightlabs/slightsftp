@@ -11,6 +11,7 @@ import * as path from 'path';
 import { DatabaseManager } from './database';
 import { exportBackup } from './backup';
 import logger from './logger';
+import { errorMessage } from './service-errors';
 
 export interface BackupSchedule {
   enabled: boolean;
@@ -104,9 +105,9 @@ export function runBackup(db: DatabaseManager, appVersion: string, now = new Dat
     db.setSetting('backupLastResult', `ok: ${path.basename(file)}${passphrase ? ' (encrypted)' : ''}`);
     db.logActivity({ listenerId: null, username: 'system', action: 'BACKUP_SCHEDULED', path: file, success: true });
     return { file, encrypted: !!passphrase };
-  } catch (err: any) {
+  } catch (err) {
     db.setSetting('backupLastRunAt', now.toISOString());
-    db.setSetting('backupLastResult', `failed: ${err?.message || err}`);
+    db.setSetting('backupLastResult', `failed: ${errorMessage(err)}`);
     db.logActivity({ listenerId: null, username: 'system', action: 'BACKUP_SCHEDULED_FAILED', path: dir, success: false });
     throw err;
   }
@@ -139,8 +140,8 @@ export class BackupScheduler {
       if (!backupDue(readBackupSchedule(this.db), now)) return;
       const { file } = runBackup(this.db, this.appVersion, now);
       logger.info(`Scheduled backup written: ${file}`);
-    } catch (err: any) {
-      logger.error(`Scheduled backup failed: ${err?.message || err}`);
+    } catch (err) {
+      logger.error(`Scheduled backup failed: ${errorMessage(err)}`);
     }
   }
 

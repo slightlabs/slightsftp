@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { VirtualPath } from './types';
 import { cloudPath, isCloudPath, joinKey, parseCloudPath } from './cloud-storage';
+import { errorCode } from './service-errors';
 
 export interface ResolvedUserPath {
   virtualPath: VirtualPath;
@@ -196,8 +197,8 @@ export function escapesRoot(root: string, localPath: string): boolean {
     try {
       const real = fs.realpathSync.native(current);
       return !inside(realRoot, path.join(real, ...rest));
-    } catch (err: any) {
-      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return true;
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT' && errorCode(err) !== 'ENOTDIR') return true;
       // exists as an entry but can't be resolved: a dangling (or looping) link
       try {
         fs.lstatSync(current);
@@ -230,8 +231,8 @@ async function escapesRealRootAsync(realRoot: string, localPath: string): Promis
     try {
       const real = await fs.promises.realpath(current);
       return !inside(realRoot, path.join(real, ...rest));
-    } catch (err: any) {
-      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return true;
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT' && errorCode(err) !== 'ENOTDIR') return true;
       // exists as an entry but can't be resolved: a dangling (or looping) link
       if (await fs.promises.lstat(current).then(() => true, () => false)) return true;
     }

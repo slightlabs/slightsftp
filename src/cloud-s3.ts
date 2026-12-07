@@ -9,14 +9,25 @@ import {
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import { CloudBackend, CloudEntry, CloudError, cleanKey } from './cloud-storage';
+import { errorField } from './service-errors';
 
 const COPY_LIMIT = 5 * 1024 ** 3; // CopyObject's single-request limit
+
+/** An S3 connection's settings (validated by normalizeConnection in cloud-storage.ts). */
+export interface S3Config {
+  bucket: string;
+  region?: string;
+  endpoint?: string;
+  forcePathStyle?: boolean;
+  accessKeyId: string;
+  secretAccessKey: string;
+}
 
 export class S3Backend implements CloudBackend {
   private client: S3Client;
   private bucket: string;
 
-  constructor(config: Record<string, any>) {
+  constructor(config: S3Config) {
     this.bucket = config.bucket;
     this.client = new S3Client({
       region: config.region || 'us-east-1',
@@ -34,7 +45,7 @@ export class S3Backend implements CloudBackend {
     try {
       const res = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
       return { name: baseName(key), isDir: false, size: Number(res.ContentLength || 0), mtime: res.LastModified || new Date(0) };
-    } catch (err: any) {
+    } catch (err) {
       if (isNotFound(err)) return null;
       throw err;
     }
@@ -94,9 +105,9 @@ export class S3Backend implements CloudBackend {
     try {
       const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key, Range: start ? `bytes=${start}-` : undefined }));
       return res.Body as Readable;
-    } catch (err: any) {
+    } catch (err) {
       if (isNotFound(err)) throw new CloudError('ENOENT');
-      if (err?.name === 'InvalidRange') return Readable.from([]);
+      if (errorField(err, 'name') === 'InvalidRange') return Readable.from([]);
       throw err;
     }
   }
@@ -169,6 +180,7 @@ function baseName(key: string): string {
   return key.slice(key.lastIndexOf('/') + 1);
 }
 
-function isNotFound(err: any): boolean {
-  return err?.name === 'NotFound' || err?.name === 'NoSuchKey' || err?.$metadata?.httpStatusCode === 404;
+function isNotFound(err: unknown): boolean {
+  const name = errorField(err, 'name');
+  return name === 'NotFound' || name === 'NoSuchKey' || (errorField(err, '$metadata') as { httpStatusCode?: number } | undefined)?.httpStatusCode === 404;
 }

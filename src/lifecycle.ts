@@ -5,9 +5,9 @@
  */
 
 export interface Log {
-  info(...args: any[]): void;
-  warn(...args: any[]): void;
-  error(...args: any[]): void;
+  info(...args: unknown[]): void;
+  warn(...args: unknown[]): void;
+  error(...args: unknown[]): void;
 }
 
 /** A shutdown step; graceMs is how long listeners may let transfers finish. */

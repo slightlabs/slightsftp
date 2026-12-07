@@ -118,7 +118,7 @@ export function buildServiceConfig(o: ServiceConfigOptions): string {
 export type CommandRunner = (file: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 export const runCommand: CommandRunner = (file, args) => new Promise(resolve => {
-  execFile(file, args, { windowsHide: true, timeout: 120_000 }, (err: any, stdout, stderr) => {
+  execFile(file, args, { windowsHide: true, timeout: 120_000 }, (err, stdout, stderr) => {
     const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
     resolve({ code, stdout: String(stdout), stderr: String(stderr || (err && !stdout ? err.message : '')) });
   });

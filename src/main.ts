@@ -10,7 +10,7 @@ import { getServerCertificate, setCertificateDir } from './tls';
 import { WebhookDispatcher } from './webhooks';
 import { AcmeManager } from './acme';
 import { EmailNotifier } from './email-notify';
-import { callbackUrl } from './oidc';
+import { OidcSettings, callbackUrl } from './oidc';
 import { checkSecondFactor } from './two-factor';
 import { SyslogForwarder } from './syslog';
 import { purgeExpired } from './recycle-bin';
@@ -21,8 +21,9 @@ import { seedDefaultAdmin } from './default-admin';
 import { ServiceState, WindowsService } from './windows-service';
 import { isReadOnly, PRE_LOGIN_CHANNELS, READ_ONLY_ERROR, viewerMayInvoke } from './gui-roles';
 import { AdminService, Actor } from './admin-service';
-import type { User } from './types';
+import type { Listener, User } from './types';
 import { pipeline } from 'stream/promises';
+import { errorMessage } from './service-errors';
 
 let mainWindow: BrowserWindow | null = null;
 let loginWindow: BrowserWindow | null = null;
@@ -39,8 +40,11 @@ let authenticatedUser: User | null = null;
  * caller must be signed in, and read-only GUI users may only read (and manage
  * their own sign-in). The pages are sandboxed, so this is the last line of
  * defence if a page were ever compromised.
+ *
+ * The arguments are unchecked input from the page, like a web request's body:
+ * the admin service validates them, so they stay loosely typed here.
  */
-function handle(channel: string, fn: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => any): void {
+function handle(channel: string, fn: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!PRE_LOGIN_CHANNELS.has(channel)) {
       const current = authenticatedUser ? db.getUser(authenticatedUser.username) : undefined;
@@ -138,8 +142,8 @@ async function serviceStatus(): Promise<{ state: ServiceState; webPort: number; 
     const state = await getWindowsService().status();
     const scheme = db.getSetting('webHttps') === 'true' ? 'https' : 'http';
     return { state, webPort, url: state === 'running' ? `${scheme}://localhost:${webPort}` : null };
-  } catch (err: any) {
-    return { state: 'unsupported', webPort, url: null, error: err.message };
+  } catch (err) {
+    return { state: 'unsupported', webPort, url: null, error: errorMessage(err) };
   }
 }
 
@@ -709,7 +713,7 @@ function setupIpcHandlers(): void {
   });
 
   // Configuration backup / restore
-  handle('export-backup', async (_event: any, passphrase?: string) => {
+  handle('export-backup', async (_event, passphrase?: string) => {
     // encrypt first: a passphrase that is too short fails before the save dialog
     const bundle = admin.exportBackup(actor(), passphrase);
     const result = await dialog.showSaveDialog(mainWindow!, {
@@ -723,14 +727,14 @@ function setupIpcHandlers(): void {
     return { success: true, path: result.filePath, encrypted: !!passphrase };
   });
 
-  handle('import-backup', async (_event: any, passphrase?: string) => {
+  handle('import-backup', async (_event, passphrase?: string) => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       title: 'Restore configuration backup',
       properties: ['openFile'],
       filters: [{ name: 'SLightSFTP backup', extensions: ['json'] }]
     });
     if (result.canceled || !result.filePaths[0]) return { cancelled: true };
-    let bundle: any;
+    let bundle: unknown;
     try {
       bundle = JSON.parse(fs.readFileSync(result.filePaths[0], 'utf8'));
     } catch {
@@ -741,7 +745,7 @@ function setupIpcHandlers(): void {
 
   // Scheduled backups
   handle('get-backup-schedule', async () => admin.backupSchedule());
-  handle('set-backup-schedule', async (_event: any, input: any) => admin.saveBackupSchedule(actor(), input));
+  handle('set-backup-schedule', async (_event, input) => admin.saveBackupSchedule(actor(), input));
   handle('run-backup-now', async () => admin.runBackupNow(actor()));
 
   // Personal access tokens for the REST API (signed-in user)
@@ -775,7 +779,7 @@ function setupIpcHandlers(): void {
   handle('test-storage-connection', async (event, input, id) => admin.testStorage(actor(), input, id));
 
   // ── single sign-on (web GUI and portal; the desktop sign-in keeps passwords) ──
-  const oidcRedirect = (settings: any) => (settings.publicUrl ? callbackUrl(settings) : `${webServer?.getUrl() || 'http://localhost:3000'}/auth/oidc/callback`);
+  const oidcRedirect = (settings: OidcSettings) => (settings.publicUrl ? callbackUrl(settings) : `${webServer?.getUrl() || 'http://localhost:3000'}/auth/oidc/callback`);
   handle('get-oidc-settings', async () => {
     const settings = admin.oidcSettings();
     return { ...settings, redirectUri: oidcRedirect(settings) };
@@ -906,14 +910,14 @@ function setupIpcHandlers(): void {
   handle('get-listener-status', async (event, id) => serverManager.getListenerStatus(id));
 
   handle('get-all-listener-statuses', async () => {
-    const statuses: any[] = admin.listenerStatuses();
+    const statuses: { listener: Listener; running: boolean }[] = admin.listenerStatuses();
     
     // Always add Web GUI Server to the list
     statuses.push({
       listener: {
         id: -1,
         name: 'Web GUI Server',
-        protocol: (webServer?.isHttps() ? 'HTTPS' : 'HTTP') as any,
+        protocol: webServer?.isHttps() ? 'HTTPS' : 'HTTP',
         port: webServer ? webServer.getPort() : parseInt(process.env.WEB_PORT || '3000'),
         bindingIp: '0.0.0.0',
         enabled: true,
@@ -957,8 +961,8 @@ function setupIpcHandlers(): void {
 
       fs.writeFileSync(result.filePath, csvContent, 'utf-8');
       return { success: true };
-    } catch (err: any) {
-      return { success: false, error: err.message };
+    } catch (err) {
+      return { success: false, error: errorMessage(err) };
     }
   });
 
@@ -994,7 +998,7 @@ function setupIpcHandlers(): void {
   handle('get-service-status', async () => serviceStatus());
 
   handle('install-service', async (event, port?: number) => {
-    const webPort = port === undefined || port === null || port === '' as any ? serviceWebPort() : Number(port);
+    const webPort = port === undefined || port === null || String(port) === '' ? serviceWebPort() : Number(port);
     if (!Number.isInteger(webPort) || webPort < 1 || webPort > 65535) throw new Error('Enter a port between 1 and 65535');
     // hand the ports over: the service starts the same listeners and its own web GUI
     if (webServer) { await webServer.stop(); webServer = null; }
@@ -1012,11 +1016,11 @@ function setupIpcHandlers(): void {
       });
       db.setSetting('serviceWebPort', String(webPort));
       logServiceAction('SERVICE_INSTALLED', `Windows service installed, web GUI on port ${webPort}`);
-    } catch (err: any) {
+    } catch (err) {
       // take the listeners back so the server keeps working
       handListenersToService(false);
       await serverManager.startAllEnabledListeners();
-      logServiceAction('SERVICE_INSTALL_FAILED', err.message, false);
+      logServiceAction('SERVICE_INSTALL_FAILED', errorMessage(err), false);
       throw err;
     }
     return serviceStatus();
@@ -1039,8 +1043,8 @@ function setupIpcHandlers(): void {
       try {
         await run();
         logServiceAction(action, 'Windows service');
-      } catch (err: any) {
-        logServiceAction(`${action}_FAILED`, err.message, false);
+      } catch (err) {
+        logServiceAction(`${action}_FAILED`, errorMessage(err), false);
         throw err;
       }
       return serviceStatus();
@@ -1069,15 +1073,15 @@ function setupIpcHandlers(): void {
       });
       
       return { success: true, port: webPort, https: webServer.isHttps(), url: webServer.getUrl() };
-    } catch (err: any) {
+    } catch (err) {
       db.logActivity({
         listenerId: null,
         username: authenticatedUser?.username || 'system',
         action: 'WEB_SERVER_START_FAILED',
-        path: err.message,
+        path: errorMessage(err),
         success: false
       });
-      return { success: false, error: err.message };
+      return { success: false, error: errorMessage(err) };
     }
   });
 
@@ -1099,15 +1103,15 @@ function setupIpcHandlers(): void {
       });
       
       return { success: true };
-    } catch (err: any) {
+    } catch (err) {
       db.logActivity({
         listenerId: null,
         username: authenticatedUser?.username || 'system',
         action: 'WEB_SERVER_STOP_FAILED',
-        path: err.message,
+        path: errorMessage(err),
         success: false
       });
-      return { success: false, error: err.message };
+      return { success: false, error: errorMessage(err) };
     }
   });
 
@@ -1140,15 +1144,15 @@ function setupIpcHandlers(): void {
       });
       
       return { success: true, port: newPort };
-    } catch (err: any) {
+    } catch (err) {
       db.logActivity({
         listenerId: null,
         username: authenticatedUser?.username || 'system',
         action: 'WEB_SERVER_PORT_CHANGE_FAILED',
-        path: err.message,
+        path: errorMessage(err),
         success: false
       });
-      return { success: false, error: err.message };
+      return { success: false, error: errorMessage(err) };
     }
   });
 }
@@ -1160,10 +1164,10 @@ app.whenReady().then(async () => {
   
   try {
     await initializeDatabase();
-  } catch (err: any) {
+  } catch (err) {
     // e.g. a config.db from a newer version, or an unreadable data folder
     logger.error('Cannot open the configuration database:', err);
-    dialog.showErrorBox('SLightSFTP cannot start', err?.message || String(err));
+    dialog.showErrorBox('SLightSFTP cannot start', errorMessage(err));
     app.exit(1);
     return;
   }

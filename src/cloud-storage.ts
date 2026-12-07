@@ -12,9 +12,11 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { PassThrough, Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
+import { pipelineStages } from './stream-pipeline';
 import { RateLimiter, throttle } from './bandwidth';
 import type { DatabaseManager } from './database';
 import { StorageConnection, StorageType } from './types';
+import { errorMessage } from './service-errors';
 
 export interface CloudEntry {
   name: string;
@@ -76,17 +78,24 @@ export function joinKey(...parts: string[]): string {
   return cleanKey(parts.filter(Boolean).join('/'));
 }
 
+/** A connection as the GUI form sends it (unchecked). */
+export interface ConnectionInput {
+  name?: unknown;
+  type?: unknown;
+  config?: Record<string, unknown> | null;
+}
+
 /** Validate an admin-supplied connection; empty secrets keep the stored ones. */
-export function normalizeConnection(input: any, existing?: StorageConnection): StorageConnection {
+export function normalizeConnection(input: ConnectionInput | null | undefined, existing?: StorageConnection): StorageConnection {
   const name = String(input?.name ?? existing?.name ?? '').trim();
   const type = String(input?.type ?? existing?.type ?? '') as StorageType;
   if (!name) throw new Error('A name is required');
   if (type !== 's3' && type !== 'azure') throw new Error('Type must be "s3" or "azure"');
   const old = existing?.type === type ? existing.config : {};
-  const raw = { ...(input?.config || {}) };
+  const raw: Record<string, unknown> = { ...(input?.config || {}) };
   // fields left out keep their saved value; secrets left empty do too
   const str = (k: string) => (raw[k] === undefined || raw[k] === null ? String(old[k] ?? '') : String(raw[k]).trim());
-  const secret = (k: string) => str(k) || old[k] || '';
+  const secret = (k: string) => str(k) || String(old[k] || '');
 
   if (type === 's3') {
     const config = {
@@ -120,7 +129,7 @@ const SECRET_FIELDS = ['secretAccessKey', 'connectionString', 'accountKey'];
 
 /** What the GUI may see: secrets are replaced by has<Field> flags. */
 export function publicConnection(conn: StorageConnection) {
-  const config: Record<string, any> = {};
+  const config: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(conn.config || {})) {
     if (SECRET_FIELDS.includes(k)) config['has' + k[0].toUpperCase() + k.slice(1)] = !!v;
     else config[k] = v;
@@ -232,8 +241,8 @@ export async function testConnection(conn: StorageConnection): Promise<{ ok: boo
     await backend.remove(probe);
     if (body.toString() !== 'ok') return { ok: false, message: 'Read back different data than was written' };
     return { ok: true, message: 'Connected: listing, upload, download and delete all work' };
-  } catch (err: any) {
-    return { ok: false, message: String(err?.message || err?.name || err) };
+  } catch (err) {
+    return { ok: false, message: errorMessage(err) };
   }
 }
 
@@ -350,7 +359,7 @@ export async function receiveCloudFile(
   // if the bucket refuses the upload, stop reading the request instead of stalling
   upload.catch(err => body.destroy(err));
   try {
-    await (pipeline as any)(req, ...stages, measure, body);
+    await pipelineStages(req, ...stages, measure, body);
   } catch (err) {
     body.destroy(err as Error);
     await upload.catch(() => undefined);
@@ -397,7 +406,7 @@ export function listConnectionsForAdmin(db: DatabaseManager) {
   return db.listStorageConnections().map(c => ({ ...publicConnection(c), usedBy: connectionUsage(db, c.id!) }));
 }
 
-export function saveConnection(db: DatabaseManager, input: any, id?: number) {
+export function saveConnection(db: DatabaseManager, input: ConnectionInput, id?: number) {
   const existing = id === undefined ? undefined : db.getStorageConnection(id);
   if (id !== undefined && !existing) throw new Error('Connection not found');
   const conn = normalizeConnection(input, existing);
@@ -418,13 +427,13 @@ export function deleteConnection(db: DatabaseManager, id: number): StorageConnec
 }
 
 /** Test unsaved form values (secrets left empty fall back to the saved connection). */
-export function testConnectionInput(db: DatabaseManager, input: any, id?: number) {
+export function testConnectionInput(db: DatabaseManager, input: ConnectionInput, id?: number) {
   const existing = id === undefined || id === null ? undefined : db.getStorageConnection(Number(id));
   let conn: StorageConnection;
   try {
     conn = normalizeConnection(input?.type || input?.config ? input : { ...existing, ...input }, existing);
-  } catch (err: any) {
-    return Promise.resolve({ ok: false, message: err.message });
+  } catch (err) {
+    return Promise.resolve({ ok: false, message: errorMessage(err) });
   }
   return testConnection(conn);
 }

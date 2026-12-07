@@ -4,6 +4,7 @@
  * for the MSI / .deb packages, so the dashboard links to the download.)
  */
 import { DatabaseManager } from './database';
+import { errorMessage, errorField } from './service-errors';
 
 export const RELEASES_API = 'https://api.github.com/repos/slightlabs/slightsftp/releases/latest';
 const CACHE_MS = 6 * 60 * 60 * 1000;
@@ -52,7 +53,7 @@ export async function checkForUpdate(
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-    const release: any = await res.json();
+    const release: { tag_name?: unknown; html_url?: unknown } = await res.json() ?? {};
     const latest = String(release.tag_name || '').replace(/^v/, '');
     if (!/^\d+\.\d+/.test(latest)) throw new Error('Unexpected release data');
     const info: UpdateInfo = {
@@ -64,8 +65,8 @@ export async function checkForUpdate(
     };
     cache = { at: Date.now(), info };
     return info;
-  } catch (err: any) {
-    return { ...none, error: err?.name === 'AbortError' ? 'timed out' : String(err?.message || err) };
+  } catch (err) {
+    return { ...none, error: errorField(err, 'name') === 'AbortError' ? 'timed out' : errorMessage(err) };
   } finally {
     clearTimeout(timer);
   }

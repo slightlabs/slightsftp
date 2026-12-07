@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- Single sign-on: an ID token whose algorithm is the name of a built-in JavaScript property
+  (`constructor`, `toString`, ...) is refused as unsupported straight away. Before, it went on
+  to fetch the provider's keys and only then failed the signature check, so it could not sign
+  anyone in.
+
+### Changed
+- Code: the server code no longer uses `any` types, except for the desktop app's IPC
+  arguments, which, like a web request's body, are unchecked input validated by the admin
+  service. Input from the GUI, the REST API and other servers (ACME, OIDC, GitHub) is now
+  typed, and errors are read through `errorMessage()` / `errorCode()`
+  (`src/service-errors.ts`). Nothing changes for users, except that an error without a
+  message is now shown by its name instead of as an empty text.
+- Tests: the SFTP test client uses the published `@types/ssh2-sftp-client` typings instead of
+  a hand-written stub.
+
 ## v1.15.0 — 2026-12-07
 
 The desktop app and the web GUI now share one implementation of every admin action

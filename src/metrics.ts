@@ -54,7 +54,7 @@ export class Metrics {
       help: 'Transfers in progress',
       registers,
       collect() {
-        this.set(manager.getActiveSessions().reduce((n, s: any) => n + (s.transfers?.length || 0), 0));
+        this.set(manager.getActiveSessions().reduce((n, s) => n + (s.transfers?.length || 0), 0));
       },
     });
     new Gauge({

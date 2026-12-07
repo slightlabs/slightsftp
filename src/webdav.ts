@@ -18,7 +18,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Readable, Transform } from 'stream';
-import { pipeline } from 'stream/promises';
+import { pipelineStages } from './stream-pipeline';
 import express, { Request, Response } from 'express';
 import { DatabaseManager } from './database';
 import { User, VirtualPath } from './types';
@@ -34,6 +34,7 @@ import { getLimiter, throttle } from './bandwidth';
 import { deleteFileAsync } from './recycle-bin';
 import { checksumsEnabled, hashStage, uploadChecksum, uploadHasher } from './checksum';
 import logger from './logger';
+import { errorCode } from './service-errors';
 
 export const WEBDAV_SETTING = 'webdavEnabled';
 export const WEBDAV_MOUNT = '/webdav';
@@ -91,9 +92,9 @@ function etag(e: Entry): string {
   return `W/"${e.size.toString(16)}-${e.mtime.getTime().toString(16)}"`;
 }
 
-function mapError(err: any): DavError {
+function mapError(err: unknown): DavError {
   if (err instanceof DavError) return err;
-  switch (err?.code) {
+  switch (errorCode(err)) {
     case 'ENOENT': return new DavError(404, 'Not found');
     case 'ENOTDIR': return new DavError(409, 'A parent is not a folder');
     case 'EISDIR': return new DavError(405, 'This is a folder');
@@ -116,8 +117,8 @@ async function statT(t: Target): Promise<Entry | null> {
   try {
     const st = await fs.promises.stat(t.localPath);
     return { name: path.posix.basename(t.virtual), isDir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: st.mtime };
-  } catch (err: any) {
-    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+  } catch (err) {
+    if (errorCode(err) === 'ENOENT' || errorCode(err) === 'ENOTDIR') return null;
     throw err;
   }
 }
@@ -189,7 +190,7 @@ async function writeT(db: DatabaseManager, t: Target, body: Readable, stages: No
   const temp = path.join(parent, `.${path.basename(t.localPath)}.${crypto.randomBytes(6).toString('hex')}.part`);
   const hasher = uploadHasher(db);
   try {
-    await (pipeline as any)(body, ...stages, hashStage(hasher), fs.createWriteStream(temp, { flags: 'wx' }));
+    await pipelineStages(body, ...stages, hashStage(hasher), fs.createWriteStream(temp, { flags: 'wx' }));
     await fs.promises.rename(temp, t.localPath);
   } catch (err) {
     await fs.promises.rm(temp, { force: true });
@@ -373,7 +374,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
     if (!start) options.logActivity(user.username, 'WEBDAV_DOWNLOAD', virtual, true, { bytes: e.size });
     const limiter = getLimiter(db, user, 'download');
     const source = await openRead(t, start, end);
-    await (pipeline as any)(source, ...(limiter ? [throttle(limiter)] : []), res);
+    await pipelineStages(source, ...(limiter ? [throttle(limiter)] : []), res);
   }
 
   // ── PUT ──

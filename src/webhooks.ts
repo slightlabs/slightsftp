@@ -8,6 +8,7 @@ import * as crypto from 'crypto';
 import { DatabaseManager } from './database';
 import { ServerActivity, Webhook, WebhookEvent } from './types';
 import logger from './logger';
+import { errorCode, errorField, errorMessage } from './service-errors';
 
 export const WEBHOOK_EVENTS: WebhookEvent[] = ['upload', 'download', 'delete', 'login', 'login_failed', 'share'];
 
@@ -124,8 +125,8 @@ export class WebhookDispatcher {
         result = { ok: res.ok, status: res.status, error: res.ok ? undefined : `HTTP ${res.status}`, attempts: attempt };
         // 4xx (other than 429) will not get better by retrying
         if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429)) break;
-      } catch (err: any) {
-        result = { ok: false, error: err?.name === 'AbortError' ? `Timed out after ${this.opts.timeoutMs} ms` : String(err?.cause?.code || err?.message || err), attempts: attempt };
+      } catch (err) {
+        result = { ok: false, error: errorField(err, 'name') === 'AbortError' ? `Timed out after ${this.opts.timeoutMs} ms` : errorCode(errorField(err, 'cause')) || errorMessage(err), attempts: attempt };
       } finally {
         clearTimeout(timer);
       }
@@ -140,8 +141,11 @@ export class WebhookDispatcher {
   }
 }
 
+/** A webhook as the GUI form or the REST API sends it (unchecked). */
+export type WebhookInput = Record<string, unknown>;
+
 /** Validate user input for a webhook; returns cleaned fields or throws. */
-export function validateWebhookInput(input: any, partial = false): Partial<Webhook> {
+export function validateWebhookInput(input: WebhookInput, partial = false): Partial<Webhook> {
   const out: Partial<Webhook> = {};
   if (!partial || input.name !== undefined) {
     if (typeof input.name !== 'string' || !input.name.trim()) throw new Error('A name is required');

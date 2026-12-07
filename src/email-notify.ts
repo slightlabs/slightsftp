@@ -14,6 +14,7 @@ import { DatabaseManager } from './database';
 import { ServerActivity, WebhookEvent } from './types';
 import { classifyActivity } from './webhooks';
 import logger from './logger';
+import { errorMessage } from './service-errors';
 
 export const SMTP_SETTING = 'smtp';
 export const SMTP_PASSWORD_SETTING = 'smtpPassword';
@@ -197,7 +198,7 @@ function createTransport(settings: SmtpSettings, password: string): Transport {
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 30_000,
-  } as any);
+  });
 }
 
 export interface EmailNotifierOptions {
@@ -247,8 +248,8 @@ export class EmailNotifier {
         const { subject, text } = composeMessage(items, this.options.serverName);
         await this.transport(settings).sendMail({ from: settings.from, to: settings.to.join(', '), subject, text });
         this.db.setSetting('smtpLastResult', `ok ${new Date().toISOString()}: ${items.length} event${items.length === 1 ? '' : 's'}`);
-      } catch (err: any) {
-        const message = err?.message || String(err);
+      } catch (err) {
+        const message = errorMessage(err);
         logger.warn(`Email notification failed: ${message}`);
         this.db.setSetting('smtpLastResult', `failed ${new Date().toISOString()}: ${message}`);
         try { this.db.logActivity({ listenerId: null, username: 'system', action: 'EMAIL_FAILED', path: message.slice(0, 500), success: false }); } catch { /* closing */ }

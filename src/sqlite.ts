@@ -22,10 +22,10 @@ let sqliteModule: SqliteModule | null = null;
 function sqlite(): SqliteModule {
   if (sqliteModule) return sqliteModule;
   const emitWarning = process.emitWarning;
-  process.emitWarning = function (this: unknown, warning: string | Error, ...rest: any[]) {
+  process.emitWarning = function (this: unknown, warning: string | Error, ...rest: unknown[]) {
     const text = typeof warning === 'string' ? warning : warning?.message;
     if (/SQLite is an experimental feature/.test(String(text))) return;
-    return (emitWarning as any).call(process, warning, ...rest);
+    return (emitWarning as (warning: string | Error, ...rest: unknown[]) => void).call(process, warning, ...rest);
   } as typeof process.emitWarning;
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -40,6 +40,19 @@ export type SqlValue = string | number | bigint | Uint8Array | null;
 export interface QueryResult {
   columns: string[];
   values: SqlValue[][];
+}
+
+/** A record as SQLite stores it: booleans are 1 / 0. */
+export type Columns<T> = { [K in keyof T]: T[K] extends boolean | undefined ? number : T[K] };
+
+/**
+ * One result row as { column: value }. T names the table's columns; it is
+ * not checked here: the schema (db/schema.ts) is what guarantees it.
+ */
+export function rowObject<T = Record<string, SqlValue>>(columns: string[], row: SqlValue[]): T {
+  const obj: Record<string, SqlValue> = {};
+  columns.forEach((col, i) => { obj[col] = row[i]; });
+  return obj as T;
 }
 
 /** sql.js bound booleans as 1/0 and undefined as NULL; node:sqlite refuses both. */
@@ -172,7 +185,8 @@ export class SqliteDatabase {
 
 function columnNames(statement: StatementSync, firstRow: Record<string, unknown>): string[] {
   // StatementSync.columns() keeps the select order even for integer-like names
-  const described = typeof (statement as any).columns === 'function' ? (statement as any).columns() : null;
+  const withColumns = statement as StatementSync & { columns?: () => { name: string }[] }; // Node 22.16+ only
+  const described = typeof withColumns.columns === 'function' ? withColumns.columns() : null;
   if (Array.isArray(described) && described.length) return described.map((c: { name: string }) => c.name);
   return Object.keys(firstRow);
 }

@@ -54,6 +54,7 @@ jest.mock('fs', () => {
 });
 
 import { CustomFileSystem } from '../ftp-server';
+import type { FtpConnection } from 'ftp-srv';
 import * as fs from 'fs';
 import { DatabaseManager } from '../database';
 import { Listener, User, Permission, VirtualPath } from '../types';
@@ -91,7 +92,7 @@ function makeFs(virtualPaths = [VP_ROOT], perm = PERM_FULL) {
   const conn = { ip: '127.0.0.1', on: jest.fn(), close: jest.fn() };
   const opts = { root: '/srv/ftp', cwd: '/' };
   const logCb = jest.fn();
-  return { cfs: new CustomFileSystem(conn, opts, makeMockDb(), USER, LISTENER, perm, virtualPaths, logCb), logCb };
+  return { cfs: new CustomFileSystem(conn as unknown as FtpConnection, opts, makeMockDb(), USER, LISTENER, perm, virtualPaths, logCb), logCb };
 }
 
 describe('CustomFileSystem', () => {

@@ -1,9 +1,11 @@
 import { randomBytes } from 'crypto';
-import { FtpSrv, FileSystem } from 'ftp-srv';
+import { FtpSrv, FileSystem, FtpConnection } from 'ftp-srv';
+import type * as net from 'net';
+import type * as tls from 'tls';
 import * as fs from 'fs';
 import * as path from 'path';
 import { DatabaseManager } from './database';
-import { Listener, User, Permission } from './types';
+import { Listener, User, Permission, VirtualPath } from './types';
 import { EventEmitter } from 'events';
 import logger from './logger';
 import { getServerCertificate } from './tls';
@@ -22,9 +24,31 @@ import { Readable, Transform, Writable } from 'stream';
 import { matchVirtualPath, statListedEntry, resolveCloudUserPath, resolveUserPath, resolveUserPathAsync, virtualFolderChildren } from './path-utils';
 import { ListenerAction, protocolAllows } from './access-policy';
 import { CloudEntry, CloudTarget, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
+import { errorCode } from './service-errors';
+
+// ── ftp-srv internals its typings leave out ─────────────────────────────
+interface FtpCommand { directive?: string; arg?: string }
+interface FtpCommands { handle(command: unknown): unknown; parse(command: string): FtpCommand }
+/** A client connection, with the parts of it this server reads. */
+type FtpClient = FtpConnection & {
+  socket?: net.Socket;
+  commandSocket?: net.Socket;
+  username?: string;
+  commands?: FtpCommands;
+  /** both arguments have defaults (421, 'Closing connection'); the typings give `message` as a number */
+  close(code?: number, message?: string): Promise<unknown>;
+};
+/** The ftp-srv server's listening socket and options (for maxConnections and certificate renewal). */
+interface FtpSrvInternals {
+  server?: net.Server & { setSecureContext?: (options: tls.SecureContextOptions) => void };
+  options?: { tls?: tls.SecureContextOptions | false };
+  on(event: 'connect' | 'disconnect', listener: (data: { connection?: FtpClient; id?: string }) => void): unknown;
+}
+/** What ftp-srv passes to write() / read(): APPE, and REST's offset. */
+interface TransferOptions { append?: boolean; start?: number }
 
 interface ClientSession {
-  connection: any;
+  connection: FtpClient;
   username: string;
   ipAddress: string;
   connectedAt: Date;
@@ -65,7 +89,8 @@ export class FTPServer extends EventEmitter {
         // Behind NAT / in containers: FTP_PASV_URL is the address clients should connect
         // back to, FTP_PASV_MIN / FTP_PASV_MAX the published passive port range
         // FTP_PASV_URL, else the binding address, else (0.0.0.0) the address the client reached
-        pasv_url: passiveAddressResolver(this.listener.bindingIp, ip => this.controlAddressFor(ip)) as any,
+        // ftp-srv accepts a function here too (its typings say string only)
+        pasv_url: passiveAddressResolver(this.listener.bindingIp, ip => this.controlAddressFor(ip)) as unknown as string,
         pasv_min: Number(process.env.FTP_PASV_MIN) || 1024,
         pasv_max: Number(process.env.FTP_PASV_MAX) || 65535,
         anonymous: false,
@@ -74,7 +99,8 @@ export class FTPServer extends EventEmitter {
       });
 
       // remember which local address each client's control connection reached (for PASV)
-      (this.server as any).on('connect', ({ connection, id }: any) => {
+      const internals = this.server as unknown as FtpSrvInternals;
+      internals.on('connect', ({ connection, id }) => {
         const ip = connection?.ip;
         const local = connection?.commandSocket?.localAddress;
         if (ip && local) this.rememberControlAddress(ip, id ?? connection?.id, local);
@@ -84,11 +110,12 @@ export class FTPServer extends EventEmitter {
       });
       // ftp-srv connections never emit 'close' (they drop their listeners when the
       // socket closes); the server's 'disconnect' event is where a session ends
-      (this.server as any).on('disconnect', ({ connection, id }: any) => {
-        if (connection?.ip) this.forgetControlAddress(connection.ip, id ?? connection?.id);
-        const session = this.sessionsByConnection.get(id ?? connection?.id);
-        if (!session) return; // never signed in
-        this.sessionsByConnection.delete(id ?? connection?.id);
+      internals.on('disconnect', ({ connection, id }) => {
+        const key = id ?? connection?.id;
+        if (connection?.ip) this.forgetControlAddress(connection.ip, key);
+        const session = key === undefined ? undefined : this.sessionsByConnection.get(key);
+        if (!session || key === undefined) return; // never signed in
+        this.sessionsByConnection.delete(key);
         logger.info(`FTP user disconnected: ${session.username}`);
         this.activeSessions.delete(session.sessionId);
         this.transfers.endSession(session.sessionId);
@@ -99,7 +126,7 @@ export class FTPServer extends EventEmitter {
         logger.info(`FTP login attempt: ${username}`);
         const sessionId = `ftp_${Date.now()}_${randomBytes(6).toString('hex')}`;
         const ipAddress = connection.ip || 'unknown';
-        const remotePort = (connection as any).socket?.remotePort || 0;
+        const remotePort = (connection as FtpClient).socket?.remotePort || 0;
 
         const guard = getLoginGuard(this.db);
         if (guard.isBanned(ipAddress)) {
@@ -154,7 +181,7 @@ export class FTPServer extends EventEmitter {
         
         // Track active session
         this.activeSessions.set(sessionId, {
-          connection,
+          connection: connection as unknown as FtpClient,
           username,
           ipAddress,
           connectedAt: new Date()
@@ -182,12 +209,12 @@ export class FTPServer extends EventEmitter {
           (filePath, direction) => this.transfers.start(sessionId, filePath, direction)
         );
 
-        connection.on('error', (err: any) => {
+        connection.on('error', (err: unknown) => {
           logger.error('FTP connection error:', err);
         });
 
         // Completed transfers: one UPLOAD / DOWNLOAD entry with the file size
-        const logTransfer = (action: 'UPLOAD' | 'DOWNLOAD') => async (err: any, localPath: string) => {
+        const logTransfer = (action: 'UPLOAD' | 'DOWNLOAD') => async (err: unknown, localPath: string) => {
           if (err || !localPath || isCloudPath(localPath)) return;
           const virtual = toVirtualPath(virtualPaths, localPath);
           const size = await fs.promises.stat(localPath).then(st => st.size).catch(() => undefined);
@@ -202,7 +229,7 @@ export class FTPServer extends EventEmitter {
       });
 
       // Further connections are refused once the listener is full
-      const netServer = (this.server as any).server;
+      const netServer = internals.server;
       if (netServer) netServer.maxConnections = maxConnections(this.db);
 
       this.server.listen()
@@ -244,7 +271,7 @@ export class FTPServer extends EventEmitter {
 
   /** Use a renewed certificate for new FTPS connections (no restart). */
   updateCertificate(cert: { key: string; cert: string }): boolean {
-    const srv: any = this.server;
+    const srv = this.server as unknown as FtpSrvInternals | null;
     if (!srv || !srv.options?.tls) return false;
     // explicit FTPS builds a secure context from these options at every AUTH TLS / data connection
     Object.assign(srv.options.tls, { key: cert.key, cert: cert.cert });
@@ -321,12 +348,12 @@ export class FTPServer extends EventEmitter {
  * PASS) refused the session only after the password had crossed the network
  * in the clear.
  */
-export function requireTlsBeforeSignIn(connection: any, onRefused?: (username?: string) => void): void {
+export function requireTlsBeforeSignIn(connection: FtpClient | undefined, onRefused?: (username?: string) => void): void {
   const commands = connection?.commands;
   if (!commands || typeof commands.handle !== 'function') return;
   const handle = commands.handle.bind(commands);
-  commands.handle = (command: any) => {
-    const parsed = typeof command === 'string' ? commands.parse(command) : command;
+  commands.handle = (command: unknown) => {
+    const parsed = (typeof command === 'string' ? commands.parse(command) : command) as FtpCommand | undefined;
     if ((parsed?.directive === 'USER' || parsed?.directive === 'PASS') && !connection.secure) {
       onRefused?.(parsed.directive === 'USER' ? parsed.arg : connection.username);
       return connection.reply(530, 'This server requires an encrypted connection: use AUTH TLS before signing in');
@@ -335,16 +362,28 @@ export function requireTlsBeforeSignIn(connection: any, onRefused?: (username?: 
   };
 }
 
+/** write() / push() of a stream, as the helpers below wrap them. */
+type ChunkFn = (chunk: unknown, ...rest: unknown[]) => boolean;
+/** A file stream (fs or cloud) whose write() / push() / resume() the helpers below wrap. */
+type WrappableStream = EventEmitter & { write?: (chunk: never, ...rest: never[]) => boolean; push?: (chunk: never, ...rest: never[]) => boolean; resume?: () => unknown; destroy(err?: Error): unknown };
+
+/** The size of a chunk (Buffer or string), if it has one. */
+function chunkLength(chunk: unknown): number | undefined {
+  const length = (chunk as { length?: unknown } | null | undefined)?.length;
+  return chunk && typeof length === 'number' ? length : undefined;
+}
+
 /**
  * Count bytes flowing through a file stream for the live transfers view without
  * changing how the stream flows: ftp-srv pipes into write streams and attaches
  * its own 'data' handler to read streams, so we wrap write() / push() instead.
  */
-function countBytes(stream: any, handle: TransferHandle | undefined, method: 'write' | 'push'): void {
+function countBytes(stream: WrappableStream, handle: TransferHandle | undefined, method: 'write' | 'push'): void {
   if (!handle) return;
-  const original = stream[method].bind(stream);
-  stream[method] = (chunk: any, ...rest: any[]) => {
-    if (chunk && typeof chunk.length === 'number') handle.add(chunk.length);
+  const original = (stream[method] as ChunkFn).bind(stream);
+  stream[method] = (chunk: unknown, ...rest: unknown[]) => {
+    const length = chunkLength(chunk);
+    if (length !== undefined) handle.add(length);
     return original(chunk, ...rest);
   };
   const end = () => handle.end();
@@ -359,13 +398,13 @@ function countBytes(stream: any, handle: TransferHandle | undefined, method: 'wr
  * uploads report backpressure (write() returns false, 'drain' comes later) and
  * downloads delay the resume() ftp-srv calls after each chunk is sent.
  */
-function paceStream(stream: any, limiter: RateLimiter | null, kind: 'upload' | 'download'): void {
+function paceStream(stream: WrappableStream, limiter: RateLimiter | null, kind: 'upload' | 'download'): void {
   if (!limiter) return;
   if (kind === 'upload') {
-    const original = stream.write.bind(stream);
-    stream.write = (chunk: any, ...rest: any[]) => {
+    const original = (stream.write as ChunkFn).bind(stream);
+    stream.write = (chunk: unknown, ...rest: unknown[]) => {
       const ok = original(chunk, ...rest);
-      const wait = limiter.delayFor(chunk?.length || 0);
+      const wait = limiter.delayFor(chunkLength(chunk) || 0);
       if (wait <= 0) return ok;
       setTimeout(() => stream.emit('drain'), wait);
       return false;
@@ -373,12 +412,12 @@ function paceStream(stream: any, limiter: RateLimiter | null, kind: 'upload' | '
   } else {
     // count via push(): a 'data' listener here would start the stream flowing early
     let pending = 0;
-    const push = stream.push.bind(stream);
-    stream.push = (chunk: any, ...rest: any[]) => {
-      if (chunk && typeof chunk.length === 'number') pending += chunk.length;
+    const push = (stream.push as ChunkFn).bind(stream);
+    stream.push = (chunk: unknown, ...rest: unknown[]) => {
+      pending += chunkLength(chunk) ?? 0;
       return push(chunk, ...rest);
     };
-    const resume = stream.resume.bind(stream);
+    const resume = (stream.resume as () => unknown).bind(stream);
     stream.resume = () => {
       const wait = limiter.delayFor(pending);
       pending = 0;
@@ -390,10 +429,10 @@ function paceStream(stream: any, limiter: RateLimiter | null, kind: 'upload' | '
 }
 
 /** Abort an upload stream once it would take the user over their storage quota. */
-function enforceQuota(stream: any, user: User, quota: QuotaManager, onExceeded: () => void): void {
-  const original = stream.write.bind(stream);
-  stream.write = (chunk: any, ...rest: any[]) => {
-    const size = chunk && typeof chunk.length === 'number' ? chunk.length : 0;
+function enforceQuota(stream: WrappableStream, user: User, quota: QuotaManager, onExceeded: () => void): void {
+  const original = (stream.write as ChunkFn).bind(stream);
+  stream.write = (chunk: unknown, ...rest: unknown[]) => {
+    const size = chunkLength(chunk) ?? 0;
     if (quota.wouldExceed(user, size)) {
       onExceeded();
       stream.destroy(new QuotaExceededError(user.quotaBytes!));
@@ -518,7 +557,7 @@ export class CustomFileSystem extends FileSystem {
   private user: User;
   private listener: Listener;
   private permissions: Permission;
-  private virtualPaths: any[];
+  private virtualPaths: VirtualPath[];
   private logCallback: (action: string, path: string, success: boolean, bytes?: number, checksum?: string) => void;
   private track?: (path: string, direction: TransferDirection) => TransferHandle;
   /** hashers of fresh local uploads, by local path, until the STOR logger takes them */
@@ -534,13 +573,13 @@ export class CustomFileSystem extends FileSystem {
   }
 
   constructor(
-    connection: any,
-    options: any,
+    connection: FtpConnection,
+    options: { root: string; cwd: string },
     db: DatabaseManager,
     user: User,
     listener: Listener,
     permissions: Permission,
-    virtualPaths: any[],
+    virtualPaths: VirtualPath[],
     logCallback: (action: string, path: string, success: boolean, bytes?: number, checksum?: string) => void,
     track?: (path: string, direction: TransferDirection) => TransferHandle
   ) {
@@ -596,7 +635,7 @@ export class CustomFileSystem extends FileSystem {
   /** The absolute virtual path for a client path (which may be relative to the cwd). */
   private toVirtual(clientPath: string = '.'): string {
     const p = (clientPath || '.').replace(/\\/g, '/');
-    return path.posix.normalize(p.startsWith('/') ? p : path.posix.join('/', (this as any).cwd || '/', p));
+    return path.posix.normalize(p.startsWith('/') ? p : path.posix.join('/', this.cwd || '/', p));
   }
 
   /** Where a path lives when it is inside a cloud virtual path (null for local paths). */
@@ -627,7 +666,7 @@ export class CustomFileSystem extends FileSystem {
     return cloudStat({ name, isDir: true, size: 0, mtime: new Date() }, name);
   }
 
-  get(fileName: string): Promise<any> {
+  get(fileName: string): Promise<unknown> {
     if (this.virtualFolder(fileName)) {
       return Promise.resolve(this.virtualFolderStat(path.posix.basename(this.toVirtual(fileName)) || '/'));
     }
@@ -648,13 +687,13 @@ export class CustomFileSystem extends FileSystem {
 
     return this.mapPathAsync(fileName).then(async realPath => {
       this.logCallback('GET', fileName, true);
-      const stat: any = await fs.promises.stat(realPath);
+      const stat: fs.Stats & { name?: string } = await fs.promises.stat(realPath);
       stat.name = fileName;
       return stat;
     });
   }
 
-  list(dirPath: string = '.'): Promise<any> {
+  list(dirPath: string = '.'): Promise<unknown[]> {
     const children = this.virtualFolder(dirPath);
     if (children) {
       this.logCallback('LIST', dirPath, true);
@@ -683,7 +722,7 @@ export class CustomFileSystem extends FileSystem {
       // links that lead out of the mapped folder are not listed (nor their targets' details)
       const root = path.resolve(this.findVirtualPath(dirPath)!.localPath);
       const entries = await Promise.all(names.map(name => statListedEntry(root, path.join(fsPath, name)).then(
-        (stat: any) => { if (stat) stat.name = name; return stat; },
+        (stat: (fs.Stats & { name?: string }) | null) => { if (stat) stat.name = name; return stat; },
         () => null // removed meanwhile, or a dangling symlink
       )));
       return entries.filter(Boolean);
@@ -693,23 +732,28 @@ export class CustomFileSystem extends FileSystem {
     });
   }
 
-  chdir(dirPath: string = '.'): Promise<any> {
+  /** ftp-srv reads cwd; its typings call it read-only, but the file system is what moves it. */
+  private setCwd(cwd: string): void {
+    (this as { cwd: string }).cwd = cwd;
+  }
+
+  chdir(dirPath: string = '.'): Promise<string> {
     if (this.virtualFolder(dirPath)) {
-      (this as any).cwd = this.toVirtual(dirPath);
-      return Promise.resolve((this as any).cwd);
+      this.setCwd(this.toVirtual(dirPath));
+      return Promise.resolve(this.cwd);
     }
     const cloud = this.cloud(dirPath);
     if (!cloud) {
       return this.resolvePathAsync(dirPath).then(async ({ fsPath, clientPath }) => {
         const stat = await fs.promises.stat(fsPath);
         if (!stat.isDirectory()) throw new Error('Not a valid directory');
-        (this as any).cwd = clientPath;
+        this.setCwd(clientPath);
         return clientPath;
       });
     }
     return cloud.target.backend.stat(cloud.target.key).then(entry => {
       if (!entry?.isDir) throw new Error('Not a valid directory');
-      (this as any).cwd = cloud.virtual;
+      this.setCwd(cloud.virtual);
       return cloud.virtual;
     });
   }
@@ -719,14 +763,14 @@ export class CustomFileSystem extends FileSystem {
    * existing file needs Write too; Append alone allows APPE and resuming at
    * (or past) the current end, never changing bytes already there.
    */
-  private uploadAllowed(fileName: string, existingSize: number | null, options?: any): boolean {
+  private uploadAllowed(fileName: string, existingSize: number | null, options?: TransferOptions): boolean {
     if (existingSize === null) return this.checkVpPermission('canCreate', fileName);
     if (this.checkVpPermission('canEdit', fileName)) return true;
-    const appending = !!options?.append || (Number(options?.start) > 0 && Number(options.start) >= existingSize);
+    const appending = !!options?.append || (Number(options?.start) > 0 && Number(options?.start) >= existingSize);
     return appending && this.checkVpPermission('canAppend', fileName);
   }
 
-  write(fileName: string, options?: any): Promise<any> {
+  write(fileName: string, options?: TransferOptions): Promise<{ stream: Writable; clientPath?: string }> {
     if (!this.checkVpPermission('canCreate', fileName) && !this.checkVpPermission('canEdit', fileName) && !this.checkVpPermission('canAppend', fileName)) {
       this.logCallback('WRITE_DENIED', fileName, false);
       return Promise.reject(new Error('Permission denied'));
@@ -741,7 +785,7 @@ export class CustomFileSystem extends FileSystem {
     });
   }
 
-  private writeLocal(fileName: string, realPath: string, existing: fs.Stats | null, options?: any): Promise<any> {
+  private writeLocal(fileName: string, realPath: string, existing: fs.Stats | null, options?: TransferOptions): Promise<{ stream: Writable }> {
     if (existing?.isDirectory()) return Promise.reject(new Error('Cannot overwrite a folder'));
     if (!this.uploadAllowed(fileName, existing ? existing.size : null, options)) {
       this.logCallback('WRITE_DENIED', fileName, false);
@@ -753,7 +797,7 @@ export class CustomFileSystem extends FileSystem {
     const hasQuota = !!this.user.quotaBytes;
     const prepare = hasQuota ? quota.usage(this.user).catch(() => undefined) : Promise.resolve();
     // APPE adds to the end; REST + STOR continues at an offset; plain STOR replaces
-    const start = Number(options?.start) > 0 ? Number(options.start) : undefined;
+    const start = Number(options?.start) > 0 ? Number(options?.start) : undefined;
     const flags = options?.append ? 'a' : start !== undefined && existing ? 'r+' : 'w';
 
     return prepare.then(() => new Promise((resolve, reject) => {
@@ -767,8 +811,8 @@ export class CustomFileSystem extends FileSystem {
       const hasher = flags === 'w' ? uploadHasher(this.db) : undefined;
       if (hasher) {
         this.hashers.set(realPath, hasher);
-        const write = writeStream.write.bind(writeStream) as (chunk: any, ...rest: any[]) => boolean;
-        (writeStream as any).write = (chunk: any, ...rest: any[]) => {
+        const write = writeStream.write.bind(writeStream) as ChunkFn;
+        (writeStream as WrappableStream).write = (chunk: unknown, ...rest: unknown[]) => {
           if (Buffer.isBuffer(chunk)) hasher.append(chunk);
           else hasher.giveUp();
           return write(chunk, ...rest);
@@ -787,7 +831,7 @@ export class CustomFileSystem extends FileSystem {
     }));
   }
 
-  read(fileName: string, options?: any): Promise<any> {
+  read(fileName: string, options?: TransferOptions): Promise<{ stream: Readable; clientPath?: string }> {
     if (!this.checkVpPermission('canRead', fileName)) {
       this.logCallback('READ_DENIED', fileName, false);
       return Promise.reject(new Error('Permission denied'));
@@ -809,7 +853,7 @@ export class CustomFileSystem extends FileSystem {
     }));
   }
 
-  delete(fileName: string): Promise<any> {
+  delete(fileName: string): Promise<unknown> {
     if (!this.checkVpPermission('canDelete', fileName)) {
       this.logCallback('DELETE_DENIED', fileName, false);
       return Promise.reject(new Error('Permission denied'));
@@ -856,7 +900,7 @@ export class CustomFileSystem extends FileSystem {
     });
   }
 
-  mkdir(dirPath: string): Promise<any> {
+  mkdir(dirPath: string): Promise<unknown> {
     if (!this.checkVpPermission('canCreateDir', dirPath)) {
       this.logCallback('MKDIR_DENIED', dirPath, false);
       return Promise.reject(new Error('Permission denied'));
@@ -885,7 +929,7 @@ export class CustomFileSystem extends FileSystem {
     }));
   }
 
-  rename(fromPath: string, toPath: string): Promise<any> {
+  rename(fromPath: string, toPath: string): Promise<unknown> {
     const label = `${fromPath} -> ${toPath}`;
     if (!this.checkVpPermission('canRename', fromPath) || !this.checkVpPermission('canRename', toPath)) {
       this.logCallback('RENAME_DENIED', label, false);
@@ -927,8 +971,8 @@ export class CustomFileSystem extends FileSystem {
     return (async () => {
       const realFromPath = await this.mapPathAsync(fromPath);
       const realToPath = await this.mapPathAsync(toPath);
-      const target = await fs.promises.lstat(realToPath).catch((err: any) => {
-        if (err?.code === 'ENOENT') return undefined;
+      const target = await fs.promises.lstat(realToPath).catch((err: unknown) => {
+        if (errorCode(err) === 'ENOENT') return undefined;
         throw err;
       });
       // the same file under another spelling ("a" -> "A" on Windows / macOS) is not a replacement
@@ -961,7 +1005,7 @@ export class CustomFileSystem extends FileSystem {
    * server account, not to the user (who could otherwise make files
    * world-writable or executable on the server).
    */
-  chmod(fileName: string, _mode: string): Promise<any> {
+  chmod(fileName: string, _mode: string): Promise<unknown> {
     if (!this.checkVpPermission('canEdit', fileName)) {
       this.logCallback('CHMOD_DENIED', fileName, false);
       return Promise.reject(new Error('Permission denied'));
@@ -970,7 +1014,7 @@ export class CustomFileSystem extends FileSystem {
     return this.mapPathAsync(fileName).then(() => undefined); // refuses paths outside the user's folders
   }
 
-  private async writeCloud(fileName: string, cloud: { target: CloudTarget; virtual: string; url: string }, options?: any): Promise<any> {
+  private async writeCloud(fileName: string, cloud: { target: CloudTarget; virtual: string; url: string }, options?: TransferOptions): Promise<{ stream: Writable; clientPath: string }> {
     const { backend, key } = cloud.target;
     const quota = getQuotaManager(this.db);
     const hasQuota = !!this.user.quotaBytes;
@@ -983,7 +1027,7 @@ export class CustomFileSystem extends FileSystem {
     }
     // an overwrite (not append) frees the old file's space
     if (hasQuota && existing && !options?.append) quota.adjust(this.user.username, -existing.size);
-    const keepExisting = !!existing && (options?.append || options?.start > 0);
+    const keepExisting = !!existing && (options?.append || (options?.start ?? 0) > 0);
     const from = keepExisting ? await backend.read(key) : undefined;
     this.logCallback('WRITE', fileName, true);
 
@@ -997,7 +1041,7 @@ export class CustomFileSystem extends FileSystem {
     return { stream, clientPath: cloud.virtual };
   }
 
-  private async readCloud(fileName: string, cloud: { target: CloudTarget; virtual: string; url: string }, options?: any): Promise<any> {
+  private async readCloud(fileName: string, cloud: { target: CloudTarget; virtual: string; url: string }, options?: TransferOptions): Promise<{ stream: Readable; clientPath: string }> {
     const { backend, key } = cloud.target;
     const entry = await backend.stat(key);
     if (!entry) throw Object.assign(new Error('No such file or directory'), { code: 'ENOENT' });
@@ -1007,7 +1051,7 @@ export class CustomFileSystem extends FileSystem {
 
     // ftp-srv drives this stream (pause / resume per chunk); the source is piped in
     let bytes = 0;
-    const stream: any = new Transform({
+    const stream: Transform & { path?: string } = new Transform({
       transform(chunk: Buffer, _enc: BufferEncoding, cb: (err?: Error | null, data?: Buffer) => void) {
         bytes += chunk.length;
         cb(null, chunk);

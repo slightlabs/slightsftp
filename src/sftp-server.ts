@@ -24,6 +24,7 @@ import {
 } from './path-utils';
 import { ListenerAction, protocolAllows, writeAccess as writeAccessFor } from './access-policy';
 import { CloudEntry, CloudTarget, StagedDownload, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
+import { errorCode, errorField, errorMessage } from './service-errors';
 
 let cryptoModeLogged = false;
 
@@ -229,8 +230,11 @@ function discardCloudFile(cloud: CloudFile): void {
   fs.rmSync(cloud.temp, { force: true });
 }
 
+/** ssh2's connection, with the socket it keeps privately (for the address and a hard close). */
+type SshClient = ssh2.Connection & { _sock?: import('net').Socket; setNoDelay?: (noDelay: boolean) => void };
+
 interface ClientSession {
-  client: any;
+  client: SshClient;
   username: string;
   ipAddress: string;
   connectedAt: Date;
@@ -242,11 +246,11 @@ export class SFTPServer extends EventEmitter {
   private db: DatabaseManager;
   private hostKeys: Buffer[] = [];
   /** files: names still to send (local folders); entries: the whole listing (cloud / virtual folders) */
-  private dirHandles: Map<string, { path: string; root?: string; files: string[]; next?: number; entries?: CloudEntry[]; sentAll: boolean; client: any }> | null = null;
+  private dirHandles: Map<string, { path: string; root?: string; files: string[]; next?: number; entries?: CloudEntry[]; sentAll: boolean; client: SshClient }> | null = null;
   private idleTimeoutMs: number = 300000; // 5 minutes default
   /** every SSH connection, signed in or not (stop() disconnects them) */
-  private connections = new Set<any>();
-  private clientTimeouts: Map<any, NodeJS.Timeout> = new Map();
+  private connections = new Set<SshClient>();
+  private clientTimeouts: Map<SshClient, NodeJS.Timeout> = new Map();
   private activeSessions: Map<string, ClientSession> = new Map();
   private transfers = new TransferTracker();
 
@@ -271,27 +275,28 @@ export class SFTPServer extends EventEmitter {
       this.server = new ssh2.Server({
         hostKeys: this.hostKeys,
         // no SHA-1 unless the "compatible" profile is chosen (crypto-policy.ts)
-        algorithms: sshServerAlgorithms(this.db) as any,
-      }, (client) => {
+        algorithms: sshServerAlgorithms(this.db) as ssh2.ServerConfig['algorithms'],
+      }, (connection) => {
+        const client: SshClient = connection;
         logger.debug('SFTP client connected');
         // SFTP is request/response: without TCP_NODELAY each small reply can wait
         // for the peer's delayed ACK (~40 ms), throttling uploads to a few hundred KB/s
-        (client as any).setNoDelay?.(true);
+        client.setNoDelay?.(true);
         this.connections.add(client);
         client.once('close', () => this.connections.delete(client));
         // ssh2 always advertises "ssh-rsa" (SHA-1 signatures) next to rsa-sha2-* for an
         // RSA host key, whatever the algorithm list says; enforce the modern profile here
         if (sshAlgorithmProfile(this.db) === 'modern') {
-          client.on('handshake', (negotiated: any) => {
-            if (negotiated?.serverHostKey === 'ssh-rsa') {
-              logger.warn(`SFTP client ${(client as any)._sock?.remoteAddress || 'unknown'} only supports SHA-1 (ssh-rsa) host key signatures; disconnected (set SSH algorithms to "compatible" to allow it)`);
+          client.on('handshake', (negotiated: ssh2.NegotiatedAlgorithms) => {
+            if (negotiated.serverHostKey === 'ssh-rsa') {
+              logger.warn(`SFTP client ${client._sock?.remoteAddress || 'unknown'} only supports SHA-1 (ssh-rsa) host key signatures; disconnected (set SSH algorithms to "compatible" to allow it)`);
               client.end();
             }
           });
         }
         const sessionId = `sftp_${Date.now()}_${randomBytes(6).toString('hex')}`;
-        const ipAddress = (client as any)._sock?.remoteAddress || 'unknown';
-        const remotePort = (client as any)._sock?.remotePort || 0;
+        const ipAddress = client._sock?.remoteAddress || 'unknown';
+        const remotePort = client._sock?.remotePort || 0;
 
         let username: string | undefined;
         let authenticatedUser: User | undefined;
@@ -310,7 +315,7 @@ export class SFTPServer extends EventEmitter {
         const authTimer = setTimeout(() => {
           logger.warn(`SFTP client ${ipAddress} did not sign in within ${authTimeout / 1000}s; disconnecting`);
           // end() waits for a handshake that may never come: drop the socket itself
-          (client as any)._sock?.destroy?.();
+          client._sock?.destroy?.();
           client.end();
         }, authTimeout);
         authTimer.unref?.();
@@ -320,7 +325,7 @@ export class SFTPServer extends EventEmitter {
         // "none" and key-probe attempts are normal parts of the SSH handshake;
         // only real password / signed public-key attempts count as failures
         let failedAttempts = 0;
-        const countFailure = (ctx: any) => {
+        const countFailure = (ctx: ssh2.AuthContext) => {
           if (ctx.method === 'password' || (ctx.method === 'publickey' && ctx.signature)) {
             failedAttempts++;
             guard.recordFailure(ipAddress, 'SFTP', ctx.username);
@@ -337,7 +342,7 @@ export class SFTPServer extends EventEmitter {
         // A refusal before the password is checked (unknown user, wrong listener, address
         // not allowed) waits as long as a wrong password would, so response times do
         // not tell which accounts exist
-        const refuse = (ctx: any) => {
+        const refuse = (ctx: ssh2.AuthContext) => {
           const done = () => {
             countFailure(ctx);
             ctx.reject();
@@ -438,7 +443,7 @@ export class SFTPServer extends EventEmitter {
                 return ctx.accept();
               }
               // The signature proves the client holds the private key - always verify it
-              if (key.verify(ctx.blob!, ctx.signature, (ctx as any).hashAlgo)) {
+              if (key.verify(ctx.blob!, ctx.signature, ctx.hashAlgo)) {
                 this.activeSessions.set(sessionId, {
                   client,
                   username: username,
@@ -521,8 +526,8 @@ export class SFTPServer extends EventEmitter {
                 const t = Math.floor(e.mtime.getTime() / 1000);
                 return { mode: entryMode(e), uid: 0, gid: 0, size: e.size, atime: t, mtime: t };
               };
-              const cloudStatus = (reqId: number, err: any) => sftp.status(reqId,
-                err?.code === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE, err?.code ? undefined : String(err?.message || ''));
+              const cloudStatus = (reqId: number, err: unknown) => sftp.status(reqId,
+                errorCode(err) === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE, errorCode(err) ? undefined : String(errorField(err, 'message') || ''));
 
               // Map a client (virtual) path to a local path or "cloud://<id>/<key>".
               // Paths outside the user's mappings, ".." above them and symlinks that
@@ -610,10 +615,11 @@ export class SFTPServer extends EventEmitter {
               // A path that leads out of the user's folders through a symlink makes
               // pathMapper throw PathEscapeError: answer that request PERMISSION_DENIED
               // instead of letting the exception escape the event handler
-              const registerRequest = sftp.on.bind(sftp) as (event: string, handler: (...args: any[]) => void) => void;
-              (sftp as any).on = (event: string, handler: (...args: any[]) => void) => {
+              type RequestHandler = (...args: unknown[]) => unknown;
+              const registerRequest = sftp.on.bind(sftp) as (event: string, handler: RequestHandler) => void;
+              (sftp as unknown as { on: (event: string, handler: RequestHandler) => void }).on = (event, handler) => {
                 if (!/^[A-Z]+$/.test(event)) return registerRequest(event, handler);
-                const refuse = (reqId: number, args: any[], err: unknown) => {
+                const refuse = (reqId: number, args: unknown[], err: unknown) => {
                   if (!(err instanceof PathEscapeError)) {
                     logger.error(`SFTP ${event} failed:`, err);
                     if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
@@ -622,14 +628,15 @@ export class SFTPServer extends EventEmitter {
                   logActivity('PATH_ESCAPE_DENIED', typeof args[0] === 'string' ? args[0] : '', false);
                   if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 };
-                return registerRequest(event, (reqId: number, ...args: any[]) => {
+                return registerRequest(event, (reqId: unknown, ...args: unknown[]) => {
+                  const id = reqId as number;
                   try {
-                    const result: any = handler(reqId, ...args);
+                    const result = handler(reqId, ...args) as PromiseLike<unknown> | undefined;
                     // async handlers: the same answer for a path that escapes, later
-                    if (result && typeof result.then === 'function') result.then(undefined, (err: unknown) => refuse(reqId, args, err));
+                    if (result && typeof result.then === 'function') result.then(undefined, (err: unknown) => refuse(id, args, err));
                   } catch (err) {
                     if (!(err instanceof PathEscapeError)) throw err;
-                    refuse(reqId, args, err);
+                    refuse(id, args, err);
                   }
                 });
               };
@@ -694,7 +701,7 @@ export class SFTPServer extends EventEmitter {
                     });
                     trackQuotaReady(openFiles.get(fd)!, quotaReady);
                     replyHandle(fd);
-                  } catch (err: any) {
+                  } catch (err) {
                     logActivity('OPEN_FAILED', filename, false);
                     if (!channelClosed) cloudStatus(reqId, err);
                   }
@@ -743,13 +750,13 @@ export class SFTPServer extends EventEmitter {
                     });
                     trackQuotaReady(openFiles.get(handle)!, quotaReady);
                     replyHandle(handle);
-                  } catch (err: any) {
+                  } catch (err) {
                     logger.warn('SFTP OPEN error:', err);
                     logActivity('OPEN_FAILED', filename, false);
                     if (channelClosed) return;
-                    if (err?.code === 'ENOENT') {
+                    if (errorCode(err) === 'ENOENT') {
                       sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
-                    } else if (err?.code === 'EACCES' || err?.code === 'EPERM') {
+                    } else if (errorCode(err) === 'EACCES' || errorCode(err) === 'EPERM') {
                       sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                     } else {
                       sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
@@ -911,8 +918,8 @@ export class SFTPServer extends EventEmitter {
                       if (transfer.write) logActivity('UPLOAD', transfer.path, true, transfer.bytes, sum);
                       else logActivity('DOWNLOAD', transfer.path, true, transfer.bytes);
                       reply(SFTP_STATUS_CODE.OK);
-                    }, (err: any) => {
-                      logger.error(`Cloud upload of ${transfer.path} failed: ${err?.message || err}`);
+                    }, (err: unknown) => {
+                      logger.error(`Cloud upload of ${transfer.path} failed: ${errorMessage(err)}`);
                       logActivity('UPLOAD_FAILED', transfer.path, false, transfer.bytes);
                       reply(SFTP_STATUS_CODE.FAILURE, 'Upload to cloud storage failed');
                     });
@@ -970,7 +977,7 @@ export class SFTPServer extends EventEmitter {
                       // the client left meanwhile: its handles are already cleaned up, add none
                       if (channelClosed) return;
                       this.dirHandles.set(handleId, { path: realPath, files: [], entries, sentAll: false, client });
-                    } catch (err: any) {
+                    } catch (err) {
                       logActivity('OPENDIR_FAILED', dirPath, false);
                       if (channelClosed) return;
                       return cloudStatus(reqId, err);
@@ -1009,7 +1016,7 @@ export class SFTPServer extends EventEmitter {
                   handleData.sentAll = true;
                   return sftp.name(reqId, handleData.entries.map(e => {
                     const attrs = cloudAttrs(e);
-                    return { filename: e.name, longname: this.formatLongname(e.name, { mode: attrs.mode, size: e.size, mtime: e.mtime } as any), attrs };
+                    return { filename: e.name, longname: this.formatLongname(e.name, { mode: attrs.mode, size: e.size, mtime: e.mtime }), attrs };
                   }));
                 }
 
@@ -1064,7 +1071,7 @@ export class SFTPServer extends EventEmitter {
                   withCloud(this.db, open.localPath, t => t.backend.stat(t.key)).then(entry => {
                     if (!entry) throw Object.assign(new Error('not found'), { code: 'ENOENT' });
                     sftp.attrs(reqId, cloudAttrs(entry));
-                  }).catch((err: any) => cloudStatus(reqId, err));
+                  }).catch((err: unknown) => cloudStatus(reqId, err));
                   return;
                 }
                 onFd<fs.Stats>(open, done => fs.fstat(handleNum, done)).then(stats => {
@@ -1078,7 +1085,7 @@ export class SFTPServer extends EventEmitter {
               // Setting attributes: only timestamps are applied (clients preserve the
               // original modification time after an upload). Ownership and mode are
               // accepted and ignored: they belong to the server account, not the user.
-              const hasTimes = (attrs: any) => attrs && typeof attrs.mtime === 'number' && typeof attrs.atime === 'number';
+              const hasTimes = (attrs: ssh2.InputAttributes | undefined) => !!attrs && typeof attrs.mtime === 'number' && typeof attrs.atime === 'number';
 
               sftp.on('SETSTAT', (reqId, filePath, attrs) => {
                 this.resetIdleTimeout(client, username!);
@@ -1093,8 +1100,8 @@ export class SFTPServer extends EventEmitter {
                     await fs.promises.stat(realPath);
                     if (hasTimes(attrs)) await fs.promises.utimes(realPath, attrs.atime, attrs.mtime);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  } catch (err: any) {
-                    sftp.status(reqId, err?.code === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
+                  } catch (err) {
+                    sftp.status(reqId, errorCode(err) === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
                   }
                 });
               });
@@ -1128,7 +1135,7 @@ export class SFTPServer extends EventEmitter {
                     }
                     logActivity(kind, filePath, true);
                     sftp.attrs(reqId, attrs);
-                  } catch (err: any) {
+                  } catch (err) {
                     logActivity(`${kind}_FAILED`, filePath, false);
                     if (isCloudPath(realPath)) cloudStatus(reqId, err);
                     else sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
@@ -1155,7 +1162,7 @@ export class SFTPServer extends EventEmitter {
                       logActivity('REMOVE', filePath, true);
                       quota.invalidate(username!);
                       sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                    } catch (err: any) {
+                    } catch (err) {
                       logActivity('REMOVE_FAILED', filePath, false);
                       cloudStatus(reqId, err);
                     }
@@ -1185,7 +1192,7 @@ export class SFTPServer extends EventEmitter {
                     else await fs.promises.rmdir(realPath);
                     logActivity('RMDIR', dirPath, true);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  } catch (err: any) {
+                  } catch (err) {
                     logActivity('RMDIR_FAILED', dirPath, false);
                     if (isCloudPath(realPath)) cloudStatus(reqId, err);
                     else sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
@@ -1205,7 +1212,7 @@ export class SFTPServer extends EventEmitter {
                     else await fs.promises.mkdir(realPath, { recursive: true });
                     logActivity('MKDIR', dirPath, true);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  } catch (err: any) {
+                  } catch (err) {
                     logActivity('MKDIR_FAILED', dirPath, false);
                     if (isCloudPath(realPath)) cloudStatus(reqId, err);
                     else sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
@@ -1247,15 +1254,15 @@ export class SFTPServer extends EventEmitter {
                       await from.backend.rename(from.key, to.key);
                       logActivity('RENAME', label, true);
                       sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                    } catch (err: any) {
+                    } catch (err) {
                       logActivity('RENAME_FAILED', label, false);
                       cloudStatus(reqId, err);
                     }
                     return;
                   }
                   try {
-                    const target = await fs.promises.lstat(realNewPath).catch((err: any) => {
-                      if (err?.code === 'ENOENT') return undefined;
+                    const target = await fs.promises.lstat(realNewPath).catch((err: unknown) => {
+                      if (errorCode(err) === 'ENOENT') return undefined;
                       throw err;
                     });
                     // the same file under another spelling ("a" -> "A" on Windows / macOS) is not a replacement
@@ -1270,9 +1277,9 @@ export class SFTPServer extends EventEmitter {
                     await fs.promises.rename(realOldPath, realNewPath);
                     logActivity('RENAME', label, true);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                  } catch (err: any) {
+                  } catch (err) {
                     logActivity('RENAME_FAILED', label, false);
-                    sftp.status(reqId, err?.code === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
+                    sftp.status(reqId, errorCode(err) === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
                   }
                 });
               });
@@ -1357,7 +1364,7 @@ export class SFTPServer extends EventEmitter {
       });
 
       // Further connections are refused once the listener is full
-      (this.server as any).maxConnections = maxConnections(this.db);
+      this.server.maxConnections = maxConnections(this.db);
 
       this.server.listen(this.listener.port, this.listener.bindingIp, () => {
         logSshCryptoMode();
@@ -1393,7 +1400,7 @@ export class SFTPServer extends EventEmitter {
       try { client.end(); } catch { /* already gone */ }
     }
     const force = setTimeout(() => {
-      for (const client of this.connections) (client as any)._sock?.destroy?.();
+      for (const client of this.connections) client._sock?.destroy?.();
     }, FORCE_CLOSE_AFTER_MS);
     force.unref?.();
     await Promise.race([closed, new Promise(resolve => setTimeout(resolve, FORCE_CLOSE_AFTER_MS * 2).unref?.())]);
@@ -1427,7 +1434,7 @@ export class SFTPServer extends EventEmitter {
     return false;
   }
 
-  private resetIdleTimeout(client: any, username: string): void {
+  private resetIdleTimeout(client: SshClient, username: string): void {
     // Clear existing timeout
     if (this.clientTimeouts.has(client)) {
       clearTimeout(this.clientTimeouts.get(client)!);
@@ -1443,7 +1450,7 @@ export class SFTPServer extends EventEmitter {
     this.clientTimeouts.set(client, timeout);
   }
 
-  private clearIdleTimeout(client: any): void {
+  private clearIdleTimeout(client: SshClient): void {
     if (this.clientTimeouts.has(client)) {
       clearTimeout(this.clientTimeouts.get(client)!);
       this.clientTimeouts.delete(client);
@@ -1467,7 +1474,7 @@ export class SFTPServer extends EventEmitter {
     return out;
   }
 
-  private formatLongname(filename: string, stats: fs.Stats): string {
+  private formatLongname(filename: string, stats: Pick<fs.Stats, 'mode' | 'size' | 'mtime'> & { uid?: number; gid?: number }): string {
     const mode = this.formatMode(stats.mode);
     const nlink = 1;
     const uid = stats.uid || 0;

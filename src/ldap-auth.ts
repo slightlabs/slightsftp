@@ -7,6 +7,7 @@
 import { Client } from 'ldapts';
 import { DatabaseManager } from './database';
 import logger from './logger';
+import { errorMessage } from './service-errors';
 
 export interface LdapSettings {
   enabled: boolean;
@@ -91,9 +92,9 @@ async function open(settings: LdapSettings): Promise<Client> {
     try { servername = new URL(settings.url).hostname; } catch { /* validated on save */ }
     try {
       await c.startTLS({ rejectUnauthorized: settings.tlsVerify, servername });
-    } catch (err: any) {
+    } catch (err) {
       await c.unbind().catch(() => undefined);
-      throw new Error(`StartTLS failed: ${err?.message || err}`);
+      throw new Error(`StartTLS failed: ${errorMessage(err)}`);
     }
   }
   return c;
@@ -129,8 +130,8 @@ export async function ldapVerify(settings: LdapSettings, username: string, passw
     } finally {
       await c.unbind().catch(() => undefined);
     }
-  } catch (err: any) {
-    if (!/invalid credentials/i.test(String(err?.message))) logger.warn(`LDAP sign-in check failed: ${err?.message || err}`);
+  } catch (err) {
+    if (!/invalid credentials/i.test(errorMessage(err))) logger.warn(`LDAP sign-in check failed: ${errorMessage(err)}`);
     return false;
   }
 }
@@ -154,7 +155,7 @@ export async function testLdap(settings: LdapSettings, username?: string): Promi
     } finally {
       await c.unbind().catch(() => undefined);
     }
-  } catch (err: any) {
-    return { ok: false, message: String(err?.message || err) };
+  } catch (err) {
+    return { ok: false, message: errorMessage(err) };
   }
 }

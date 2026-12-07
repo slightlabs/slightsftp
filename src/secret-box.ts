@@ -16,6 +16,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { errorCode } from './service-errors';
 
 export const SECRET_PREFIX = 'enc:v1:';
 export const SECRET_KEY_FILE = 'secret.key';
@@ -84,8 +85,8 @@ export class SecretBox {
     // 'wx': never overwrite a key another process created meanwhile
     try {
       fs.writeFileSync(keyFile, key.toString('base64') + '\n', { mode: 0o600, flag: 'wx' });
-    } catch (err: any) {
-      if (err?.code === 'EEXIST') return SecretBox.loadOrCreateKeyFile(keyFile);
+    } catch (err) {
+      if (errorCode(err) === 'EEXIST') return SecretBox.loadOrCreateKeyFile(keyFile);
       throw err;
     }
     return key;

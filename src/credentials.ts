@@ -20,7 +20,7 @@ export function verifyUserPassword(db: DatabaseManager, user: User, password: st
   if (protocol && !user.passwordEnabled) return false;
   if (isDirectoryUser(user)) return ldapVerify(readLdapSettings(db), user.username, password);
   // async scrypt: a flood of login attempts must not stall transfers and the GUI
-  if (typeof (db as any).checkPasswordAsync !== 'function') {
+  if (typeof (db as Partial<DatabaseManager>).checkPasswordAsync !== 'function') {
     // test doubles without the async method
     return protocol ? db.verifyPassword(user.username, password) : db.checkPassword(user.username, password);
   }

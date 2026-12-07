@@ -8,6 +8,7 @@
  */
 
 import { cleanBindAddress, cleanTrustProxy } from './http-security';
+import { errorMessage } from './service-errors';
 
 /** Never sent to a client by the generic settings endpoints. */
 export const SECRET_SETTINGS: ReadonlySet<string> = new Set(['ldapBindPassword', 'backupPassphrase', 'smtpPassword', 'oidcClientSecret']);
@@ -57,9 +58,9 @@ export function validateSetting(key: string, value: string): string | null {
     case 'tlsMinVersion':
       return value === 'TLSv1.2' || value === 'TLSv1.3' ? null : 'The minimum TLS version must be "TLSv1.2" or "TLSv1.3"';
     case 'trustProxy':
-      try { cleanTrustProxy(value); return null; } catch (err: any) { return err.message; }
+      try { cleanTrustProxy(value); return null; } catch (err) { return errorMessage(err); }
     case 'webBindAddress':
-      try { cleanBindAddress(value); return null; } catch (err: any) { return err.message; }
+      try { cleanBindAddress(value); return null; } catch (err) { return errorMessage(err); }
     case 'webHttps':
     case 'webdavEnabled':
     case 'setupComplete':

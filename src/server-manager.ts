@@ -5,6 +5,7 @@ import { SFTPServer } from './sftp-server';
 import { FTPServer } from './ftp-server';
 import { Listener, ServerActivity } from './types';
 import logger from './logger';
+import { errorMessage } from './service-errors';
 
 export interface ActiveSession {
   sessionId: string;
@@ -153,11 +154,11 @@ export class ServerManager extends EventEmitter {
       try {
         await this.startListener(listener.id!);
         logger.info(`Started listener: ${listener.name}`);
-      } catch (err: any) {
+      } catch (err) {
         logger.error(`Failed to start listener ${listener.name}:`, err);
         // in the activity log too: alerts (email, webhooks) and the dashboard see it
         try {
-          this.db.logActivity({ listenerId: listener.id!, username: 'system', action: 'LISTENER_START_FAILED', path: `${listener.name}: ${err?.message || err}`, success: false });
+          this.db.logActivity({ listenerId: listener.id!, username: 'system', action: 'LISTENER_START_FAILED', path: `${listener.name}: ${errorMessage(err)}`, success: false });
         } catch { /* the database may be what failed */ }
       }
     }

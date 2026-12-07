@@ -66,9 +66,9 @@ describe('AdminService', () => {
 
   describe('audit trail', () => {
     test('one action name for both front ends; the web GUI adds its WEB_ prefix', () => {
-      service.saveGuardSettings(desktop, { maxAttempts: 7 });
+      service.saveGuardSettings(desktop, { maxFailures: 7 });
       expect(lastAudit()).toMatchObject({ username: 'admin', action: 'SECURITY_SETTINGS_UPDATED', success: true, listenerId: null });
-      service.saveGuardSettings(web, { maxAttempts: 8 });
+      service.saveGuardSettings(web, { maxFailures: 8 });
       expect(lastAudit()).toMatchObject({ action: 'WEB_SECURITY_SETTINGS_UPDATED' });
     });
 

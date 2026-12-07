@@ -133,9 +133,9 @@ export abstract class GroupStore extends UserStore {
     if (!r.length || !r[0].values.length) return undefined;
     const row = r[0].values[0];
     const get = (c: string) => row[r[0].columns.indexOf(c)];
-    const out: any = { groupId, listenerId };
+    const out: Record<string, unknown> = { groupId, listenerId };
     for (const f of PERMISSION_FLAGS) out[f] = get(f) === 1;
-    return out as GroupPermission;
+    return out as unknown as GroupPermission;
   }
 
   addGroupVirtualPath(vp: GroupVirtualPath): number {
@@ -165,9 +165,9 @@ export abstract class GroupStore extends UserStore {
     if (!r.length) return [];
     return r[0].values.map(row => {
       const get = (c: string) => row[r[0].columns.indexOf(c)];
-      const vp: any = { id: get('id'), groupId: get('groupId'), virtualPath: get('virtualPath'), localPath: get('localPath') };
+      const vp: Record<string, unknown> = { id: get('id'), groupId: get('groupId'), virtualPath: get('virtualPath'), localPath: get('localPath') };
       for (const f of VPATH_FLAGS) vp[f] = get(f) === 1;
-      return vp as GroupVirtualPath;
+      return vp as unknown as GroupVirtualPath;
     });
   }
 
@@ -196,11 +196,11 @@ export abstract class GroupStore extends UserStore {
       WHERE m.userId = ? AND gp.listenerId = ?`, [userId, listenerId]);
     const groupRows = r.length ? r[0].values : [];
     if (!own && groupRows.length === 0) return undefined;
-    const merged: any = { ...(own || {}), userId, listenerId };
+    const merged: Record<string, unknown> = { ...(own || {}), userId, listenerId };
     for (const f of PERMISSION_FLAGS) {
       merged[f] = !!own?.[f] || groupRows.some(row => row[r[0].columns.indexOf(f)] === 1);
     }
-    return merged as Permission;
+    return merged as unknown as Permission;
   }
 
   /**

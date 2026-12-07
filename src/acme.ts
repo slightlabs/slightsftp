@@ -19,6 +19,7 @@ import * as path from 'path';
 import { DatabaseManager } from './database';
 import { getCertificateDir } from './tls';
 import logger from './logger';
+import { errorMessage, errorCode } from './service-errors';
 
 const subtle = crypto.webcrypto.subtle as SubtleCrypto;
 
@@ -154,8 +155,8 @@ async function challengeServer(port: number): Promise<http.Server | null> {
     }
   });
   return new Promise(resolve => {
-    server.once('error', (err: any) => {
-      logger.info(`ACME: not listening on port ${port} for challenges (${err.code || err.message}); they must reach the web server`);
+    server.once('error', (err: unknown) => {
+      logger.info(`ACME: not listening on port ${port} for challenges (${errorCode(err) || errorMessage(err)}); they must reach the web server`);
       resolve(null);
     });
     server.listen(port, () => resolve(server));
@@ -212,7 +213,7 @@ export class AcmeClient {
   }
 
   /** A signed POST (payload undefined = POST-as-GET). */
-  async post(url: string, payload: unknown, retry = true): Promise<{ status: number; headers: Headers; body: any; text: string }> {
+  async post(url: string, payload: unknown, retry = true): Promise<{ status: number; headers: Headers; body: AcmeObject | null; text: string }> {
     const protectedHeader: Record<string, unknown> = { alg: 'ES256', nonce: await this.freshNonce(), url };
     if (this.kid) protectedHeader.kid = this.kid;
     else protectedHeader.jwk = await this.publicJwk();
@@ -227,7 +228,7 @@ export class AcmeClient {
     const next = res.headers.get('replay-nonce');
     if (next) this.nonce = next;
     const text = await res.text();
-    let body: any = null;
+    let body: AcmeObject | null = null;
     try { body = text ? JSON.parse(text) : null; } catch { body = null; }
     if (!res.ok) {
       if (retry && body?.type === 'urn:ietf:params:acme:error:badNonce') return this.post(url, payload, false);
@@ -250,12 +251,12 @@ export class AcmeClient {
     return this.kid;
   }
 
-  private async poll(url: string, done: (body: any) => boolean, what: string, timeoutMs = 120_000): Promise<any> {
+  private async poll(url: string, done: (body: AcmeObject) => boolean, what: string, timeoutMs = 120_000): Promise<AcmeObject> {
     const deadline = Date.now() + timeoutMs;
     for (let delay = 500; ; delay = Math.min(delay * 2, 5000)) {
-      const { body } = await this.post(url, undefined);
+      const body = requireBody((await this.post(url, undefined)).body, what);
       if (body.status === 'invalid') {
-        const problem = body.error?.detail || body.challenges?.find((c: any) => c.error)?.error?.detail;
+        const problem = body.error?.detail || body.challenges?.find(c => c.error)?.error?.detail;
         throw new AcmeError(`${what} failed${problem ? `: ${problem}` : ''}`);
       }
       if (done(body)) return body;
@@ -275,10 +276,10 @@ export class AcmeClient {
     const thumb = await this.thumbprint();
     const tokens: string[] = [];
     try {
-      for (const authzUrl of order.body.authorizations as string[]) {
-        const { body: authz } = await this.post(authzUrl, undefined);
+      for (const authzUrl of requireBody(order.body, 'the order').authorizations ?? []) {
+        const authz = requireBody((await this.post(authzUrl, undefined)).body, 'an authorization');
         if (authz.status === 'valid') continue;
-        const challenge = (authz.challenges as any[]).find(c => c.type === 'http-01');
+        const challenge = authz.challenges?.find(c => c.type === 'http-01');
         if (!challenge) throw new AcmeError(`No HTTP validation offered for ${authz.identifier?.value}`);
         respond.set(challenge.token, `${challenge.token}.${thumb}`);
         tokens.push(challenge.token);
@@ -290,12 +291,30 @@ export class AcmeClient {
     }
     let current = await this.poll(orderUrl, b => b.status === 'ready' || b.status === 'valid', 'the order');
     if (current.status === 'ready') {
-      await this.post(current.finalize, { csr: b64u(csrDer) });
+      await this.post(String(current.finalize), { csr: b64u(csrDer) });
       current = await this.poll(orderUrl, b => b.status === 'valid', 'the certificate');
     }
-    const cert = await this.post(current.certificate, undefined);
+    const cert = await this.post(String(current.certificate), undefined);
     return cert.text;
   }
+}
+
+/** The fields of ACME objects (RFC 8555: orders, authorizations, problems) this client reads. */
+interface AcmeObject {
+  type?: string;
+  detail?: string;
+  status?: string;
+  error?: { detail?: string };
+  identifier?: { value?: string };
+  authorizations?: string[];
+  challenges?: { type: string; url: string; token: string; error?: { detail?: string } }[];
+  finalize?: string;
+  certificate?: string;
+}
+
+function requireBody(body: AcmeObject | null, what: string): AcmeObject {
+  if (!body) throw new AcmeError(`The ACME server sent no data for ${what}`);
+  return body;
 }
 
 // ── keys and the CSR ─────────────────────────────────────────────────────
@@ -439,8 +458,8 @@ export class AcmeManager {
       const issued = { key: keyPem, cert: chain, notAfter, domains };
       this.options.onIssued?.(issued);
       return issued;
-    } catch (err: any) {
-      const message = err?.message || String(err);
+    } catch (err) {
+      const message = errorMessage(err);
       const previous = readAcmeStatus(this.db);
       writeStatus(this.db, { ...previous, state: 'error', lastAttemptAt: started, lastError: message });
       logger.error(`ACME: could not get a certificate for ${settings.domains.join(', ')}: ${message}`);

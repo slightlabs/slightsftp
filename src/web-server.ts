@@ -32,6 +32,7 @@ import { WEBDAV_MOUNT, createWebdavHandler } from './webdav';
 import { AcmeManager, answerChallenge } from './acme';
 import { EmailNotifier } from './email-notify';
 import { registerOidcRoutes } from './oidc';
+import { errorMessage } from './service-errors';
 
 const APP_VERSION: string = require('../package.json').version;
 
@@ -179,7 +180,7 @@ export class WebServer {
     this.setupWebSocket();
 
     // Push FTP/SFTP server activity (already persisted by ServerManager) to GUI clients
-    if (typeof (serverManager as any)?.on === 'function') {
+    if (typeof (serverManager as Partial<ServerManager> | undefined)?.on === 'function') { // test doubles may not emit
       serverManager.on('activity', this.onServerActivity);
       serverManager.on('listener-started', this.onListenerStarted);
       serverManager.on('listener-stopped', this.onListenerStopped);
@@ -220,8 +221,8 @@ export class WebServer {
     let configured = this.db.getSetting?.('trustProxy') ?? process.env.TRUST_PROXY ?? '';
     try {
       configured = cleanTrustProxy(configured);
-    } catch (err: any) {
-      logger.error(`Ignoring trusted proxy setting: ${err.message}`);
+    } catch (err) {
+      logger.error(`Ignoring trusted proxy setting: ${errorMessage(err)}`);
       configured = '';
     }
     this.trustProxy = trustFunction(configured);
@@ -584,9 +585,9 @@ export class WebServer {
         res.json(mustChangePassword
           ? { success: true, username: user.username, requirePasswordChange: true }
           : { success: true, username: user.username });
-      } catch (error: any) {
+      } catch (error) {
         logger.error('Login error:', error);
-        this.logActivity(username || 'unknown', 'WEB_LOGIN_ERROR', error.message, false);
+        this.logActivity(username || 'unknown', 'WEB_LOGIN_ERROR', errorMessage(error), false);
         res.status(500).json({ error: 'Internal server error' });
       }
     });
@@ -670,7 +671,7 @@ export class WebServer {
         logger.info('WebSocket client disconnected');
       });
 
-      ws.on('error', (error: any) => {
+      ws.on('error', (error: unknown) => {
         logger.error('WebSocket error:', error);
       });
     });
@@ -737,7 +738,7 @@ export class WebServer {
   async stop(): Promise<void> {
     clearInterval(this.sweepTimer);
     this.metrics.stop();
-    if (typeof (this.serverManager as any)?.off === 'function') {
+    if (typeof (this.serverManager as Partial<ServerManager> | undefined)?.off === 'function') {
       this.serverManager.off('activity', this.onServerActivity);
       this.serverManager.off('listener-started', this.onListenerStarted);
       this.serverManager.off('listener-stopped', this.onListenerStopped);

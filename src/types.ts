@@ -163,6 +163,6 @@ export interface StorageConnection {
    * s3: bucket, region, endpoint?, accessKeyId, secretAccessKey, forcePathStyle?
    * azure: container, connectionString | (accountName, accountKey, endpoint?)
    */
-  config: Record<string, any>;
+  config: Record<string, unknown>;
   createdAt?: string;
 }

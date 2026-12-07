@@ -12,6 +12,7 @@ import { BackupScheduler } from './backup-schedule';
 import { CONTROL_PIPE_ENV, listenForStop, requestStop } from './control-pipe';
 import { AcmeManager } from './acme';
 import { EmailNotifier } from './email-notify';
+import { errorMessage } from './service-errors';
 
 // `web-only.js --stop`: ask the server running with the same SLIGHTSFTP_CONTROL_PIPE to
 // shut down gracefully (the Windows service's stop command), then exit.
@@ -55,8 +56,8 @@ function startServer(): void {
         try {
           const removed = db.cleanupOldActivities();
           if (removed) logger.info(`🧹 Removed ${removed} activity log entr${removed === 1 ? 'y' : 'ies'} past the retention period`);
-        } catch (err: any) {
-          logger.error('Activity log cleanup failed:', err.message);
+        } catch (err) {
+          logger.error('Activity log cleanup failed:', errorMessage(err));
         }
       };
       cleanupActivities();
@@ -133,8 +134,8 @@ function startServer(): void {
         logger.info('Listening for stop requests on the control pipe');
       }
 
-    } catch (error: any) {
-      logger.error('❌ Failed to initialize:', error.message);
+    } catch (error) {
+      logger.error('❌ Failed to initialize:', errorMessage(error));
       process.exit(1);
     }
   })();

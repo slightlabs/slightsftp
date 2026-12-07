@@ -93,6 +93,7 @@ import * as ssh2 from 'ssh2';
 import * as fs from 'fs';
 import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
+import type { FtpConnection } from 'ftp-srv';
 
 // ─── shared fixtures ───────────────────────────────────────────────────────
 
@@ -469,7 +470,7 @@ describe('Fixes 5 & 6: FTP read() and get() use canRead, list() uses canList', (
     const conn = { ip: '127.0.0.1', on: jest.fn(), close: jest.fn() };
     const logCb = jest.fn();
     return {
-      cfs: new CustomFileSystem(conn, { root: '/tmp', cwd: '/' },
+      cfs: new CustomFileSystem(conn as unknown as FtpConnection, { root: '/tmp', cwd: '/' },
         { getVirtualPaths: jest.fn().mockReturnValue(vps) } as any,
         FTP_USER, FTP_LISTENER, perm, vps, logCb),
       logCb

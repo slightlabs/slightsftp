@@ -11,7 +11,7 @@ import { BackupPassphraseError } from './backup';
 import { sendCloudFile } from './cloud-storage';
 import { callbackUrl } from './oidc';
 import { Actor, AdminService } from './admin-service';
-import { BadRequestError, NotFoundError, ServiceError } from './service-errors';
+import { BadRequestError, NotFoundError, ServiceError, errorMessage } from './service-errors';
 import './express-types';
 
 /** What the routes need to know about the web server they run in. */
@@ -36,11 +36,11 @@ function run(handler: (req: Request, actor: Actor, res: Response) => unknown, st
     try {
       const result = await handler(req, actorOf(req), res);
       if (!res.headersSent) res.status(status).json(result);
-    } catch (error: any) {
+    } catch (error) {
       if (errorStatus >= 500 && !(error instanceof ServiceError)) logger.error(`${req.method} ${req.path} failed:`, error);
       if (res.headersSent) return;
       const code = error instanceof ServiceError ? error.status : errorStatus;
-      res.status(code).json({ error: error?.message || String(error), ...(error instanceof ServiceError ? error.extra : {}) });
+      res.status(code).json({ error: errorMessage(error), ...(error instanceof ServiceError ? error.extra : {}) });
     }
   };
 }
@@ -86,8 +86,8 @@ export function registerAdminApi(api: express.Application, admin: AdminService, 
     const wrapped = req.body && typeof req.body.bundle === 'object' && req.body.bundle !== null;
     try {
       return await admin.restoreBackup(actor, wrapped ? req.body.bundle : req.body, wrapped ? req.body.passphrase : undefined);
-    } catch (error: any) {
-      if (error instanceof BackupPassphraseError) throw new ServiceError(error.message, 400, { passphraseRequired: true });
+    } catch (error) {
+      if (error instanceof BackupPassphraseError) throw new ServiceError(errorMessage(error), 400, { passphraseRequired: true });
       throw error;
     }
   }));
@@ -98,9 +98,9 @@ export function registerAdminApi(api: express.Application, admin: AdminService, 
   api.post('/api/backup/schedule/run', run((req, actor) => {
     try {
       return admin.runBackupNow(actor);
-    } catch (error: any) {
+    } catch (error) {
       if (error instanceof ServiceError) throw error;
-      throw new ServiceError(`Backup failed: ${error.message}`, 500);
+      throw new ServiceError(`Backup failed: ${errorMessage(error)}`, 500);
     }
   }));
 

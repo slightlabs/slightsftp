@@ -9,6 +9,7 @@
  */
 import * as crypto from 'crypto';
 import { utils as sshUtils } from 'ssh2';
+import { errorMessage } from './service-errors';
 
 export interface AuthorizedKey {
   type: string;
@@ -84,8 +85,8 @@ export function cleanAuthorizedKeys(text: unknown): string {
     let key: AuthorizedKey | null;
     try {
       key = parseAuthorizedKey(line);
-    } catch (err: any) {
-      throw new Error(`Line ${i + 1}: ${err.message}`);
+    } catch (err) {
+      throw new Error(`Line ${i + 1}: ${errorMessage(err)}`);
     }
     if (key && !seen.has(key.fingerprint)) {
       seen.add(key.fingerprint);

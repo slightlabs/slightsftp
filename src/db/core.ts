@@ -14,6 +14,7 @@ import { ServerActivity, FtpTlsMode } from '../types';
 import { hashPassword } from '../password';
 import { SecretBox, isSealed } from '../secret-box';
 import { SECRET_SETTINGS } from '../settings-policy';
+import { errorMessage } from '../service-errors';
 
 /** A web GUI or portal sign-in session (see sessions.ts); only the token's hash is stored. */
 export interface StoredSession {
@@ -180,8 +181,8 @@ export abstract class DbCore {
     if (!this.secrets || !isSealed(value)) return value;
     try {
       return this.secrets.open(value);
-    } catch (err: any) {
-      logger.error(`Cannot read ${what}: ${err?.message || err}`);
+    } catch (err) {
+      logger.error(`Cannot read ${what}: ${errorMessage(err)}`);
       return value;
     }
   }

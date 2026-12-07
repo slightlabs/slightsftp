@@ -70,8 +70,8 @@ export function encryptBackup(bundle: BackupBundle, passphrase: string): Encrypt
   };
 }
 
-export function isEncryptedBackup(value: any): value is EncryptedBackup {
-  return !!value && value.format === ENCRYPTED_BACKUP_FORMAT;
+export function isEncryptedBackup(value: unknown): value is EncryptedBackup {
+  return !!value && (value as { format?: unknown }).format === ENCRYPTED_BACKUP_FORMAT;
 }
 
 export function decryptBackup(encrypted: EncryptedBackup, passphrase: string | undefined): BackupBundle {
@@ -128,8 +128,8 @@ export function createBackup(db: DatabaseManager, appVersion: string): BackupBun
 }
 
 /** Restore a bundle into the running server; returns a short summary. */
-export async function restoreBackup(db: DatabaseManager, bundle: any, passphrase?: string): Promise<{ users: number; listeners: number; restoredFiles: string[] }> {
-  if (isEncryptedBackup(bundle)) bundle = decryptBackup(bundle, passphrase);
+export async function restoreBackup(db: DatabaseManager, input: unknown, passphrase?: string): Promise<{ users: number; listeners: number; restoredFiles: string[] }> {
+  const bundle = (isEncryptedBackup(input) ? decryptBackup(input, passphrase) : input) as Partial<BackupBundle> | null;
   if (!bundle || bundle.format !== BACKUP_FORMAT || typeof bundle.database !== 'string') {
     throw new Error('This is not a SLightSFTP configuration backup');
   }

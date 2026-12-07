@@ -1,6 +1,7 @@
 /** The configuration database: API tokens, recycle bin, address bans, webhooks, cloud storage connections, share links (see db/core.ts for the layers). */
 import { Share, Webhook, StorageConnection } from '../types';
 import { isSealed } from '../secret-box';
+import { Columns, rowObject } from '../sqlite';
 import { SchemaStore } from './schema';
 
 export abstract class RecordStore extends SchemaStore {
@@ -21,9 +22,7 @@ export abstract class RecordStore extends SchemaStore {
       : this.db.exec(`SELECT ${cols} FROM api_tokens ORDER BY id DESC`);
     if (result.length === 0) return [];
     return result[0].values.map(row => {
-      const o: any = {};
-      result[0].columns.forEach((c, i) => { o[c] = row[i]; });
-      return o;
+      return rowObject(result[0].columns, row);
     });
   }
 
@@ -61,9 +60,7 @@ export abstract class RecordStore extends SchemaStore {
       : this.db.exec('SELECT * FROM trash_items ORDER BY id DESC');
     if (result.length === 0) return [];
     return result[0].values.map(row => {
-      const o: any = {};
-      result[0].columns.forEach((c, i) => { o[c] = row[i]; });
-      return o;
+      return rowObject(result[0].columns, row);
     });
   }
 
@@ -113,7 +110,7 @@ export abstract class RecordStore extends SchemaStore {
 
   updateWebhook(id: number, hook: Partial<Webhook>): void {
     if (!this.db) throw new Error('Database not initialized');
-    const fields: Record<string, any> = {
+    const fields: Record<string, unknown> = {
       name: hook.name, url: hook.url, events: hook.events?.join(','), format: hook.format,
       usernameFilter: hook.usernameFilter, pathPrefix: hook.pathPrefix, secret: hook.secret === undefined ? undefined : (this.seal(hook.secret) ?? null),
       enabled: hook.enabled === undefined ? undefined : (hook.enabled ? 1 : 0),
@@ -141,13 +138,12 @@ export abstract class RecordStore extends SchemaStore {
     this.db.run('UPDATE webhooks SET lastStatus = ?, lastDeliveredAt = ? WHERE id = ?', [status, new Date().toISOString(), id]);
   }
 
-  protected queryWebhooks(sql: string, params: any[]): Webhook[] {
+  protected queryWebhooks(sql: string, params: unknown[]): Webhook[] {
     if (!this.db) throw new Error('Database not initialized');
     const result = this.db.exec(sql, params);
     if (result.length === 0) return [];
     return result[0].values.map(row => {
-      const obj: any = {};
-      result[0].columns.forEach((col, i) => { obj[col] = row[i]; });
+      const obj = rowObject<Omit<Columns<Webhook>, 'events'> & { events: string | null }>(result[0].columns, row);
       const secret = this.unseal(obj.secret, `the signing secret of webhook ${obj.id}`);
       return { ...obj, secret, events: String(obj.events || '').split(',').filter(Boolean), enabled: obj.enabled === 1 } as Webhook;
     });
@@ -170,7 +166,7 @@ export abstract class RecordStore extends SchemaStore {
 
   updateStorageConnection(id: number, conn: Partial<StorageConnection>): void {
     if (!this.db) throw new Error('Database not initialized');
-    const fields: Record<string, any> = { name: conn.name, type: conn.type, config: conn.config === undefined ? undefined : this.seal(JSON.stringify(conn.config)) };
+    const fields: Record<string, unknown> = { name: conn.name, type: conn.type, config: conn.config === undefined ? undefined : this.seal(JSON.stringify(conn.config)) };
     const keys = Object.keys(fields).filter(k => fields[k] !== undefined);
     if (!keys.length) return;
     this.db.run(`UPDATE storage_connections SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`, [...keys.map(k => fields[k]), id]);
@@ -189,13 +185,12 @@ export abstract class RecordStore extends SchemaStore {
     return this.queryStorageConnections('SELECT * FROM storage_connections ORDER BY id', []);
   }
 
-  protected queryStorageConnections(sql: string, params: any[]): StorageConnection[] {
+  protected queryStorageConnections(sql: string, params: unknown[]): StorageConnection[] {
     if (!this.db) throw new Error('Database not initialized');
     const result = this.db.exec(sql, params);
     if (result.length === 0) return [];
     return result[0].values.map(row => {
-      const obj: any = {};
-      result[0].columns.forEach((col, i) => { obj[col] = row[i]; });
+      const obj = rowObject<Omit<StorageConnection, 'config'> & { config: string | null }>(result[0].columns, row);
       let config = {};
       const raw = this.unseal(obj.config, `the credentials of storage connection ${obj.id}`);
       try { config = isSealed(raw) ? {} : JSON.parse(raw || '{}'); } catch { /* corrupt row: treat as empty */ }
@@ -251,14 +246,13 @@ export abstract class RecordStore extends SchemaStore {
     return changed > 0;
   }
 
-  protected queryShares(sql: string, params: any[]): Share[] {
+  protected queryShares(sql: string, params: unknown[]): Share[] {
     if (!this.db) throw new Error('Database not initialized');
     const result = this.db.exec(sql, params);
     if (result.length === 0) return [];
     return result[0].values.map(row => {
-      const obj: any = {};
-      result[0].columns.forEach((col, i) => { obj[col] = row[i]; });
-      return { ...obj, revoked: obj.revoked === 1 } as Share;
+      const obj = rowObject<Columns<Share>>(result[0].columns, row);
+      return { ...obj, revoked: obj.revoked === 1 };
     });
   }
 

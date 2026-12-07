@@ -10,6 +10,7 @@ import { DatabaseManager } from './database';
 import { getCertificateDir } from './tls';
 import logger from './logger';
 import { getQuotaManager } from './quota';
+import { errorMessage, errorCode } from './service-errors';
 
 export interface TrashItem {
   id: number;
@@ -51,8 +52,8 @@ export function trashDir(db: DatabaseManager): string {
 function moveFile(from: string, to: string): void {
   try {
     fs.renameSync(from, to);
-  } catch (err: any) {
-    if (err.code !== 'EXDEV') throw err;
+  } catch (err) {
+    if (errorCode(err) !== 'EXDEV') throw err;
     fs.copyFileSync(from, to);
     fs.unlinkSync(from);
   }
@@ -78,9 +79,9 @@ export function deleteFile(db: DatabaseManager, username: string, virtualPath: s
       moveFile(localPath, target);
       db.addTrashItem({ username, virtualPath, originalPath: path.resolve(localPath), trashPath: target, size });
       return 'trashed';
-    } catch (err: any) {
-      if (err?.code === 'ENOENT' && !fs.existsSync(localPath)) throw err;
-      logger.warn(`Recycle bin unavailable (${err?.message}); deleting ${localPath} permanently`);
+    } catch (err) {
+      if (errorCode(err) === 'ENOENT' && !fs.existsSync(localPath)) throw err;
+      logger.warn(`Recycle bin unavailable (${errorMessage(err)}); deleting ${localPath} permanently`);
     }
   }
   fs.unlinkSync(localPath);
@@ -91,8 +92,8 @@ export function deleteFile(db: DatabaseManager, username: string, virtualPath: s
 async function moveFileAsync(from: string, to: string): Promise<void> {
   try {
     await fs.promises.rename(from, to);
-  } catch (err: any) {
-    if (err.code !== 'EXDEV') throw err;
+  } catch (err) {
+    if (errorCode(err) !== 'EXDEV') throw err;
     await fs.promises.copyFile(from, to);
     await fs.promises.unlink(from);
   }
@@ -118,9 +119,9 @@ export async function deleteFileAsync(db: DatabaseManager, username: string, vir
       await moveFileAsync(localPath, target);
       db.addTrashItem({ username, virtualPath, originalPath: path.resolve(localPath), trashPath: target, size });
       return 'trashed';
-    } catch (err: any) {
-      if (err?.code === 'ENOENT' && !(await fs.promises.stat(localPath).then(() => true, () => false))) throw err;
-      logger.warn(`Recycle bin unavailable (${err?.message}); deleting ${localPath} permanently`);
+    } catch (err) {
+      if (errorCode(err) === 'ENOENT' && !(await fs.promises.stat(localPath).then(() => true, () => false))) throw err;
+      logger.warn(`Recycle bin unavailable (${errorMessage(err)}); deleting ${localPath} permanently`);
     }
   }
   await fs.promises.unlink(localPath);

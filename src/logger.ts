@@ -55,7 +55,7 @@ const withRequestId = winston.format(info => {
 
 /** "msg", meta... → message plus a JSON tail; errors with their stack. */
 function textLine(info: winston.Logform.TransformableInfo, upper: boolean): string {
-  const { timestamp, level, message, stack, ...meta } = info as any;
+  const { timestamp, level, message, stack, ...meta } = info as winston.Logform.TransformableInfo & { timestamp?: unknown; stack?: unknown };
   let line = `${timestamp} [${upper ? String(level).toUpperCase() : level}]: ${message}`;
   // winston keeps splat arguments under a symbol; plain meta keys are enumerable
   if (Object.keys(meta).length > 0) line += ` ${JSON.stringify(meta)}`;

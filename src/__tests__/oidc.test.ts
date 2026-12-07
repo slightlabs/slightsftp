@@ -82,6 +82,11 @@ describe('ID token checks', () => {
     const token = `${head}.${crypto.createHmac('sha256', 'x').update(head).digest('base64url')}`;
     await expect(verifyIdToken(token, { discovery: d, clientId: 'c', nonce: 'n' })).rejects.toThrow(/Unsupported/);
     await expect(verifyIdToken('a.b', { discovery: d, clientId: 'c', nonce: 'n' })).rejects.toThrow(/Malformed/);
+    // names every object has are not algorithms either
+    for (const alg of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      const forged = `${b({ alg })}.${b({ iss: 'https://idp', aud: 'c', exp: 9e9, nonce: 'n' })}.AAAA`;
+      await expect(verifyIdToken(forged, { discovery: d, clientId: 'c', nonce: 'n' })).rejects.toThrow(/Unsupported/);
+    }
   });
 });
 

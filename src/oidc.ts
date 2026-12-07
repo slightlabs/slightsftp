@@ -18,6 +18,7 @@ import { DatabaseManager } from './database';
 import { User } from './types';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
 import logger from './logger';
+import { errorMessage, errorField } from './service-errors';
 
 export const OIDC_SETTING = 'oidc';
 export const OIDC_SECRET_SETTING = 'oidcClientSecret';
@@ -129,12 +130,14 @@ export function saveOidcSettings(db: DatabaseManager, input: Partial<OidcSetting
 // ── discovery and keys ─────────────────────────────────────────────────
 interface Discovery { issuer: string; authorization_endpoint: string; token_endpoint: string; jwks_uri: string }
 const discoveryCache = new Map<string, { at: number; value: Discovery }>();
-const jwksCache = new Map<string, { at: number; keys: any[] }>();
+const jwksCache = new Map<string, { at: number; keys: (JsonWebKey & { kid?: string })[] }>();
 
-async function getJson(url: string): Promise<any> {
+async function getJson(url: string): Promise<Record<string, unknown>> {
   const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
-  return res.json();
+  const body: unknown = await res.json();
+  if (!body || typeof body !== 'object') throw new Error(`${new URL(url).host} did not answer with a JSON object`);
+  return body as Record<string, unknown>;
 }
 
 export async function discover(issuer: string): Promise<Discovery> {
@@ -144,13 +147,14 @@ export async function discover(issuer: string): Promise<Discovery> {
   for (const k of ['issuer', 'authorization_endpoint', 'token_endpoint', 'jwks_uri']) {
     if (typeof doc[k] !== 'string') throw new Error(`The identity provider's configuration has no ${k}`);
   }
-  if (doc.issuer.replace(/\/+$/, '') !== issuer) throw new Error(`The identity provider says its issuer is ${doc.issuer}, not ${issuer}`);
-  discoveryCache.set(issuer, { at: Date.now(), value: doc });
-  return doc;
+  const value = doc as unknown as Discovery; // the four fields are strings (checked above)
+  if (value.issuer.replace(/\/+$/, '') !== issuer) throw new Error(`The identity provider says its issuer is ${value.issuer}, not ${issuer}`);
+  discoveryCache.set(issuer, { at: Date.now(), value });
+  return value;
 }
 
-async function signingKey(jwksUri: string, kid: string | undefined, alg: string): Promise<crypto.KeyObject> {
-  const find = (keys: any[]) => keys.find(k => (!kid || k.kid === kid) && (!k.use || k.use === 'sig') && (!k.alg || k.alg === alg));
+async function signingKey(jwksUri: string, kid: unknown, alg: string): Promise<crypto.KeyObject> {
+  const find = (keys: (JsonWebKey & { kid?: string })[]) => keys.find(k => (!kid || k.kid === kid) && (!k.use || k.use === 'sig') && (!k.alg || k.alg === alg));
   let entry = jwksCache.get(jwksUri);
   let key = entry && Date.now() - entry.at < 3600_000 ? find(entry.keys) : undefined;
   // unknown key id: the provider may have rotated its keys (at most once a minute)
@@ -165,20 +169,22 @@ async function signingKey(jwksUri: string, kid: string | undefined, alg: string)
 }
 
 /** Verify an ID token; returns its claims. */
-export async function verifyIdToken(idToken: string, opts: { discovery: Discovery; clientId: string; nonce: string; now?: number }): Promise<Record<string, any>> {
+export async function verifyIdToken(idToken: string, opts: { discovery: Discovery; clientId: string; nonce: string; now?: number }): Promise<Record<string, unknown>> {
   const parts = idToken.split('.');
   if (parts.length !== 3) throw new Error('Malformed ID token');
-  const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString());
-  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
+  const header: { alg?: unknown; kid?: unknown } = JSON.parse(Buffer.from(parts[0], 'base64url').toString()) ?? {};
+  const claims: Record<string, unknown> = JSON.parse(Buffer.from(parts[1], 'base64url').toString()) ?? {};
   const algs: Record<string, { hash: string; options?: Partial<crypto.VerifyKeyObjectInput> }> = {
     RS256: { hash: 'sha256' }, RS384: { hash: 'sha384' }, RS512: { hash: 'sha512' },
     PS256: { hash: 'sha256', options: { padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 } },
     ES256: { hash: 'sha256', options: { dsaEncoding: 'ieee-p1363' } }, ES384: { hash: 'sha384', options: { dsaEncoding: 'ieee-p1363' } },
   };
-  const alg = algs[header.alg];
-  if (!alg) throw new Error(`Unsupported ID token algorithm: ${header.alg}`); // never "none", never HMAC
-  const key = await signingKey(opts.discovery.jwks_uri, header.kid, header.alg);
-  const ok = crypto.verify(alg.hash, Buffer.from(`${parts[0]}.${parts[1]}`), { key, ...(alg.options || {}) } as any, Buffer.from(parts[2], 'base64url'));
+  // own keys only: "constructor" or "toString" is not an algorithm
+  const algName = typeof header.alg === 'string' && Object.hasOwn(algs, header.alg) ? header.alg : undefined;
+  if (!algName) throw new Error(`Unsupported ID token algorithm: ${String(header.alg)}`); // never "none", never HMAC
+  const alg = algs[algName];
+  const key = await signingKey(opts.discovery.jwks_uri, header.kid, algName);
+  const ok = crypto.verify(alg.hash, Buffer.from(`${parts[0]}.${parts[1]}`), { key, ...(alg.options || {}) } as crypto.VerifyKeyObjectInput, Buffer.from(parts[2], 'base64url'));
   if (!ok) throw new Error('The ID token signature is not valid');
   const now = Math.floor((opts.now ?? Date.now()) / 1000);
   if (claims.iss !== opts.discovery.issuer) throw new Error('The ID token is from another issuer');
@@ -199,7 +205,7 @@ export class OidcIdentityError extends Error {}
  * stripDomain, only addresses in one of the allowed domains lose their domain;
  * any other address is refused (OidcIdentityError), never shortened.
  */
-export function usernameFromClaims(claims: Record<string, any>, settings: Pick<OidcSettings, 'usernameClaim' | 'stripDomain'> & { domains?: string[] }): string | null {
+export function usernameFromClaims(claims: Record<string, unknown>, settings: Pick<OidcSettings, 'usernameClaim' | 'stripDomain'> & { domains?: string[] }): string | null {
   const value = claims[settings.usernameClaim];
   if (typeof value !== 'string' || !value.trim()) return null;
   // an unverified email address is not an identity
@@ -279,9 +285,9 @@ export function registerOidcRoutes(app: express.Application, db: DatabaseManager
         code_challenge_method: 'S256',
       }).toString();
       res.redirect(302, url.toString());
-    } catch (err: any) {
-      logger.error(`OIDC: cannot start a sign-in: ${err.message}`);
-      fail(res, target, `The identity provider cannot be reached: ${err.message}`);
+    } catch (err) {
+      logger.error(`OIDC: cannot start a sign-in: ${errorMessage(err)}`);
+      fail(res, target, `The identity provider cannot be reached: ${errorMessage(err)}`);
     }
   });
 
@@ -323,7 +329,7 @@ export function registerOidcRoutes(app: express.Application, db: DatabaseManager
         body,
         signal: AbortSignal.timeout(15_000),
       });
-      const tokens: any = await tokenRes.json().catch(() => ({}));
+      const tokens: { id_token?: unknown; error?: unknown; error_description?: unknown } = await tokenRes.json().catch(() => ({})) ?? {};
       if (!tokenRes.ok || typeof tokens.id_token !== 'string') {
         throw new Error(`The identity provider did not issue a token: ${tokens.error_description || tokens.error || tokenRes.status}`);
       }
@@ -331,11 +337,11 @@ export function registerOidcRoutes(app: express.Application, db: DatabaseManager
       let name: string | null;
       try {
         name = usernameFromClaims(claims, settings);
-      } catch (err: any) {
+      } catch (err) {
         if (!(err instanceof OidcIdentityError)) throw err;
         const who = String(claims[settings.usernameClaim] || 'unknown');
-        options.logActivity(who, failed, `single sign-on: ${err.message}`, false);
-        throw Object.assign(new Error(err.message), { quiet: true });
+        options.logActivity(who, failed, `single sign-on: ${errorMessage(err)}`, false);
+        throw Object.assign(new Error(errorMessage(err)), { quiet: true });
       }
       if (!name) throw new Error(`The identity has no usable "${settings.usernameClaim}" claim`);
       const user = findUser(db, name);
@@ -356,12 +362,12 @@ export function registerOidcRoutes(app: express.Application, db: DatabaseManager
       options.startSession(target, user, res);
       options.logActivity(user.username, action, `single sign-on (${new URL(settings.issuer).host})`, true);
       res.redirect(303, target === 'portal' ? '/files' : '/');
-    } catch (err: any) {
-      if (!err.quiet) {
-        logger.warn(`OIDC sign-in failed: ${err.message}`);
-        options.logActivity('unknown', failed, `single sign-on: ${err.message}`.slice(0, 500), false);
+    } catch (err) {
+      if (!errorField(err, 'quiet')) {
+        logger.warn(`OIDC sign-in failed: ${errorMessage(err)}`);
+        options.logActivity('unknown', failed, `single sign-on: ${errorMessage(err)}`.slice(0, 500), false);
       }
-      fail(res, target, err.message);
+      fail(res, target, errorMessage(err));
     }
   });
 }

@@ -4,16 +4,26 @@
 import { Readable } from 'stream';
 import { BlobServiceClient, ContainerClient, StorageSharedKeyCredential } from '@azure/storage-blob';
 import { CloudBackend, CloudEntry, CloudError, cleanKey } from './cloud-storage';
+import { errorField } from './service-errors';
+
+/** An Azure Blob connection's settings (validated by normalizeConnection in cloud-storage.ts). */
+export interface AzureConfig {
+  container: string;
+  connectionString?: string;
+  accountName?: string;
+  accountKey?: string;
+  endpoint?: string;
+}
 
 export class AzureBackend implements CloudBackend {
   private container: ContainerClient;
 
-  constructor(config: Record<string, any>) {
+  constructor(config: AzureConfig) {
     const service = config.connectionString
       ? BlobServiceClient.fromConnectionString(config.connectionString)
       : new BlobServiceClient(
         config.endpoint || `https://${config.accountName}.blob.core.windows.net`,
-        new StorageSharedKeyCredential(config.accountName, config.accountKey)
+        new StorageSharedKeyCredential(config.accountName!, config.accountKey!) // required without a connection string
       );
     this.container = service.getContainerClient(config.container);
   }
@@ -22,8 +32,8 @@ export class AzureBackend implements CloudBackend {
     try {
       const p = await this.container.getBlobClient(key).getProperties();
       return { name: baseName(key), isDir: false, size: Number(p.contentLength || 0), mtime: p.lastModified || new Date(0) };
-    } catch (err: any) {
-      if (err?.statusCode === 404) return null;
+    } catch (err) {
+      if (errorField(err, 'statusCode') === 404) return null;
       throw err;
     }
   }
@@ -80,8 +90,8 @@ export class AzureBackend implements CloudBackend {
       }
       const res = await blob.download(start || 0);
       return res.readableStreamBody as unknown as Readable;
-    } catch (err: any) {
-      if (err?.statusCode === 404) throw new CloudError('ENOENT');
+    } catch (err) {
+      if (errorField(err, 'statusCode') === 404) throw new CloudError('ENOENT');
       throw err;
     }
   }
@@ -96,8 +106,8 @@ export class AzureBackend implements CloudBackend {
     key = cleanKey(key);
     try {
       await this.container.getBlobClient(key).delete();
-    } catch (err: any) {
-      if (err?.statusCode === 404) throw new CloudError('ENOENT');
+    } catch (err) {
+      if (errorField(err, 'statusCode') === 404) throw new CloudError('ENOENT');
       throw err;
     }
   }

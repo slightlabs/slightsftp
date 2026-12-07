@@ -7,7 +7,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { pipeline } from 'stream/promises';
+import { pipelineStages } from './stream-pipeline';
 import express, { Request, Response, NextFunction } from 'express';
 import { DatabaseManager } from './database';
 import { Session, SessionStore, endSignIns, newSessionToken } from './sessions';
@@ -28,6 +28,7 @@ import { isDirectoryUser, verifyUserPassword } from './credentials';
 import { deleteFileAsync, purgeItem, restoreItem } from './recycle-bin';
 import { checksumsEnabled } from './checksum';
 import { cloudPath, cloudTarget, isCloudPath, parentKey, parseCloudPath, receiveCloudFile, sendCloudFile } from './cloud-storage';
+import { errorMessage, errorCode } from './service-errors';
 
 export const PORTAL_COOKIE = 'portalSession';
 export const PORTAL_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -119,15 +120,15 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   const handle = (fn: (req: Request, res: Response) => Promise<void> | void) => async (req: Request, res: Response) => {
     try {
       await fn(req, res);
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof HttpError) {
-        res.status(err.status).json({ error: err.message });
-      } else if (err?.code === 'ENOENT') {
+        res.status(err.status).json({ error: errorMessage(err) });
+      } else if (errorCode(err) === 'ENOENT') {
         res.status(404).json({ error: 'Not found' });
-      } else if (err?.code === 'ENOTDIR' || err?.code === 'EISDIR') {
-        res.status(400).json({ error: err.code === 'ENOTDIR' ? 'Not a folder' : 'This is a folder' });
-      } else if (err?.code === 'EEXIST' || err?.code === 'ENOTEMPTY') {
-        res.status(409).json({ error: err.code === 'EEXIST' ? 'Already exists' : 'Folder is not empty' });
+      } else if (errorCode(err) === 'ENOTDIR' || errorCode(err) === 'EISDIR') {
+        res.status(400).json({ error: errorCode(err) === 'ENOTDIR' ? 'Not a folder' : 'This is a folder' });
+      } else if (errorCode(err) === 'EEXIST' || errorCode(err) === 'ENOTEMPTY') {
+        res.status(409).json({ error: errorCode(err) === 'EEXIST' ? 'Already exists' : 'Folder is not empty' });
       } else {
         logger.error('Portal error:', err);
         res.status(500).json({ error: 'Internal error' });
@@ -368,7 +369,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
       const limiter = getLimiter(db, user, 'upload');
       if (limiter) stages.push(throttle(limiter));
       stages.push(hashStage(hasher));
-      await (pipeline as any)(req, ...stages, fs.createWriteStream(temp, { flags: 'wx' }));
+      await pipelineStages(req, ...stages, fs.createWriteStream(temp, { flags: 'wx' }));
       await fs.promises.rename(temp, target.localPath);
     } catch (err) {
       await fs.promises.rm(temp, { force: true });

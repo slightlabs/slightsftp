@@ -3,6 +3,7 @@ import { assertCloudTarget } from '../cloud-storage';
 import { User, VirtualPath, Permission, Listener } from '../types';
 import { hashPassword, timingDummyHash, verifyPasswordHash, verifyPasswordHashAsync } from '../password';
 import { normalizeTlsMode } from './core';
+import { Columns, SqlValue, rowObject } from '../sqlite';
 import { RecordStore } from './records';
 
 export abstract class UserStore extends RecordStore {
@@ -56,7 +57,7 @@ export abstract class UserStore extends RecordStore {
     if (!this.db) throw new Error('Database not initialized');
     
     const updates: string[] = [];
-    const values: any[] = [];
+    const values: unknown[] = [];
 
     if (user.password !== undefined) {
       updates.push('password = ?');
@@ -308,7 +309,7 @@ export abstract class UserStore extends RecordStore {
     if (!this.db) throw new Error('Database not initialized');
     
     const updates: string[] = [];
-    const values: any[] = [];
+    const values: unknown[] = [];
 
     if (listener.name !== undefined) {
       updates.push('name = ?');
@@ -511,9 +512,8 @@ export abstract class UserStore extends RecordStore {
     }
   }
 
-  protected mapUserFromRow(columns: string[], row: any[]): User {
-    const obj: any = {};
-    columns.forEach((col, i) => obj[col] = row[i]);
+  protected mapUserFromRow(columns: string[], row: SqlValue[]): User {
+    const obj = rowObject<Columns<User>>(columns, row);
     
     return {
       id: obj.id,
@@ -537,9 +537,8 @@ export abstract class UserStore extends RecordStore {
     };
   }
 
-  protected mapListenerFromRow(columns: string[], row: any[]): Listener {
-    const obj: any = {};
-    columns.forEach((col, i) => obj[col] = row[i]);
+  protected mapListenerFromRow(columns: string[], row: SqlValue[]): Listener {
+    const obj = rowObject<Columns<Listener>>(columns, row);
     
     return {
       id: obj.id,
@@ -553,9 +552,8 @@ export abstract class UserStore extends RecordStore {
     };
   }
 
-  protected mapPermissionFromRow(columns: string[], row: any[]): Permission {
-    const obj: any = {};
-    columns.forEach((col, i) => obj[col] = row[i]);
+  protected mapPermissionFromRow(columns: string[], row: SqlValue[]): Permission {
+    const obj = rowObject<Columns<Permission>>(columns, row);
     
     return {
       id: obj.id,

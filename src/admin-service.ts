@@ -16,23 +16,23 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { DatabaseManager } from './database';
 import { ServerManager } from './server-manager';
-import { Listener, User, VirtualPath, Webhook } from './types';
+import { Listener, Permission, User, VirtualPath, Webhook } from './types';
 import { describeShare } from './shares';
 import { cleanAllowedIps, getLoginGuard, saveGuardSettings } from './login-guard';
-import { WebhookDispatcher, describeWebhook, validateWebhookInput } from './webhooks';
+import { WebhookDispatcher, WebhookInput, describeWebhook, validateWebhookInput } from './webhooks';
 import { beginTotpSetup, confirmTotpSetup, disableTotp, publicUser } from './two-factor';
 import { cleanAuthorizedKeys } from './authorized-keys';
 import { SyslogForwarder, formatSyslog, readSyslogSettings, saveSyslogSettings } from './syslog';
 import { checksumsEnabled } from './checksum';
 import { getQuotaManager, quotaFromMegabytes } from './quota';
 import { limitFromForm } from './bandwidth';
-import { purgeItem, recycleSettings, restoreItem, saveRecycleSettings } from './recycle-bin';
+import { TrashItem, purgeItem, recycleSettings, restoreItem, saveRecycleSettings } from './recycle-bin';
 import { createApiToken } from './api-tokens';
 import { exportBackup, restoreBackup } from './backup';
-import { readBackupSchedule, runBackup, saveBackupSchedule } from './backup-schedule';
+import { BackupScheduleInput, readBackupSchedule, runBackup, saveBackupSchedule } from './backup-schedule';
 import { checkForUpdate } from './update-check';
 import { publicLdapSettings, readLdapSettings, saveLdapSettings, testLdap } from './ldap-auth';
-import { CloudBackend, CloudEntry, cloudTarget, deleteConnection, listConnectionsForAdmin, saveConnection, testConnectionInput } from './cloud-storage';
+import { CloudBackend, CloudEntry, ConnectionInput, cloudTarget, deleteConnection, listConnectionsForAdmin, saveConnection, testConnectionInput } from './cloud-storage';
 import { publicSettings, SECRET_SETTINGS, validateSetting } from './settings-policy';
 import { assertAdminRemains, guiRoleFrom, isReadOnly, READ_ONLY_ERROR } from './gui-roles';
 import { resolveUserPathAsync, statListedEntry } from './path-utils';
@@ -41,7 +41,7 @@ import * as groups from './groups';
 import { AcmeManager, describeAcme, saveAcmeSettings } from './acme';
 import { EmailNotifier, publicSmtpSettings, saveSmtpSettings } from './email-notify';
 import { publicOidcSettings, saveOidcSettings } from './oidc';
-import { BadRequestError, ConflictError, ForbiddenError, GoneError, NotFoundError, UnavailableError, UpstreamError } from './service-errors';
+import { BadRequestError, ConflictError, ForbiddenError, GoneError, NotFoundError, UnavailableError, UpstreamError, errorCode, errorMessage } from './service-errors';
 
 /** Who is asking, and through which front end. */
 export interface Actor {
@@ -105,8 +105,11 @@ export interface UserInput {
 export interface UserAccess {
   listeners: number[];
   virtualPaths: VirtualPath[];
-  permissions?: any[];
+  permissions?: Permission[];
 }
+
+/** Fields of the listener form (the protocol is set once, when it is created). */
+export type ListenerInput = Pick<Listener, 'name' | 'protocol' | 'bindingIp' | 'port' | 'enabled' | 'tlsMode'>;
 
 export interface FileEntry {
   name: string;
@@ -165,8 +168,8 @@ export class AdminService {
   private async attempt<T>(actor: Actor, action: string, change: () => T | Promise<T>): Promise<T> {
     try {
       return await change();
-    } catch (err: any) {
-      this.audit(actor, `${action}_FAILED`, err?.message || String(err), false);
+    } catch (err) {
+      this.audit(actor, `${action}_FAILED`, errorMessage(err), false);
       throw err;
     }
   }
@@ -176,7 +179,7 @@ export class AdminService {
    * it changes are disconnected (ServerManager.applyAccessChange).
    */
   private accessChange<T>(usernames: string[] | 'all', change: () => T): T {
-    const manager: any = this.deps.serverManager;
+    const manager: Partial<Pick<ServerManager, 'applyAccessChange'>> | undefined = this.deps.serverManager;
     return typeof manager?.applyAccessChange === 'function' ? manager.applyAccessChange(usernames, change) : change();
   }
 
@@ -199,7 +202,7 @@ export class AdminService {
 
   guardSettings() { return getLoginGuard(this.db).settings(); }
 
-  saveGuardSettings(actor: Actor, input: any) {
+  saveGuardSettings(actor: Actor, input: Parameters<typeof saveGuardSettings>[1]) {
     this.requireAdmin(actor);
     saveGuardSettings(this.db, input || {});
     this.audit(actor, 'SECURITY_SETTINGS_UPDATED', 'brute-force protection');
@@ -210,7 +213,7 @@ export class AdminService {
 
   ldapSettings() { return publicLdapSettings(this.db); }
 
-  saveLdapSettings(actor: Actor, input: any) {
+  saveLdapSettings(actor: Actor, input: Parameters<typeof saveLdapSettings>[1]) {
     this.requireAdmin(actor);
     saveLdapSettings(this.db, input || {});
     this.audit(actor, 'LDAP_SETTINGS_UPDATED', 'directory sign-in');
@@ -226,20 +229,20 @@ export class AdminService {
 
   storageConnections() { return listConnectionsForAdmin(this.db); }
 
-  createStorage(actor: Actor, input: any) {
+  createStorage(actor: Actor, input: ConnectionInput) {
     this.requireAdmin(actor);
     const conn = saveConnection(this.db, input || {});
     this.audit(actor, 'STORAGE_CREATED', conn.name);
     return conn;
   }
 
-  updateStorage(actor: Actor, id: number, input: any) {
+  updateStorage(actor: Actor, id: number, input: ConnectionInput) {
     this.requireAdmin(actor);
     let conn;
     try {
       conn = saveConnection(this.db, input || {}, id);
-    } catch (err: any) {
-      if (err?.message === 'Connection not found') throw new NotFoundError(err.message);
+    } catch (err) {
+      if (errorMessage(err) === 'Connection not found') throw new NotFoundError(errorMessage(err));
       throw err;
     }
     this.audit(actor, 'STORAGE_UPDATED', conn.name);
@@ -251,16 +254,16 @@ export class AdminService {
     let conn;
     try {
       conn = deleteConnection(this.db, id);
-    } catch (err: any) {
+    } catch (err) {
       // still used by a virtual path
-      if (err?.message === 'Connection not found') throw new NotFoundError(err.message);
-      throw new ConflictError(err?.message || String(err));
+      if (errorMessage(err) === 'Connection not found') throw new NotFoundError(errorMessage(err));
+      throw new ConflictError(errorMessage(err));
     }
     this.audit(actor, 'STORAGE_DELETED', conn.name);
     return { success: true };
   }
 
-  testStorage(actor: Actor, input: any, id?: number) {
+  testStorage(actor: Actor, input: ConnectionInput, id?: number) {
     this.requireAdmin(actor);
     return testConnectionInput(this.db, input || {}, id);
   }
@@ -280,7 +283,7 @@ export class AdminService {
   }
 
   /** Replace the configuration; the listeners stop meanwhile and start again after. */
-  async restoreBackup(actor: Actor, bundle: any, passphrase?: string, source?: string) {
+  async restoreBackup(actor: Actor, bundle: unknown, passphrase?: string, source?: string) {
     this.requireAdmin(actor);
     const manager = this.deps.serverManager;
     await manager.stopAllListeners();
@@ -296,7 +299,7 @@ export class AdminService {
 
   backupSchedule() { return readBackupSchedule(this.db); }
 
-  saveBackupSchedule(actor: Actor, input: any) {
+  saveBackupSchedule(actor: Actor, input: BackupScheduleInput) {
     this.requireAdmin(actor);
     const schedule = saveBackupSchedule(this.db, input || {});
     this.audit(actor, 'BACKUP_SCHEDULE_CHANGED', schedule.enabled ? `every ${schedule.intervalHours} h, keep ${schedule.keep}` : 'off');
@@ -311,11 +314,11 @@ export class AdminService {
   // ── recycle bin ───────────────────────────────────────────────────────────
 
   trash() {
-    const view = (item: any) => { const { trashPath, ...rest } = item; return rest; };
+    const view = ({ trashPath: _hidden, ...rest }: TrashItem) => rest;
     return { settings: recycleSettings(this.db), items: this.db.listTrashItems().map(view) };
   }
 
-  saveTrashSettings(actor: Actor, input: any) {
+  saveTrashSettings(actor: Actor, input: Parameters<typeof saveRecycleSettings>[1]) {
     this.requireAdmin(actor);
     saveRecycleSettings(this.db, input || {});
     const settings = recycleSettings(this.db);
@@ -329,8 +332,8 @@ export class AdminService {
     if (!item) throw new NotFoundError('Not in the recycle bin');
     try {
       restoreItem(this.db, item);
-    } catch (err: any) {
-      throw new GoneError(err?.message || String(err));
+    } catch (err) {
+      throw new GoneError(errorMessage(err));
     }
     getQuotaManager(this.db).invalidate(item.username);
     this.audit(actor, 'TRASH_RESTORED', `${item.username}:${item.virtualPath}`);
@@ -358,7 +361,7 @@ export class AdminService {
 
   auditSettings() { return { syslog: readSyslogSettings(this.db), checksumUploads: checksumsEnabled(this.db) }; }
 
-  saveAuditSettings(actor: Actor, input: any) {
+  saveAuditSettings(actor: Actor, input: { syslog?: Parameters<typeof saveSyslogSettings>[1]; checksumUploads?: unknown } | undefined) {
     this.requireAdmin(actor);
     if (input?.syslog) saveSyslogSettings(this.db, input.syslog);
     if (input?.checksumUploads !== undefined) this.db.setSetting('checksumUploads', input.checksumUploads ? 'true' : 'false');
@@ -372,8 +375,8 @@ export class AdminService {
     try {
       await forwarder.send(formatSyslog({ listenerId: null, username: actor.username, action: 'SYSLOG_TEST', path: '/', success: true, timestamp: new Date().toISOString() }, readSyslogSettings(this.db).facility));
       return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err.message };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
     } finally {
       if (!this.deps.syslog) forwarder.stop();
     }
@@ -383,7 +386,7 @@ export class AdminService {
 
   oidcSettings() { return publicOidcSettings(this.db); }
 
-  saveOidcSettings(actor: Actor, input: any) {
+  saveOidcSettings(actor: Actor, input: Parameters<typeof saveOidcSettings>[1]) {
     this.requireAdmin(actor);
     const saved = saveOidcSettings(this.db, input || {});
     this.audit(actor, 'OIDC_SETTINGS_CHANGED', saved.issuer || '-');
@@ -393,27 +396,27 @@ export class AdminService {
   // ── email notifications ───────────────────────────────────────────────────
 
   emailSettings(actor: Actor) {
-    const settings: any = { ...publicSmtpSettings(this.db), lastResult: this.db.getSetting('smtpLastResult') || null };
+    const settings = { ...publicSmtpSettings(this.db), lastResult: this.db.getSetting('smtpLastResult') || null };
     // recipients and the SMTP account are not for read-only viewers
     if (this.isViewer(actor)) { settings.username = settings.username ? '…' : ''; settings.to = settings.to.map(() => '…'); }
     return settings;
   }
 
-  saveEmailSettings(actor: Actor, input: any) {
+  saveEmailSettings(actor: Actor, input: Parameters<typeof saveSmtpSettings>[1]) {
     this.requireAdmin(actor);
     const saved = saveSmtpSettings(this.db, input || {});
     this.audit(actor, 'EMAIL_SETTINGS_CHANGED', saved.host || '-');
     return saved;
   }
 
-  async testEmail(actor: Actor, input: any) {
+  async testEmail(actor: Actor, input: Parameters<EmailNotifier['test']>[0]) {
     this.requireAdmin(actor);
     const notifier = this.deps.email ?? new EmailNotifier(this.db);
     try {
       await notifier.test(input || {});
       return { ok: true };
-    } catch (err: any) {
-      throw new UpstreamError(err?.message || String(err), { ok: false });
+    } catch (err) {
+      throw new UpstreamError(errorMessage(err), { ok: false });
     } finally {
       if (!this.deps.email) await notifier.stop();
     }
@@ -423,7 +426,7 @@ export class AdminService {
 
   acme() { return describeAcme(this.db); }
 
-  saveAcme(actor: Actor, input: any) {
+  saveAcme(actor: Actor, input: Parameters<typeof saveAcmeSettings>[1]) {
     this.requireAdmin(actor);
     const settings = saveAcmeSettings(this.db, input || {});
     this.audit(actor, 'ACME_SETTINGS_CHANGED', settings.domains.join(', ') || '-');
@@ -438,8 +441,8 @@ export class AdminService {
     if (!this.deps.acme) throw new UnavailableError('Certificates are managed by the process running the listeners');
     try {
       await this.deps.acme.issueNow();
-    } catch (err: any) {
-      throw new UpstreamError(err?.message || String(err), describeAcme(this.db));
+    } catch (err) {
+      throw new UpstreamError(errorMessage(err), describeAcme(this.db));
     }
     return describeAcme(this.db);
   }
@@ -456,14 +459,14 @@ export class AdminService {
 
   groupMemberships() { return groups.groupNamesByUser(this.db); }
 
-  createGroup(actor: Actor, input: any) {
+  createGroup(actor: Actor, input: unknown) {
     this.requireAdmin(actor);
     const group = this.accessChange('all', () => groups.createGroup(this.db, input || {}));
     this.audit(actor, 'GROUP_CREATED', group.name);
     return group;
   }
 
-  updateGroup(actor: Actor, id: number, input: any) {
+  updateGroup(actor: Actor, id: number, input: unknown) {
     this.requireAdmin(actor);
     if (!this.db.getGroup(id)) throw new NotFoundError('Group not found');
     const group = this.accessChange('all', () => groups.updateGroup(this.db, id, input || {}));
@@ -487,7 +490,7 @@ export class AdminService {
     return this.isViewer(actor) ? hooks.map(h => ({ ...h, url: redactUrl(h.url) })) : hooks;
   }
 
-  createWebhook(actor: Actor, input: any) {
+  createWebhook(actor: Actor, input: WebhookInput) {
     this.requireAdmin(actor);
     const clean = validateWebhookInput(input || {});
     const id = this.db.createWebhook({ format: 'json', enabled: true, ...clean } as Webhook);
@@ -501,7 +504,7 @@ export class AdminService {
     return hook;
   }
 
-  updateWebhook(actor: Actor, id: number, input: any) {
+  updateWebhook(actor: Actor, id: number, input: WebhookInput) {
     this.requireAdmin(actor);
     this.webhookOr404(id);
     this.db.updateWebhook(id, validateWebhookInput(input || {}, true));
@@ -615,7 +618,7 @@ export class AdminService {
   }
 
   /** A new listener; an enabled one starts at once. */
-  createListener(actor: Actor, input: any): Promise<Listener & { id: number }> {
+  createListener(actor: Actor, input: ListenerInput): Promise<Listener & { id: number }> {
     this.requireAdmin(actor);
     return this.attempt(actor, 'LISTENER_CREATE', async () => {
       const { name, protocol, bindingIp, port, enabled, tlsMode } = input || {};
@@ -628,7 +631,7 @@ export class AdminService {
   }
 
   /** Save a listener's settings and apply them: restart it, stop it (disabled) or start it (enabled). */
-  updateListener(actor: Actor, id: number, input: any): Promise<void> {
+  updateListener(actor: Actor, id: number, input: Partial<ListenerInput>): Promise<void> {
     this.requireAdmin(actor);
     return this.attempt(actor, 'LISTENER_UPDATE', async () => {
       const existing = this.listener(id);
@@ -802,10 +805,10 @@ export class AdminService {
 
   userVirtualPaths(username: string) { return this.db.getVirtualPaths(this.userOr404(username).id!); }
 
-  addVirtualPath(actor: Actor, username: string, input: any) {
+  addVirtualPath(actor: Actor, username: string, input: Omit<VirtualPath, 'userId'>) {
     this.requireAdmin(actor);
     const user = this.userOr404(username);
-    const virtualPath = { ...(input || {}), userId: user.id };
+    const virtualPath: VirtualPath = { ...(input || {}), userId: user.id! };
     this.accessChange([username], () => this.db.addVirtualPath(virtualPath));
     this.audit(actor, 'VIRTUAL_PATH_ADDED', `${username}:${virtualPath.virtualPath}`);
     return { success: true };
@@ -895,8 +898,8 @@ export class AdminService {
 
     const cloud = cloudTarget(this.db, localPath);
     if (cloud) {
-      const listed = await cloud.backend.list(cloud.key).catch((err: any) => {
-        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+      const listed = await cloud.backend.list(cloud.key).catch((err: unknown) => {
+        if (errorCode(err) === 'ENOENT' || errorCode(err) === 'ENOTDIR') return null;
         throw err;
       });
       if (!listed) throw new NotFoundError('Path not found');

@@ -9,7 +9,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { pipeline } from 'stream/promises';
+import { pipelineStages } from './stream-pipeline';
 import express, { Request, Response } from 'express';
 import { DatabaseManager } from './database';
 import { resolveUserPath, statListedEntry } from './path-utils';
@@ -23,6 +23,7 @@ import { getLimiter, sendFileThrottled, throttle } from './bandwidth';
 import { getLoginGuard, TOO_MANY_ATTEMPTS } from './login-guard';
 import { checksumsEnabled } from './checksum';
 import { cloudTarget, isCloudPath, joinKey, receiveCloudFile, sendCloudFile, statPath } from './cloud-storage';
+import { errorMessage, errorCode } from './service-errors';
 
 const UNLOCK_TTL_MS = 60 * 60 * 1000;
 /** How long range requests may continue a download without counting as a new one. */
@@ -216,9 +217,9 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
   const handle = (fn: (req: Request, res: Response) => Promise<void> | void) => async (req: Request, res: Response) => {
     try {
       await fn(req, res);
-    } catch (err: any) {
-      if (err instanceof ShareError) res.status(err.status).json({ error: err.message });
-      else if (err?.code === 'ENOENT') res.status(404).json({ error: 'Not found' });
+    } catch (err) {
+      if (err instanceof ShareError) res.status(err.status).json({ error: errorMessage(err) });
+      else if (errorCode(err) === 'ENOENT') res.status(404).json({ error: 'Not found' });
       else {
         logger.error('Share error:', err);
         res.status(500).json({ error: 'Internal error' });
@@ -366,7 +367,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
         const limiter = getLimiter(db, ctx.owner, 'upload');
         if (limiter) stages.push(throttle(limiter));
         stages.push(hashStage(hasher));
-        await (pipeline as any)(req, ...stages, fs.createWriteStream(temp, { flags: 'wx' }));
+        await pipelineStages(req, ...stages, fs.createWriteStream(temp, { flags: 'wx' }));
         // a file created meanwhile by other means (SFTP, the portal) is never replaced
         if (fs.existsSync(finalPath)) throw new ShareError(409, 'A file with that name was just added; please upload again');
         await fs.promises.rename(temp, finalPath);
