@@ -9,6 +9,7 @@ RUN npm ci --ignore-scripts
 COPY tsconfig.json ./
 COPY src ./src
 COPY assets ./assets
+COPY tools/copy-static.js ./tools/
 RUN npm run build
 
 # Production dependencies, with ssh2's native crypto binding compiled: it

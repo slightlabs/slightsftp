@@ -7,11 +7,14 @@ describe('Build Artifact Contracts', () => {
   test('build script copies required GUI assets to dist', () => {
     const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
     const buildScript: string = pkg?.scripts?.build || '';
+    expect(buildScript).toBe('tsc && node tools/copy-static.js');
 
-    expect(buildScript).toContain("fs.copyFileSync('src/index.html','dist/index.html')");
-    expect(buildScript).toContain("fs.copyFileSync('src/login.html','dist/login.html')");
-    expect(buildScript).toContain("fs.copyFileSync('src/admin.html','dist/admin.html')");
-    expect(buildScript).toContain("fs.copyFileSync('src/renderer.js','dist/renderer.js')");
+    // every GUI page and browser script is copied next to the compiled code
+    const copier = fs.readFileSync(path.join(process.cwd(), 'tools', 'copy-static.js'), 'utf8');
+    for (const file of ['index.html', 'login.html', 'admin.html', 'portal.html', 'share.html', 'renderer.js', 'web-shim.js']) {
+      expect(copier).toContain(`['src/${file}', '${file}']`);
+    }
+    expect(copier).toContain("['assets/icon.png', 'assets/icon.png']");
   });
 
   test('packaging config includes all GUI source files', () => {
@@ -48,7 +51,11 @@ describe('Release contents', () => {
 
   test('the Docker image copies only the compiled app', () => {
     const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
-    expect(dockerfile).not.toMatch(/COPY\s+tools/);
+    const stages = dockerfile.split(/^FROM /m);
+    // the image itself: no developer tools
+    expect(stages[stages.length - 1]).not.toMatch(/COPY\s+tools/);
+    // the build stage needs only the script that copies the GUI files into dist/
+    expect(dockerfile.match(/COPY\s+tools\S*/g)).toEqual(['COPY tools/copy-static.js']);
     expect(dockerfile).toMatch(/COPY src \.\/src/);
   });
 });

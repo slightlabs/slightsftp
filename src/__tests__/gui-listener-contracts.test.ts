@@ -16,7 +16,7 @@ describe('Web GUI Listener Contracts', () => {
   });
 
   test('web API listener statuses include Web GUI server entry', () => {
-    const src = readSource('web-server.ts');
+    const src = readSource('admin-api.ts');
 
     expect(src).toMatch(/\.get\('\/api\/listener-statuses'/);
     expect(src).toContain("name: 'Web GUI Server'");

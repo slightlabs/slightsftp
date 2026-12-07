@@ -8,7 +8,7 @@
   },
   "scripts": {
     "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "tsc && node -e \"const fs=require('fs');const path=require('path');if(!fs.existsSync('dist/assets'))fs.mkdirSync('dist/assets',{recursive:true});fs.copyFileSync('assets/icon.png','dist/assets/icon.png');fs.copyFileSync('src/index.html','dist/index.html');fs.copyFileSync('src/login.html','dist/login.html');fs.copyFileSync('src/admin.html','dist/admin.html');fs.copyFileSync('src/renderer.js','dist/renderer.js');fs.copyFileSync('src/portal.html','dist/portal.html');fs.copyFileSync('src/share.html','dist/share.html');\"",
+    "build": "tsc && node tools/copy-static.js",
     "start": "npm run build && electron --no-sandbox dist/main.js",
     "start:web": "npm run build && node dist/web-only.js",
     "dev": "tsc && electron --no-sandbox dist/main.js",
@@ -66,6 +66,7 @@
       "src/admin.html",
       "src/portal.html",
       "src/share.html",
+      "src/web-shim.js",
       "assets/**/*",
       "node_modules/**/*",
       "!node_modules/@azure/*/dist/{browser,esm,react-native}/**",
