@@ -76,8 +76,8 @@ never runs for pre-release tags such as `v1.12.0-beta.1`.
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify SLightSFTP-1.14.0-setup.msi --repo slightlabs/slightsftp
-cosign verify ghcr.io/slightlabs/slightsftp:1.14.0 \
+gh attestation verify SLightSFTP-1.15.0-setup.msi --repo slightlabs/slightsftp
+cosign verify ghcr.io/slightlabs/slightsftp:1.15.0 \
   --certificate-identity-regexp 'https://github.com/slightlabs/slightsftp/.github/workflows/release.yml@.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

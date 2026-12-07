@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.15.0 — 2026-12-07
 
 The desktop app and the web GUI now share one implementation of every admin action
 (`src/admin-service.ts`). Before, each had its own copy, and the copies had drifted apart.
@@ -23,6 +23,10 @@ The desktop app and the web GUI now share one implementation of every admin acti
   GUI. Changing the trusted proxies setting in the desktop app applies to its running web GUI
   straight away.
 - Desktop app: "clear entries before a date" with no date no longer reaches the database.
+- Desktop app: an account deleted while its first-login password change was open no longer
+  crashes the sign-in window; it is refused like a wrong password.
+- Web GUI: an API call answered "signed out" returns to the login page even when the page made
+  it with a URL object.
 - REST API: adding or removing a user's listener subscription or virtual path for an unknown
   user answers 404, and these changes are now recorded in the activity log, as is disconnecting
   an SFTP / FTP session.
@@ -31,6 +35,14 @@ The desktop app and the web GUI now share one implementation of every admin acti
 - Activity log entries for the same action now read the same from both front ends (for example
   `Deleted user 'bob'` instead of `/users/bob` from the desktop app). Action names are
   unchanged: entries from the web GUI keep their `WEB_` prefix.
+- One permission rule (`src/access-policy.ts`) for SFTP, FTP, WebDAV, the file portal and share
+  links, instead of a copy in each protocol. Nothing changes for users.
+- Code layout: the web server's admin API routes (`admin-api.ts`) and the browser's IPC shim
+  (`web-shim.js`, now a real file) left `web-server.ts`; `database.ts` is split into one file
+  per area under `src/db/`; the build copies the GUI's static files with
+  `tools/copy-static.js` instead of an inline script.
+- Typing: request fields and sessions are typed instead of cast to `any`, and the GUI scripts
+  are type-checked in CI (`npm run typecheck:gui`).
 
 ## v1.14.0 — 2026-12-07
 
