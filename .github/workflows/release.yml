@@ -181,13 +181,75 @@ jobs:
             release/*.deb
           if-no-files-found: error
 
+  # One image per processor type, each built on a machine of that type (ssh2's native
+  # crypto is compiled in the image; emulated ARM builds are slow and unreliable)...
+  docker-build:
+    name: Docker image (${{ matrix.arch }})
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/')
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+
+      - id: push
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # pushed without a tag; the docker job below puts both under one tag
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
+          # SBOM and SLSA provenance attached to the image as attestations
+          sbom: true
+          provenance: mode=max
+
+      - name: Pass the digest on
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: mkdir -p digests && touch "digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # ... then published together, so `docker run` picks the right one
   docker:
     name: Docker image
-    needs: test
+    needs: docker-build
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: image-digest-*
+          path: digests
+          merge-multiple: true
 
       - uses: docker/setup-buildx-action@v4
 
@@ -207,17 +269,20 @@ jobs:
             type=raw,value=latest
 
       - id: push
-        uses: docker/build-push-action@v7
+        name: Publish the images under one tag
         env:
-          DOCKER_BUILD_RECORD_UPLOAD: false
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          # SBOM and SLSA provenance attached to the image as attestations
-          sbom: true
-          provenance: mode=max
+          IMAGE: ghcr.io/${{ github.repository }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          tags=(); for tag in $TAGS; do tags+=(-t "$tag"); done
+          sources=(); for d in digests/*; do sources+=("$IMAGE@sha256:$(basename "$d")"); done
+          [ "${#sources[@]}" -eq 2 ]
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -re .digest)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - uses: sigstore/cosign-installer@v3
 

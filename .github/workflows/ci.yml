@@ -100,8 +100,15 @@ jobs:
           retention-days: 14
 
   docker:
-    name: Docker image builds and starts
-    runs-on: ubuntu-latest
+    name: Docker image builds and starts (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - name: Build
