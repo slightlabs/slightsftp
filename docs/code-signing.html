@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Code signing policy - SLightSFTP</title>
+    <meta name="description" content="How SLightSFTP installers are built, checked and signed, who approves a release, how to verify a download, and what the program sends over the network.">
+    <link rel="canonical" href="https://slightsftp.download/code-signing.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="SLightSFTP">
+    <meta property="og:title" content="Code signing policy - SLightSFTP">
+    <meta property="og:description" content="How SLightSFTP installers are built, checked and signed, who approves a release, how to verify a download, and what the program sends over the network.">
+    <meta property="og:url" content="https://slightsftp.download/code-signing.html">
+    <meta property="og:image" content="https://slightsftp.download/images/dashboard.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="css/styles.css?v=1.15.0">
+</head>
+<body>
+    <header>
+        <nav class="navbar">
+            <div class="container">
+                <div class="logo"><a href="index.html">SLightSFTP</a></div>
+                <ul class="nav-links">
+                    <li><a href="index.html#features">Features</a></li>
+                    <li><a href="compare.html">Compare</a></li>
+                    <li><a href="guides/index.html">Guides</a></li>
+                    <li><a href="index.html#documentation">Documentation</a></li>
+                    <li><a href="index.html#installation">Download</a></li>
+                    <li><a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a></li>
+                </ul>
+            </div>
+        </nav>
+    </header>
+
+    <section class="page-header">
+        <div class="container">
+            <h1>Code signing policy</h1>
+            <p>How releases are built, approved and verified</p>
+        </div>
+    </section>
+
+    <main class="guide">
+        <div class="container guide-body">
+
+            <p class="guide-lead">This page says how SLightSFTP's installers are made, who may release them, and how you can check that
+            a download is the real one.</p>
+
+            <h2 id="status">Status</h2>
+            <p>The Windows and macOS installers are <strong>not code-signed yet</strong>, so Windows and macOS warn when you open them. We
+            plan to apply to the <a href="https://signpath.org/">SignPath Foundation</a>, which signs open-source software for free.
+            This page will say so when releases are signed.</p>
+
+            <h2 id="build">How releases are built</h2>
+            <ul>
+                <li>Every release is built from a version tag in the
+                    <a href="https://github.com/slightlabs/slightsftp">public repository</a>, by its
+                    <a href="https://github.com/slightlabs/slightsftp/blob/master/.github/workflows/release.yml">GitHub Actions release workflow</a>.
+                    Installers are never built on someone's own computer.</li>
+                <li>The whole test suite has to pass first.</li>
+                <li>Only SLightSFTP's own installers will be signed. They contain other open-source software, such as Electron,
+                    unchanged; each release lists it in <code>sbom.cdx.json</code>.</li>
+            </ul>
+
+            <h2 id="roles">Who does what</h2>
+            <ul>
+                <li><strong>Committers and reviewers:</strong> <a href="https://github.com/sujithsuranga">Sujith Gunawardhane</a>. Changes
+                    proposed by anyone else are reviewed before they are merged.</li>
+                <li><strong>Approver</strong> of each release to be signed: <a href="https://github.com/sujithsuranga">Sujith Gunawardhane</a>.</li>
+            </ul>
+
+            <h2 id="verify">Check a download today</h2>
+            <p>Every release has checksums and a build attestation, which proves that GitHub Actions built the file from this
+            repository. With the <a href="https://cli.github.com/">GitHub command line</a>:</p>
+<pre><code>gh attestation verify SLightSFTP-&lt;version&gt;-setup.msi --repo slightlabs/slightsftp</code></pre>
+            <p>Or compare the file's SHA-256 with <code>SHA256SUMS</code> on the
+            <a href="https://github.com/slightlabs/slightsftp/releases/latest">release page</a>. In PowerShell:</p>
+<pre><code>Get-FileHash .\SLightSFTP-&lt;version&gt;-setup.msi</code></pre>
+
+            <h2 id="privacy">Privacy</h2>
+            <p>SLightSFTP has no telemetry, advertising or accounts with us. Your users, files and logs stay on your server.</p>
+            <p>It contacts another system by itself for one thing: when an administrator uses the dashboard, it asks GitHub for the
+            latest version number, at most every six hours in normal use. GitHub sees the server's IP address and SLightSFTP's version
+            (<a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>).
+            Set <code>SLIGHTSFTP_NO_UPDATE_CHECK=1</code> to turn it off.</p>
+            <p>Everything else it connects to is something you set up: for example Let's Encrypt, cloud storage, single sign-on, LDAP,
+            email, webhooks or syslog.</p>
+
+            <h2 id="report">Report a problem</h2>
+            <p>If you find a file that claims to be SLightSFTP but does not pass these checks, please
+            <a href="https://github.com/slightlabs/slightsftp/security/advisories/new">report it privately</a>.</p>
+
+        </div>
+    </main>
+
+    <footer>
+        <div class="container">
+            <p>&copy; 2024–2026 SLightSFTP. Free & Open Source MIT License.</p>
+            <div class="footer-links">
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a>
+                <a href="https://github.com/slightlabs/slightsftp/issues" target="_blank">Issues</a>
+                <a href="https://github.com/slightlabs/slightsftp/blob/master/LICENSE" target="_blank">MIT License</a>
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">⭐ Star on GitHub</a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>

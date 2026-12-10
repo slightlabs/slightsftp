@@ -143,6 +143,11 @@ its secrets encrypted by the master key in `secret.key` next to it — back up b
 the built-in (scheduled, passphrase-encrypted) backups. See the
 [configuration guide](https://slightlabs.github.io/slightsftp/configuration.html).
 
+## Code signing policy
+
+How installers are built, approved and verified, and what SLightSFTP sends over the network:
+[code signing policy](https://slightsftp.download/code-signing.html). The installers are not code-signed yet.
+
 ## Support the project
 
 If SLightSFTP is useful to you, you can support its development through
