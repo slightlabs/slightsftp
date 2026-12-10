@@ -7,7 +7,7 @@ import { test, expect, Page } from '@playwright/test';
 import { ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { DIST, getFreePort, makeTempDir, startWebOnlyServer, stopProcess } from './helpers';
+import { DIST, getFreePort, makeTempDir, openUserTab, startWebOnlyServer, stopProcess } from './helpers';
 import { FakeS3, startFakeS3 } from '../src/__tests__/helpers/fake-s3';
 
 test.describe.configure({ mode: 'serial' });
@@ -81,6 +81,7 @@ test('admin points the user\'s home folder at the bucket', async () => {
   await row.getByRole('button', { name: 'Edit' }).click();
   const modal = page.locator('#editUserModal');
   await expect(modal).toHaveClass(/active/);
+  await openUserTab(page, 'Folders');
   await modal.getByRole('button', { name: 'Add Virtual Path' }).click();
   await page.fill('#vpVirtualPath', '/');
   await page.selectOption('#vpStorage', { label: '☁ E2E bucket (S3)' });

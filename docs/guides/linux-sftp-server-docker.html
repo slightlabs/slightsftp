@@ -74,9 +74,9 @@
             <p>A short wizard opens. Enter <code>/files/alice</code> as the folder to share and a username and password for the person you
             share with, then click <em>Share folder</em>. It creates the SFTP listener on port <code>2222</code> and the user, and shows
             how to connect.</p>
-            <p>Add more people under <em>Users</em>: give a password or paste an SSH public key, tick the listener, and add a virtual path
+            <p>Add more people under <em>Users</em>: give a password or paste an SSH public key, tick the listener on the <em>Access</em> tab, and on <em>Folders</em> add a virtual path
             such as <code>/</code> mapped to <code>/files/bob</code>. Users can never leave the folders you map for them.</p>
-            <figure class="guide-shot"><a href="../images/edit-user.png"><img src="../images/edit-user.png" alt="Editing a user: keys, folders, quota and limits" loading="lazy" width="1440" height="900"></a><figcaption>Per-user keys, folders, quota and speed limits</figcaption></figure>
+            <figure class="guide-shot"><a href="../images/edit-user.png"><img src="../images/edit-user.png" alt="Editing a user: tabs for sign-in, access, folders and limits" loading="lazy" width="1440" height="900"></a><figcaption>Per-user keys, folders, quota and speed limits</figcaption></figure>
 
             <h2>4. Connect</h2>
 <pre><code>sftp -P 2222 alice@&lt;server&gt;</code></pre>

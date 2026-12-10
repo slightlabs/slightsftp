@@ -7,7 +7,7 @@ import { test, expect, Page, Dialog } from '@playwright/test';
 import { ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getFreePort, makeTempDir, startWebOnlyServer, stopProcess } from './helpers';
+import { getFreePort, makeTempDir, openUserTab, startWebOnlyServer, stopProcess } from './helpers';
 
 const SftpClient = require('ssh2-sftp-client');
 
@@ -96,23 +96,23 @@ test('the first admin must choose a new password, then lands on the dashboard', 
 test('the dashboard follows the system dark mode and can be switched', async () => {
   const bodyBg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   await page.emulateMedia({ colorScheme: 'light' });
-  expect(await bodyBg()).toBe('rgb(245, 245, 245)');
+  expect(await bodyBg()).toBe('rgb(244, 246, 251)');
   await page.emulateMedia({ colorScheme: 'dark' });
-  expect(await bodyBg()).toBe('rgb(21, 23, 29)');
+  expect(await bodyBg()).toBe('rgb(18, 20, 26)');
   await page.click('#themeBtn'); // dark (explicit)
   await page.click('#themeBtn'); // light (explicit) wins over the system setting
-  expect(await bodyBg()).toBe('rgb(245, 245, 245)');
+  expect(await bodyBg()).toBe('rgb(244, 246, 251)');
   await page.reload();
-  expect(await bodyBg()).toBe('rgb(245, 245, 245)'); // remembered
+  expect(await bodyBg()).toBe('rgb(244, 246, 251)'); // remembered
   await page.click('#themeBtn'); // back to system
-  expect(await bodyBg()).toBe('rgb(21, 23, 29)');
+  expect(await bodyBg()).toBe('rgb(18, 20, 26)');
   // Section headings and listener names stay readable on the dark cards.
   const headingColors = await page.evaluate(() =>
     [...document.querySelectorAll('.card h2, .listener-card h3')]
       .filter(el => (el as HTMLElement).offsetParent)
       .map(el => getComputedStyle(el).color));
   expect(headingColors.length).toBeGreaterThan(0);
-  expect(new Set(headingColors)).toEqual(new Set(['rgb(227, 230, 238)']));
+  expect(new Set(headingColors)).toEqual(new Set(['rgb(230, 232, 238)']));
   await page.emulateMedia({ colorScheme: 'light' });
 });
 
@@ -152,6 +152,7 @@ test('admin grants the user a listener, permissions and a virtual path via Edit 
   const modal = page.locator('#editUserModal');
   await expect(modal).toHaveClass(/active/);
 
+  await openUserTab(page, 'Access');
   const listenerBox = modal.locator('label', { hasText: 'Browser SFTP' });
   await listenerBox.click();
   const listenerId = await modal.locator('input[id^="listener-"]:checked').getAttribute('value');
@@ -159,6 +160,7 @@ test('admin grants the user a listener, permissions and a virtual path via Edit 
   await expect(perms).toBeVisible();
   await perms.getByRole('button', { name: 'Select All' }).click();
 
+  await openUserTab(page, 'Folders');
   await modal.getByRole('button', { name: 'Add Virtual Path' }).click();
   await page.fill('#vpVirtualPath', '/');
   await page.fill('#vpRealPath', ftpRoot);
@@ -262,7 +264,7 @@ test('Activity Log shows server events and its settings can be changed', async (
   await expect(page.locator('#logRetentionDisplay')).toHaveText('60');
 
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '💾 Save' }).click();
+  await page.getByRole('button', { name: 'Save' }).click();
   const csv = fs.readFileSync((await (await downloadPromise).path())!, 'utf8');
   expect(csv.split('\n')[0]).toBe('Timestamp,Listener,Username,Action,Path,Success,Bytes,SHA256');
   expect(csv).toContain('webuser');
@@ -273,6 +275,7 @@ test('"Also apply to subfolders" switched off in the GUI is enforced over SFTP',
   await userRow('webuser').getByRole('button', { name: 'Edit' }).click();
   const modal = page.locator('#editUserModal');
   await expect(page.locator('#editUserTitle')).toHaveText('Edit User: webuser');
+  await openUserTab(page, 'Folders');
   await page.locator('#virtualPathsList').getByRole('button', { name: 'Edit' }).click();
   // clicking the label text toggles the box
   await expect(page.locator('#vpApplyToSubdirs')).toBeChecked();
@@ -294,6 +297,7 @@ test('"Also apply to subfolders" switched off in the GUI is enforced over SFTP',
 
   // switch it back on
   await userRow('webuser').getByRole('button', { name: 'Edit' }).click();
+  await openUserTab(page, 'Folders');
   await page.locator('#virtualPathsList').getByRole('button', { name: 'Edit' }).click();
   await page.check('#vpApplyToSubdirs');
   await page.locator('#virtualPathForm').getByRole('button', { name: 'OK' }).click();
@@ -312,6 +316,7 @@ test('the GUI role can only be chosen for users with GUI access', async () => {
   const modal = page.locator('#editUserModal');
   const gui = modal.locator('[name="guiEnabled"]');
   const role = modal.locator('[name="guiRole"]');
+  await openUserTab(page, 'Access');
   await expect(gui).not.toBeChecked();
   await expect(role).toBeDisabled();
   await gui.check();
@@ -319,6 +324,107 @@ test('the GUI role can only be chosen for users with GUI access', async () => {
   await gui.uncheck();
   await expect(role).toBeDisabled();
   await modal.locator('.close-btn').click();
+});
+
+test('Edit User has tabs: they work from the keyboard, and Sign-in is always first', async () => {
+  const edit = userRow('webuser').getByRole('button', { name: 'Edit' });
+  await edit.click();
+  const form = page.locator('#editUserForm');
+  await expect(form.getByRole('tab')).toHaveText(['Sign-in', 'Access', 'Folders', 'Limits']);
+  await expect(form.getByRole('tab', { name: 'Sign-in' })).toHaveAttribute('aria-selected', 'true');
+  await expect(form.locator('[name=publicKey]')).toBeVisible();
+  await expect(form.locator('[name=quotaMb]')).toBeHidden();
+
+  await form.getByRole('tab', { name: 'Sign-in' }).focus();
+  await page.keyboard.press('ArrowLeft'); // wraps around to the last one
+  await expect(form.getByRole('tab', { name: 'Limits' })).toBeFocused();
+  await expect(form.getByLabel(/Storage quota/)).toBeVisible();
+  await expect(form.locator('[name=publicKey]')).toBeHidden();
+
+  // the next time the dialog opens, it starts over on Sign-in
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#editUserModal')).not.toHaveClass(/active/);
+  await expect(edit).toBeFocused();
+  await edit.click();
+  await expect(form.getByRole('tab', { name: 'Sign-in' })).toHaveAttribute('aria-selected', 'true');
+  await page.locator('#editUserModal').getByRole('button', { name: 'Cancel' }).click();
+});
+
+test('a mistake on a hidden Edit User tab brings that tab up instead of blocking silently', async () => {
+  await userRow('webuser').getByRole('button', { name: 'Edit' }).click();
+  const modal = page.locator('#editUserModal');
+  await openUserTab(page, 'Limits');
+  await modal.locator('[name=quotaMb]').fill('-5');
+  await openUserTab(page, 'Sign-in');
+  await modal.getByRole('button', { name: 'Update User' }).click();
+  await expect(modal).toHaveClass(/active/);
+  await expect(modal.locator('[name=quotaMb]')).toBeFocused();
+  await expect(modal.getByRole('tab', { name: 'Limits' })).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Escape');
+});
+
+test('dialogs keep the keyboard inside, close topmost-first with Escape, and have accessible names', async () => {
+  await userRow('webuser').getByRole('button', { name: 'Edit' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Edit User: webuser' });
+  await expect(dialog).toBeVisible();
+  for (let i = 0; i < 25; i++) {
+    await page.keyboard.press(i < 18 ? 'Tab' : 'Shift+Tab');
+    expect(await page.evaluate(() => !!document.activeElement!.closest('#editUserModal'))).toBe(true);
+  }
+  await openUserTab(page, 'Folders');
+  await dialog.getByRole('button', { name: 'Add Virtual Path' }).click();
+  await expect(page.locator('#vpVirtualPath')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#virtualPathModal')).not.toHaveClass(/active/);
+  await expect(page.locator('#editUserModal')).toHaveClass(/active/);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#editUserModal')).not.toHaveClass(/active/);
+});
+
+test('Add User keeps the rarely needed fields folded away, and opens the fold for a mistake in it', async () => {
+  await page.getByRole('button', { name: 'Add User' }).click();
+  const form = page.locator('#addUserForm');
+  await expect(form.getByLabel('Username')).toBeFocused();
+  await expect(form.locator('[name=quotaMb]')).toBeHidden();
+  await form.getByText('More options').click();
+  await form.locator('[name=username]').fill('folded');
+  await form.locator('[name=quotaMb]').fill('-1');
+  await form.getByText('More options').click();
+  await form.getByRole('button', { name: 'Create User' }).click();
+  await expect(form.locator('[name=quotaMb]')).toBeVisible();
+  await form.locator('[name=quotaMb]').fill('');
+  await form.locator('[name=username]').fill('');
+  await page.keyboard.press('Escape');
+});
+
+test('the sidebar works from the keyboard and the heading names the open panel', async () => {
+  const link = page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Shared Links' });
+  await link.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#shares')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Shared Links');
+  await expect(link).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.sidebar [aria-current]')).toHaveCount(1);
+});
+
+test('every visible field in the admin screen has an accessible name', async () => {
+  for (const panel of ['dashboard', 'listeners', 'users', 'files', 'webhooks', 'storage', 'security', 'trash', 'activity']) {
+    await nav(panel);
+    await page.waitForTimeout(150);
+    const unnamed = await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input, select, textarea')]
+      .filter(el => el.offsetParent && !el.labels?.length && !el.getAttribute('aria-label'))
+      .map(el => `${el.form?.id || ''} ${el.name || el.id}`));
+    expect(unnamed, panel).toEqual([]);
+  }
+});
+
+test('on a narrow window the menu moves to the top and nothing overflows sideways', async () => {
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 420, height: 800 });
+  await nav('dashboard');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(420);
+  expect((await page.locator('.content').boundingBox())!.width).toBeGreaterThan(400);
+  await page.setViewportSize(size);
 });
 
 test('the Security panel has jump links to its sections', async () => {

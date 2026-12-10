@@ -170,6 +170,10 @@ export async function signInAdmin(
 }
 
 /** Open a panel from the sidebar. */
+/** Open a tab of the Edit User dialog (it starts on Sign-in). */
+export const openUserTab = (page: Page, tab: 'Sign-in' | 'Access' | 'Folders' | 'Limits') =>
+  page.locator('#editUserForm').getByRole('tab', { name: tab }).click();
+
 export const openPanel = (page: Page, panel: string) => page.locator(`.sidebar-item[data-panel="${panel}"]`).click();
 
 /** A row of an admin table whose text contains `text`. */

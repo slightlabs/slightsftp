@@ -9,6 +9,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+  openUserTab,
   DialogLog, RunningServer, allListenerPerms, fullVirtualPath, generateSshKeyPair, getFreePort, openPanel, seedAndStart,
   sftpCanLogin, sftpClient, signInAdmin, startRecorder, tableRow,
 } from './helpers';
@@ -39,11 +40,13 @@ async function grantInGui(username: string, listenerName: string, folder: string
   await userRow(username).getByRole('button', { name: 'Edit' }).click();
   const modal = page.locator('#editUserModal');
   await expect(modal).toHaveClass(/active/);
+  await openUserTab(page, 'Access');
   await modal.locator('label', { hasText: listenerName }).click();
   const box = modal.locator('#userListenersCheckboxes .checkbox-group', { hasText: listenerName }).locator('input[id^="listener-"]');
   const listenerId = await box.getAttribute('value');
   await modal.locator(`#permissions-${listenerId}`).getByRole('button', { name: 'Select All' }).click();
   if (!(await page.locator('#virtualPathsList').textContent())?.includes(folder)) {
+    await openUserTab(page, 'Folders');
     await modal.getByRole('button', { name: 'Add Virtual Path' }).click();
     await page.fill('#vpVirtualPath', '/');
     await page.fill('#vpRealPath', folder);
@@ -208,7 +211,7 @@ test.describe('user options', () => {
     const form = page.locator('#editUserForm');
     await form.locator('[name=allowedIps]').fill('203.0.113.7');
     await page.locator('#editUserModal').getByRole('button', { name: 'Update User' }).click();
-    await expect(userRow('carl')).toContainText('📍');
+    await expect(userRow('carl')).toContainText('IP limited');
     expect(await sftpCanLogin(sftpPort, 'carl', CARL)).toBe(false);
 
     await userRow('carl').getByRole('button', { name: 'Edit' }).click();
@@ -221,6 +224,7 @@ test.describe('user options', () => {
   test('a storage quota stops uploads beyond it and Edit User shows the usage', async () => {
     await userRow('carl').getByRole('button', { name: 'Edit' }).click();
     const form = page.locator('#editUserForm');
+    await openUserTab(page, 'Limits');
     await form.locator('[name=quotaMb]').fill('1');
     await page.locator('#editUserModal').getByRole('button', { name: 'Update User' }).click();
     await expect(page.locator('#editUserModal')).not.toHaveClass(/active/);
@@ -237,6 +241,7 @@ test.describe('user options', () => {
     await openPanel(page, 'users');
 
     await userRow('carl').getByRole('button', { name: 'Edit' }).click();
+    await openUserTab(page, 'Limits');
     await expect(form.locator('.quota-usage')).toContainText(/KB|MB/);
     await form.locator('[name=quotaMb]').fill('');
     await page.locator('#editUserModal').getByRole('button', { name: 'Update User' }).click();
@@ -372,7 +377,7 @@ test.describe('activity log tools', () => {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: srv.baseURL });
     await openPanel(page, 'activity');
     const pending = page.waitForEvent('download');
-    await page.getByRole('button', { name: '💾 Save' }).click();
+    await page.getByRole('button', { name: 'Save' }).click();
     const download = await pending;
     expect(download.suggestedFilename()).toMatch(/^activity-log-\d{4}-\d\d-\d\d\.csv$/);
     const csv = fs.readFileSync((await download.path())!, 'utf8');
@@ -380,7 +385,7 @@ test.describe('activity log tools', () => {
     expect(csv).toMatch(/"carl","UPLOAD","\/hooked\.txt"/);
     await dialogs.waitFor(/saved successfully/);
 
-    await page.getByRole('button', { name: '📋 Copy' }).click();
+    await page.getByRole('button', { name: 'Copy' }).click();
     await dialogs.waitFor(/copied to clipboard/);
     const clip = await page.evaluate(() => navigator.clipboard.readText());
     expect(clip).toMatch(/\[Main SFTP\] carl: UPLOAD \/hooked\.txt/);

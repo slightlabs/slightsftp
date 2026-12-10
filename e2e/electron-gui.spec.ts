@@ -6,7 +6,7 @@
 import { test, expect, _electron as electron, ElectronApplication, Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { DIST, getFreePort, httpStatus, makeTempDir } from './helpers';
+import { DIST, getFreePort, httpStatus, makeTempDir, openUserTab } from './helpers';
 import { startFakeS3 } from '../src/__tests__/helpers/fake-s3';
 import { createAzureContainer, startAzurite } from '../src/__tests__/helpers/cloud-servers';
 
@@ -136,9 +136,11 @@ test('a listener and user created in the desktop GUI serve real SFTP traffic', a
   const row = dashboard.locator('#users-table tbody tr', { hasText: 'desk' });
   await row.getByRole('button', { name: 'Edit' }).click();
   const modal = dashboard.locator('#editUserModal');
+  await openUserTab(dashboard, 'Access');
   await modal.locator('label', { hasText: 'Desktop SFTP' }).click();
   const listenerId = await modal.locator('input[id^="listener-"]:checked').getAttribute('value');
   await modal.locator(`#permissions-${listenerId}`).getByRole('button', { name: 'Select All' }).click();
+  await openUserTab(dashboard, 'Folders');
   await modal.getByRole('button', { name: 'Add Virtual Path' }).click();
   const root = path.join(workDir, 'desk-root');
   fs.mkdirSync(root);
@@ -197,6 +199,7 @@ test('S3 and Azure Blob connections made in the desktop app serve SFTP traffic',
     await nav('users');
     await dashboard.locator('#users-table tbody tr', { hasText: 'desk' }).getByRole('button', { name: 'Edit' }).click();
     const modal = dashboard.locator('#editUserModal');
+    await openUserTab(dashboard, 'Folders');
     for (const [vpath, label] of [['/s3', '☁ Desk S3 (S3)'], ['/azure', '☁ Desk Azure (Azure Blob)']]) {
       await modal.getByRole('button', { name: 'Add Virtual Path' }).click();
       await dashboard.fill('#vpVirtualPath', vpath);
@@ -242,6 +245,7 @@ test('native dialogs: Browse picks a folder, and files, backups and the log are 
   await answerNativeDialogs({ open: picked });
   await nav('users');
   await dashboard.locator('#users-table tbody tr', { hasText: 'desk' }).getByRole('button', { name: 'Edit' }).click();
+  await openUserTab(dashboard, 'Folders');
   await dashboard.locator('#editUserModal').getByRole('button', { name: 'Add Virtual Path' }).click();
   await dashboard.locator('#vpBrowseBtn').click();
   await expect(dashboard.locator('#vpRealPath')).toHaveValue(picked);
@@ -279,7 +283,7 @@ test('native dialogs: Browse picks a folder, and files, backups and the log are 
   const csvFile = path.join(workDir, 'activity.csv');
   await answerNativeDialogs({ save: csvFile });
   await nav('activity');
-  await dashboard.getByRole('button', { name: '💾 Save' }).click();
+  await dashboard.getByRole('button', { name: 'Save' }).click();
   await waitForDialog(/Activity log saved successfully/);
   const csv = fs.readFileSync(csvFile, 'utf8');
   expect(csv.split('\n')[0]).toBe('Timestamp,Listener,Username,Action,Path,Success,Bytes,SHA256');

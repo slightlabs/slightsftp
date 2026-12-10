@@ -61,7 +61,7 @@ The screenshots are generated from a seeded demo server with `npm run screenshot
   Keycloak)
 - Email alerts (listener down, failed backup or certificate renewal, banned addresses) and
   optional emails about file activity
-- Browser file portal (`/files`) and share links, LDAP / Active Directory sign-in,
+- Browser file portal (`/files`) with search, previews, ZIP downloads and share links, LDAP / Active Directory sign-in,
   two-factor sign-in, brute-force protection, quotas, speed limits, recycle bin,
   webhooks, syslog export, API tokens and configuration backup
 - Users can never leave their virtual paths (`..` is confined)

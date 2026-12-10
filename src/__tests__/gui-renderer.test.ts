@@ -312,8 +312,8 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
 
     test('the activity chart legend sits below the chart, not over the newest data', () => {
       const legend = $('#chartLegend');
-      expect(legend.textContent).toMatch(/Errors\s+Success/);
-      expect(legend.closest('div[style*="position: relative"]')).toBeNull();
+      expect(legend.textContent).toMatch(/Success\s*Errors/);
+      expect(legend.closest('.chart')).toBeNull();
       expect($('#activityChart').parentElement!.contains(legend)).toBe(false);
     });
 
@@ -1139,7 +1139,7 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
 
   describe('two-factor sign-in', () => {
     test('setting up shows the QR code and key, and a valid code turns it on', async () => {
-      buttonByText(document.body, '🔐 2FA').click();
+      buttonByText(document.body, 'Two-factor').click();
       await flush();
       expect($('#twoFactorModal').classList.contains('active')).toBe(true);
       expect($('#twoFactorOff').style.display).toBe('block');
@@ -1161,7 +1161,7 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
     });
 
     test('when on, the dialog offers to turn it off with a code', async () => {
-      buttonByText(document.body, '🔐 2FA').click();
+      buttonByText(document.body, 'Two-factor').click();
       await flush();
       expect($('#twoFactorOn').style.display).toBe('block');
       $<HTMLInputElement>('#twoFactorDisableCode').value = '222333';
@@ -1224,7 +1224,7 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       expect(cells.slice(0, 4)).toEqual(['carol', 'SFTP', 'Main SFTP', '10.0.0.5']);
       expect(cells[5]).toMatch(/^1m \d+s$/);
       expect(cells[6]).toContain('↑ 2 MB ↓ 512 Bytes');
-      expect(cells[6]).toContain(`⬆ /${XSS}.iso — 1 MB at 256 KB/s`);
+      expect(cells[6]).toContain(`↑ /${XSS}.iso — 1 MB at 256 KB/s`);
     });
 
     test('Disconnect confirms, calls IPC and shows the empty state', async () => {
@@ -1305,7 +1305,7 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
     });
 
     test('Copy puts a readable log on the clipboard', async () => {
-      buttonByText($('#activity'), '📋 Copy').click();
+      buttonByText($('#activity'), 'Copy').click();
       await flush();
       const text = (navigator.clipboard.writeText as jest.Mock).mock.calls[0][0];
       expect(text.split('\n')).toHaveLength(3);
@@ -1313,7 +1313,7 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
     });
 
     test('Save exports CSV with escaped values', async () => {
-      buttonByText($('#activity'), '💾 Save').click();
+      buttonByText($('#activity'), 'Save').click();
       await flush();
       const [csv] = lastCall('save-activity-log')!;
       expect(csv.split('\n')[0]).toBe('Timestamp,Listener,Username,Action,Path,Success,Bytes,SHA256');
@@ -1420,6 +1420,52 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       await submit(form);
       expect(lastCall('update-user')![1].guiRole).toBe('viewer');
       carol.guiRole = undefined;
+    });
+
+    test('the Edit User tabs hold every field, show one panel at a time and reset when reopened', async () => {
+      await openPanel('users');
+      const edit = () => buttonByText($$('#users-table tbody tr').find(r => r.children[0].textContent === 'carol')!, 'Edit').click();
+      edit();
+      await flush();
+      const form = $<HTMLFormElement>('#editUserForm');
+      const shown = () => Array.from(form.querySelectorAll<HTMLElement>('[role=tabpanel]')).filter(p => !p.hidden).map(p => p.id);
+      expect(shown()).toEqual(['userPanel-signin']);
+      for (const tab of $$('#editUserForm [role=tab]')) {
+        tab.click();
+        expect(shown()).toEqual([tab.getAttribute('aria-controls')]);
+        expect(tab.getAttribute('aria-selected')).toBe('true');
+        expect($$('#editUserForm [role=tab]').filter(t => t.tabIndex === 0)).toEqual([tab]);
+      }
+      for (const name of ['password', 'passwordEnabled', 'publicKey', 'guiEnabled', 'guiRole', 'mustChangePassword', 'portalEnabled',
+        'authSource', 'allowedIps', 'quotaMb', 'uploadLimitKBps', 'downloadLimitKBps', 'totpEnabled']) {
+        expect(form.querySelectorAll(`[role=tabpanel] [name=${name}]`).length).toBe(1);
+      }
+      // a field on a tab that is not showing is still saved
+      $<HTMLElement>('#userTab-signin').click();
+      setField(form, 'quotaMb', '25');
+      await submit(form);
+      expect(lastCall('update-user')![1].quotaMb).toBe('25');
+      $<HTMLElement>('#userTab-limits').click();
+      edit();
+      await flush();
+      expect(shown()).toEqual(['userPanel-signin']);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      expect($('#editUserModal').classList.contains('active')).toBe(false);
+    });
+
+    test('Escape does not skip the first-run wizard', () => {
+      $('#setupWizard').classList.add('active');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      expect($('#setupWizard').classList.contains('active')).toBe(true);
+      $('#setupWizard').classList.remove('active');
+    });
+
+    test('dialogs and fields have names for screen readers', () => {
+      for (const modal of $$('.modal')) {
+        expect(modal.getAttribute('role')).toBe('dialog');
+        expect(document.getElementById(modal.getAttribute('aria-labelledby')!)!.textContent).toBeTruthy();
+      }
+      expect($<HTMLInputElement>('#editUserForm [name=quotaMb]').labels![0].textContent).toContain('Storage quota');
     });
 
     test("a virtual path's own buttons do not submit (and close) the Edit User dialog", async () => {

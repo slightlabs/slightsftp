@@ -112,15 +112,15 @@
             <p>Open <em>Users</em> and click <em>Add User</em>. Enter a username and a password, and click <em>Create User</em>.
             Then click <em>Edit</em> next to the new user:</p>
             <ol>
-                <li>Under <em>Subscribed Listeners &amp; Permissions</em>, tick the SFTP listener and the permissions they need
+                <li>On the <em>Access</em> tab, tick the SFTP listener and the permissions they need
                     (read, upload, delete and so on).</li>
-                <li>Under <em>Virtual Paths</em>, click <em>Add Virtual Path</em>. Enter <code>/</code> as the virtual path and choose a
+                <li>On the <em>Folders</em> tab, click <em>Add Virtual Path</em>. Enter <code>/</code> as the virtual path and choose a
                     folder on this computer as the real path.</li>
                 <li>Click <em>Update User</em>.</li>
             </ol>
-            <p>On the same form you can paste SSH public keys, and set a storage quota, speed limits and the IP addresses they may
-            connect from.</p>
-            <figure class="guide-shot"><a href="../images/edit-user.png"><img src="../images/edit-user.png" alt="Editing a user: SSH keys, quota, IP allow-list and speed limits" loading="lazy" width="1440" height="900"></a><figcaption>Per-user settings</figcaption></figure>
+            <p>The <em>Sign-in</em> tab takes SSH public keys and the IP addresses they may connect from; <em>Limits</em> sets a
+            storage quota and speed limits.</p>
+            <figure class="guide-shot"><a href="../images/edit-user.png"><img src="../images/edit-user.png" alt="Editing a user: tabs for sign-in, access, folders and limits" loading="lazy" width="1440" height="900"></a><figcaption>Per-user settings</figcaption></figure>
             <p class="guide-note">Many users with the same access? Create a <a href="../configuration.html#groups">group</a> with the
             listener, permissions and folders once, and add the users to it.</p>
 

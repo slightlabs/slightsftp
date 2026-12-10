@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (v1.16.0)
+## v1.16.0 — 2026-12-10
 
 ### Added
 - File portal: select several files and folders to download as one ZIP or delete together; a
@@ -9,8 +9,14 @@
 - File portal: click a picture, video, audio or text file to see it in the page (a PDF opens in a new
   tab). HTML and scripts are shown as text, never run. Each ZIP file entry and preview is recorded in
   the activity log as a download, and follows the same permissions and speed limits.
+- Admin screen: keyboard and screen reader support. The menu, tabs and dialogs work from the keyboard,
+  dialogs close with Escape, and every field has a name that is read out.
 
 ### Changed
+- Admin screen: a new look in light and dark that matches the file portal, with icons in the menu and
+  a layout that fits narrow windows.
+- Editing a user is split into tabs: *Sign-in*, *Access*, *Folders* and *Limits*. Adding a user shows
+  the usual fields, with the rest under *More options*.
 - File portal: file type icons, and a layout that fits phones.
 
 ### Fixed

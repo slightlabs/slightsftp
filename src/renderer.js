@@ -50,7 +50,7 @@ function showReadOnlyBanner(readOnly) {
     banner = document.createElement('div');
     banner.id = 'readOnlyBanner';
     banner.setAttribute('role', 'status');
-    banner.style.cssText = 'background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:8px 16px;text-align:center;font-size:14px;';
+    banner.style.cssText = 'background:var(--warn-soft);color:var(--warn);padding:8px 16px;text-align:center;';
     banner.textContent = 'Read-only account: you can look around, but changes, file downloads and backups are not available.';
     document.body.prepend(banner);
   }
@@ -249,6 +249,7 @@ function toggleTheme() {
   } catch (e) { /* storage unavailable */ }
   const btn = document.getElementById('themeBtn');
   if (btn) btn.title = `Theme: ${next || 'follow system'}`;
+  drawActivityChart(); // it is painted in the theme's colours
 }
 
 // Logout function
@@ -321,7 +322,10 @@ function showHttpWarning() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  linkFormLabels(document);
   enableCheckboxLabels(document);
+  setUpModals();
+  setUpTabs('editUserForm');
   showHttpWarning();
   buildPanelNav('security');
   const guiBox = document.querySelector('#editUserForm [name="guiEnabled"]');
@@ -377,8 +381,14 @@ document.querySelectorAll('.sidebar-item').forEach(item => {
     const panelId = item.dataset.panel;
     
     // Update sidebar
-    document.querySelectorAll('.sidebar-item').forEach(i => i.classList.remove('active'));
+    document.querySelectorAll('.sidebar-item').forEach(i => {
+      i.classList.remove('active');
+      i.removeAttribute('aria-current');
+    });
     item.classList.add('active');
+    item.setAttribute('aria-current', 'page');
+    const heading = document.getElementById('panelTitle');
+    if (heading) heading.textContent = item.textContent.trim();
     
     // Update panels
     document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
@@ -457,20 +467,9 @@ async function loadDashboard() {
   document.getElementById('activeUsersCount').textContent = String(uniqueActiveUsers);
   
   document.getElementById('server-overview').innerHTML = `
-    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px;">
-      <div style="text-align: center;">
-        <div style="font-size: 32px; font-weight: bold; color: #3498db;">${total}</div>
-        <div style="color: #666; margin-top: 5px;">Total Listeners</div>
-      </div>
-      <div style="text-align: center;">
-        <div style="font-size: 32px; font-weight: bold; color: #27ae60;">${running}</div>
-        <div style="color: #666; margin-top: 5px;">Running</div>
-      </div>
-      <div style="text-align: center;">
-        <div style="font-size: 32px; font-weight: bold; color: #e74c3c;">${total - running}</div>
-        <div style="color: #666; margin-top: 5px;">Stopped</div>
-      </div>
-    </div>
+    <div class="stat"><div class="stat-value">${total}</div> <div class="stat-label">Total Listeners</div></div>
+    <div class="stat stat-ok"><div class="stat-value">${running}</div> <div class="stat-label">Running</div></div>
+    <div class="stat"><div class="stat-value">${total - running}</div> <div class="stat-label">Stopped</div></div>
   `;
   
   const activeListeners = statuses.filter(s => s.running);
@@ -573,9 +572,9 @@ async function loadServiceCard() {
     <h2>Windows service</h2>
     <div class="listener-info" id="serviceStatus">
       <div><span class="status-indicator ${running ? 'status-running' : 'status-stopped'}"></span>${running ? 'Running' : 'Stopped'} — starts with Windows, also when nobody is signed in</div>
-      ${s.url ? `<div><strong>Web GUI:</strong> <a href="${escapeHtml(s.url)}" target="_blank" style="color: #3498db; text-decoration: none;">${escapeHtml(s.url)}</a></div>` : `<div><strong>Web GUI port:</strong> ${escapeHtml(s.webPort)}</div>`}
+      ${s.url ? `<div><strong>Web GUI:</strong> <a href="${escapeHtml(s.url)}" target="_blank" >${escapeHtml(s.url)}</a></div>` : `<div><strong>Web GUI port:</strong> ${escapeHtml(s.webPort)}</div>`}
     </div>
-    <div style="background: #e3f2fd; border-left: 4px solid #3498db; padding: 10px; margin-top: 10px; font-size: 12px;">
+    <div class="note note-info">
       The service runs the listeners, the web GUI and scheduled backups, so the listeners below show as stopped in this app.
       Users, passwords and folders you change here apply to new sessions straight away; <strong>restart the service</strong> after changing listeners or server settings.
     </div>
@@ -596,7 +595,7 @@ async function loadServiceCard() {
     <div class="listener-actions">
       <button class="btn btn-primary" id="serviceInstallBtn" onclick="installService()">Install and start service</button>
     </div>`;
-  if (s.error) card.insertAdjacentHTML('beforeend', `<p style="color: #e74c3c; margin-top: 8px;">${escapeHtml(s.error)}</p>`);
+  if (s.error) card.insertAdjacentHTML('beforeend', `<p class="error-text">${escapeHtml(s.error)}</p>`);
 }
 
 async function installService() {
@@ -686,13 +685,13 @@ async function loadListeners() {
     
     const securityNote = isWebGUI ? `
       ${s.listener.protocol === 'HTTPS' ? `
-      <div style="background: #e8f5e9; border-left: 4px solid #27ae60; padding: 10px; margin-top: 10px; font-size: 12px;">
-        <strong>🔒 HTTPS enabled.</strong> Connections are encrypted. With the generated self-signed certificate browsers show a warning the first time; install your own certificate to avoid it.
+      <div class="note note-ok">
+        <strong>HTTPS enabled.</strong> Connections are encrypted. With the generated self-signed certificate browsers show a warning the first time; install your own certificate to avoid it.
       </div>` : `
-      <div style="background: #fff3cd; border-left: 4px solid #ffc107; padding: 10px; margin-top: 10px; font-size: 12px;">
-        <strong>⚠️ Security Note:</strong> The web server uses HTTP, so passwords travel unencrypted. Turn on HTTPS with <em>Edit → Use HTTPS</em>.
+      <div class="note note-warn">
+        <strong>Security Note:</strong> The web server uses HTTP, so passwords travel unencrypted. Turn on HTTPS with <em>Edit → Use HTTPS</em>.
       </div>`}
-      <div style="background: #f8f9fa; padding: 10px; margin-top: 10px; font-size: 12px; border-radius: 4px;">
+      <div class="note">
         <p style="margin: 0 0 6px 0;"><strong>About Web GUI:</strong></p>
         <ul style="margin: 0; padding-left: 18px;">
           <li>Allows remote management through a web browser</li>
@@ -717,7 +716,7 @@ async function loadListeners() {
           </div>
           ${isWebGUI && s.running ? (() => {
             const url = `${s.listener.protocol === 'HTTPS' ? 'https' : 'http'}://localhost:${s.listener.port}`;
-            return `<div><strong>URL:</strong> <a href="${escapeHtml(url)}" target="_blank" style="color: #3498db; text-decoration: none;">${escapeHtml(url)}</a></div>`;
+            return `<div><strong>URL:</strong> <a href="${escapeHtml(url)}" target="_blank" >${escapeHtml(url)}</a></div>`;
           })() : ''}
         </div>
         ${securityNote}
@@ -1032,7 +1031,7 @@ function renderAcmeStatus(status) {
     box.innerHTML = `<span class="status stopped">Failed</span> ${escapeHtml(status.lastError || '')} <small>(${escapeHtml(when(status.lastAttemptAt))}; it is tried again twice a day)</small>`
       + (status.notAfter ? `<br>The current certificate is valid until ${escapeHtml(when(status.notAfter))}.` : '');
   } else {
-    box.innerHTML = '<span style="color: #666;">Not set up: the listeners use the self-signed certificate (or the one you configured).</span>';
+    box.innerHTML = '<span class="muted">Not set up: the listeners use the self-signed certificate (or the one you configured).</span>';
   }
 }
 
@@ -1276,10 +1275,10 @@ async function loadWebhooks() {
   }
   tbody.innerHTML = hooks.map(h => `
     <tr>
-      <td><strong>${escapeHtml(h.name)}</strong><div style="font-size: 11px; color: #888; word-break: break-all;">${escapeHtml(h.url)}</div></td>
+      <td><strong>${escapeHtml(h.name)}</strong><div class="muted" style="font-size: 11px; word-break: break-all;">${escapeHtml(h.url)}</div></td>
       <td>${h.events.map(e => escapeHtml(WEBHOOK_EVENT_LABELS[e] || e)).join(', ')}</td>
       <td>${[h.usernameFilter ? 'user ' + escapeHtml(h.usernameFilter) : '', h.pathPrefix ? 'under ' + escapeHtml(h.pathPrefix) : ''].filter(Boolean).join(', ') || 'all'}</td>
-      <td>${h.lastStatus ? `${escapeHtml(h.lastStatus)}<div style="font-size: 11px; color: #888;">${new Date(h.lastDeliveredAt).toLocaleString()}</div>` : '—'}</td>
+      <td>${h.lastStatus ? `${escapeHtml(h.lastStatus)}<div class="muted" style="font-size: 11px;">${new Date(h.lastDeliveredAt).toLocaleString()}</div>` : '—'}</td>
       <td><input type="checkbox" ${h.enabled ? 'checked' : ''} onchange="toggleWebhook(${Number(h.id)}, this.checked)"></td>
       <td>
         <button class="btn" onclick="testWebhook(${Number(h.id)})">Test</button>
@@ -1311,7 +1310,7 @@ async function loadEmailSettings() {
   f.namedItem('batchSeconds').value = String(s.batchSeconds);
   const last = document.getElementById('emailLastResult');
   last.textContent = s.lastResult ? `Last email: ${s.lastResult}` : '';
-  last.style.color = s.lastResult && s.lastResult.startsWith('failed') ? '#c62828' : '#666';
+  last.style.color = s.lastResult && s.lastResult.startsWith('failed') ? 'var(--danger)' : 'var(--muted)';
 }
 
 function readEmailForm() {
@@ -1351,14 +1350,14 @@ async function testEmail() {
   const btn = document.getElementById('emailTestBtn');
   btn.disabled = true;
   out.textContent = 'Sending…';
-  out.style.color = '#666';
+  out.style.color = 'var(--muted)';
   try {
     await ipcRenderer.invoke('test-email', readEmailForm());
     out.textContent = '✓ Sent. Check the inbox.';
-    out.style.color = '#2e7d32';
+    out.style.color = 'var(--ok)';
   } catch (err) {
     out.textContent = `✗ ${err.message}`;
-    out.style.color = '#c62828';
+    out.style.color = 'var(--danger)';
   } finally {
     btn.disabled = false;
   }
@@ -1442,7 +1441,7 @@ async function loadStorage() {
       <td><strong>${escapeHtml(c.name)}</strong></td>
       <td>${escapeHtml(STORAGE_TYPE_LABELS[c.type] || c.type)}</td>
       <td style="word-break: break-all;">${escapeHtml(storageLocation(c))}</td>
-      <td>${c.usedBy && c.usedBy.length ? c.usedBy.map(escapeHtml).join('<br>') : '<span style="color: #888;">not used</span>'}</td>
+      <td>${c.usedBy && c.usedBy.length ? c.usedBy.map(escapeHtml).join('<br>') : '<span class="muted">not used</span>'}</td>
       <td style="white-space: nowrap;">
         <button class="btn" onclick="testStorage(${Number(c.id)})">Test</button>
         <button class="btn" onclick="showStorageModal(${Number(c.id)})">Edit</button>
@@ -1499,15 +1498,15 @@ function storageFormData() {
 
 async function testStorageForm() {
   const out = document.getElementById('storageTestResult');
-  out.style.color = '#666';
+  out.style.color = 'var(--muted)';
   out.textContent = 'Testing…';
   const { id, input } = storageFormData();
   try {
     const result = await ipcRenderer.invoke('test-storage-connection', input, id);
-    out.style.color = result.ok ? '#28a745' : '#dc3545';
+    out.style.color = result.ok ? 'var(--ok)' : 'var(--danger)';
     out.textContent = result.ok ? `✓ ${result.message}` : `✗ ${result.message}`;
   } catch (err) {
-    out.style.color = '#dc3545';
+    out.style.color = 'var(--danger)';
     out.textContent = `✗ ${err.message}`;
   }
 }
@@ -1542,7 +1541,7 @@ document.getElementById('storageForm').addEventListener('submit', async (e) => {
     loadStorage();
   } catch (err) {
     const out = document.getElementById('storageTestResult');
-    out.style.color = '#dc3545';
+    out.style.color = 'var(--danger)';
     out.textContent = `✗ ${err.message}`;
   }
 });
@@ -1680,7 +1679,7 @@ function formatRate(bytesPerSecond) {
 function renderSessionTransfers(session) {
   const totals = `↑ ${formatBytes(session.uploadedBytes || 0)} ↓ ${formatBytes(session.downloadedBytes || 0)}`;
   const live = (session.transfers || []).map(t =>
-    `<div class="live-transfer" style="font-size: 12px; color: #2980b9;">${t.direction === 'upload' ? '⬆' : '⬇'} ${escapeHtml(t.path)} — ${formatBytes(t.bytes)} at ${formatRate(t.bytesPerSecond)}</div>`
+    `<div class="live-transfer">${t.direction === 'upload' ? '↑' : '↓'} ${escapeHtml(t.path)} — ${formatBytes(t.bytes)} at ${formatRate(t.bytesPerSecond)}</div>`
   ).join('');
   return totals + live;
 }
@@ -1689,9 +1688,9 @@ function renderLiveTransfers(sessions) {
   const rows = [];
   for (const session of sessions) {
     for (const t of session.transfers || []) {
-      rows.push(`<div class="live-transfer" style="padding: 6px 0; border-bottom: 1px solid #eee;">
-        ${t.direction === 'upload' ? '⬆️' : '⬇️'} <strong>${escapeHtml(session.username)}</strong> ${escapeHtml(t.path)}
-        <span style="color: #666;">— ${formatBytes(t.bytes)} at ${formatRate(t.bytesPerSecond)} (${escapeHtml(session.protocol)})</span>
+      rows.push(`<div class="live-transfer">
+        ${t.direction === 'upload' ? '↑' : '↓'} <strong>${escapeHtml(session.username)}</strong> ${escapeHtml(t.path)}
+        <span class="muted">— ${formatBytes(t.bytes)} at ${formatRate(t.bytesPerSecond)} (${escapeHtml(session.protocol)})</span>
       </div>`);
     }
   }
@@ -1722,7 +1721,7 @@ async function loadUsers() {
   const tbody = document.querySelector('#users-table tbody');
   tbody.innerHTML = users.map(user => `
     <tr>
-      <td>${escapeHtml(user.username)}${user.portalEnabled ? ' <span title="Web file portal enabled">🌐</span>' : ''}${user.allowedIps ? ` <span title="${escapeHtml('Only from: ' + user.allowedIps)}">📍</span>` : ''}</td>
+      <td>${escapeHtml(user.username)}${user.portalEnabled ? ' <span class="tag" title="Can use the web file portal">Web files</span>' : ''}${user.allowedIps ? ` <span class="tag" title="${escapeHtml('Only from: ' + user.allowedIps)}">IP limited</span>` : ''}</td>
       <td>${user.passwordEnabled ? '✓' : '✗'}</td>
       <td>${user.publicKey ? '✓' : '✗'}</td>
       <td>${user.guiEnabled ? (user.guiRole === 'viewer' ? '✓ read-only' : '✓') : '✗'}</td>
@@ -1916,13 +1915,13 @@ async function editUser(username) {
     const permission = await ipcRenderer.invoke('get-permission', user.id, listener.id);
     
     listenersHtml += `
-      <div class="card" style="margin-bottom: 15px; background: ${isSubscribed ? '#f8f9fa' : '#fff'};">
+      <div class="access-listener${isSubscribed ? ' on' : ''}">
         <div class="checkbox-group" style="margin-bottom: 10px;">
           <input type="checkbox" id="listener-${listener.id}" value="${listener.id}" ${isSubscribed ? 'checked' : ''} onchange="toggleListenerPermissions(${listener.id})">
-          <label for="listener-${listener.id}" style="font-weight: 600; font-size: 16px;">${escapeHtml(listener.name)} (${escapeHtml(listener.protocol)}:${escapeHtml(listener.port)})</label>
+          <label for="listener-${listener.id}" style="font-weight: 600;">${escapeHtml(listener.name)} (${escapeHtml(listener.protocol)}:${escapeHtml(listener.port)})</label>
         </div>
         <div id="permissions-${listener.id}" style="display: ${isSubscribed ? 'block' : 'none'}; margin-left: 25px;">
-          <div style="font-weight: 500; margin-bottom: 8px; color: #555;">Permissions:</div>
+          <div class="muted" style="font-weight: 500; margin-bottom: 8px;">Permissions:</div>
           <div class="permissions-grid">
             <div class="checkbox-group">
               <input type="checkbox" id="perm-${listener.id}-canRead" ${permission?.canRead !== false ? 'checked' : ''}>
@@ -1958,9 +1957,9 @@ async function editUser(username) {
             </div>
           </div>
           <div style="margin-top: 10px;">
-            <button type="button" class="btn" style="background: #95a5a6; color: white; font-size: 12px;" onclick="setAllPermissions(${listener.id}, true)">Select All</button>
-            <button type="button" class="btn" style="background: #7f8c8d; color: white; font-size: 12px;" onclick="setAllPermissions(${listener.id}, false)">Clear All</button>
-            <button type="button" class="btn" style="background: #3498db; color: white; font-size: 12px;" onclick="setReadOnlyPermissions(${listener.id})">Read Only</button>
+            <button type="button" class="btn btn-small" onclick="setAllPermissions(${listener.id}, true)">Select All</button>
+            <button type="button" class="btn btn-small" onclick="setAllPermissions(${listener.id}, false)">Clear All</button>
+            <button type="button" class="btn btn-small" onclick="setReadOnlyPermissions(${listener.id})">Read Only</button>
           </div>
         </div>
       </div>
@@ -1972,6 +1971,7 @@ async function editUser(username) {
   // Display virtual paths
   renderVirtualPaths();
   
+  selectTab(document.getElementById('userTab-signin'));
   showModal('editUserModal');
 }
 
@@ -1979,6 +1979,7 @@ function toggleListenerPermissions(listenerId) {
   const checkbox = document.getElementById(`listener-${listenerId}`);
   const permissionsDiv = document.getElementById(`permissions-${listenerId}`);
   permissionsDiv.style.display = checkbox.checked ? 'block' : 'none';
+  permissionsDiv.parentElement.classList.toggle('on', checkbox.checked);
 }
 
 function setAllPermissions(listenerId, value) {
@@ -2000,7 +2001,7 @@ function renderVirtualPaths() {
     <div class="virtual-path-item">
       <div>
         <strong>${escapeHtml(vp.virtualPath)}</strong> → ${escapeHtml(describeLocalPath(vp.localPath))}
-        <div style="font-size: 0.85em; color: #666; margin-top: 5px;">
+        <div class="muted" style="font-size: 0.85em; margin-top: 5px;">
           Permissions: ${[
             vp.canRead ? 'Read' : null,
             vp.canWrite ? 'Write' : null,
@@ -2143,9 +2144,11 @@ function drawActivityChart() {
   const chartWidth = width - padding * 2;
   const chartHeight = height - padding * 2;
   
-  // Clear canvas
-  ctx.fillStyle = '#1a1a1a';
-  ctx.fillRect(0, 0, width, height);
+  ctx.clearRect(0, 0, width, height);
+  const theme = getComputedStyle(document.documentElement);
+  const color = (name, fallback) => theme.getPropertyValue(name).trim() || fallback;
+  const okColor = color('--ok', '#1f8a4c');
+  const errorColor = color('--danger', '#c93a3a');
   
   // Find max value for scaling
   let maxValue = 10; // Minimum scale
@@ -2161,7 +2164,7 @@ function drawActivityChart() {
   }
   
   // Draw grid lines
-  ctx.strokeStyle = '#333';
+  ctx.strokeStyle = color('--border', '#e2e5ec');
   ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
     const y = padding + (chartHeight / 4) * i;
@@ -2199,8 +2202,10 @@ function drawActivityChart() {
     ctx.lineTo(x, y);
   }
   ctx.closePath();
-  ctx.fillStyle = 'rgba(231, 76, 60, 0.4)';
+  ctx.globalAlpha = 0.25;
+  ctx.fillStyle = errorColor;
   ctx.fill();
+  ctx.globalAlpha = 1;
   
   // Draw error line
   ctx.beginPath();
@@ -2217,7 +2222,7 @@ function drawActivityChart() {
       ctx.lineTo(x, y);
     }
   });
-  ctx.strokeStyle = '#e74c3c';
+  ctx.strokeStyle = errorColor;
   ctx.lineWidth = 2;
   ctx.stroke();
   
@@ -2239,8 +2244,10 @@ function drawActivityChart() {
   ctx.lineTo(padding + chartWidth, padding + chartHeight);
   ctx.lineTo(padding, padding + chartHeight);
   ctx.closePath();
-  ctx.fillStyle = 'rgba(39, 174, 96, 0.4)';
+  ctx.globalAlpha = 0.25;
+  ctx.fillStyle = okColor;
   ctx.fill();
+  ctx.globalAlpha = 1;
   
   // Draw success line
   ctx.beginPath();
@@ -2255,7 +2262,7 @@ function drawActivityChart() {
       ctx.lineTo(x, y);
     }
   });
-  ctx.strokeStyle = '#27ae60';
+  ctx.strokeStyle = okColor;
   ctx.lineWidth = 2;
   ctx.stroke();
 }
@@ -2396,7 +2403,7 @@ function displayActivities(elementId, activities) {
     }
     
     const size = a.bytes ? ` (${formatBytes(a.bytes)})` : '';
-    const sum = a.checksum ? ` <span title="SHA-256 ${escapeHtml(a.checksum)}" style="color: #888;">sha256:${escapeHtml(a.checksum.slice(0, 12))}…</span>` : '';
+    const sum = a.checksum ? ` <span title="SHA-256 ${escapeHtml(a.checksum)}" class="muted">sha256:${escapeHtml(a.checksum.slice(0, 12))}…</span>` : '';
     return `<div class="activity-item ${cssClass}" data-success="${a.success ? '1' : '0'}">[${timestamp}] [${escapeHtml(listenerName)}] ${escapeHtml(a.username)}: ${escapeHtml(a.action)} ${escapeHtml(a.path)}${size}${sum}</div>`;
   }).join('');
   
@@ -2488,12 +2495,110 @@ async function cleanupOldLogsNow() {
 }
 
 // Modals
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
+/** What had the focus before each open dialog, to go back to it afterwards. */
+const modalOpeners = new Map();
+
+/** The parts of a dialog the keyboard can reach right now (not disabled, not on a hidden tab). */
+function focusableIn(root) {
+  return Array.from(root.querySelectorAll(FOCUSABLE)).filter(el =>
+    !el.disabled && el.type !== 'hidden' && el.tabIndex >= 0 && !el.closest('[hidden]') && el.getClientRects().length > 0);
+}
+
 function showModal(modalId) {
-  document.getElementById(modalId).classList.add('active');
+  const modal = document.getElementById(modalId);
+  if (!modal.classList.contains('active')) modalOpeners.set(modalId, document.activeElement);
+  modal.classList.add('active');
+  const items = focusableIn(modal);
+  const first = items.find(el => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) || items[0];
+  if (first) first.focus();
 }
 
 function closeModal(modalId) {
   document.getElementById(modalId).classList.remove('active');
+  const opener = modalOpeners.get(modalId);
+  modalOpeners.delete(modalId);
+  if (opener && opener.isConnected && opener.focus) opener.focus();
+}
+
+/** Dialogs announce themselves to screen readers, keep the Tab key inside, and close with Escape. */
+function setUpModals() {
+  document.querySelectorAll('.modal').forEach(modal => {
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    const heading = modal.querySelector('.modal-header h2');
+    if (heading) {
+      if (!heading.id) heading.id = `${modal.id}-title`;
+      modal.setAttribute('aria-labelledby', heading.id);
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' && e.key !== 'Tab') return;
+    const open = Array.from(document.querySelectorAll('.modal.active')).pop(); // the topmost one
+    if (!open) return;
+    if (e.key === 'Escape') {
+      // skipping the first-run wizard is remembered, so that takes a click
+      if (open.id !== 'setupWizard') closeModal(open.id);
+      return;
+    }
+    const items = focusableIn(open);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const inside = open.contains(document.activeElement);
+    if (e.shiftKey ? (!inside || document.activeElement === first) : (!inside || document.activeElement === last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  });
+  // A field the browser wants corrected must be visible: open its tab, or the fold it is in.
+  document.addEventListener('invalid', (e) => {
+    const field = /** @type {HTMLElement} */ (e.target);
+    const panel = /** @type {HTMLElement} */ (field.closest('[role="tabpanel"]'));
+    if (panel && panel.hidden && !panel.parentElement.querySelector('[role="tabpanel"]:not([hidden]) :invalid')) {
+      selectTab(document.getElementById(panel.getAttribute('aria-labelledby')));
+    }
+    const fold = field.closest('details');
+    if (fold) fold.open = true;
+  }, true);
+}
+
+/** Show one tab of a form and hide the others. */
+function selectTab(tab) {
+  tab.closest('[role="tablist"]').querySelectorAll('[role="tab"]').forEach(t => {
+    const selected = t === tab;
+    t.setAttribute('aria-selected', String(selected));
+    t.tabIndex = selected ? 0 : -1;
+    document.getElementById(t.getAttribute('aria-controls')).hidden = !selected;
+  });
+}
+
+/** Tabs open on a click, or with the arrow keys. */
+function setUpTabs(rootId) {
+  const tabs = /** @type {HTMLElement[]} */ (Array.from(document.querySelectorAll(`#${rootId} [role="tab"]`)));
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => selectTab(tab));
+    tab.addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
+      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      const next = tabs[(to + tabs.length) % tabs.length];
+      selectTab(next);
+      next.focus();
+    });
+  });
+}
+
+/** Tie each label to the field next to it, for screen readers and so a click on it reaches the field. */
+function linkFormLabels(root) {
+  let n = 0;
+  root.querySelectorAll('.form-group > label').forEach(label => {
+    if (label.htmlFor || label.querySelector('input, select, textarea')) return;
+    const fields = label.parentElement.querySelectorAll('input:not([type="hidden"]), select, textarea');
+    if (fields.length !== 1) return;
+    if (!fields[0].id) fields[0].id = `field-${++n}`;
+    label.htmlFor = fields[0].id;
+  });
 }
 
 function showAddListenerModal() {
@@ -2806,7 +2911,7 @@ async function browsePath(path) {
 
 function renderBreadcrumb(path) {
   const parts = path.split('/').filter(p => p);
-  let html = `<span class="breadcrumb-item" onclick="browsePath(${jsArg('/')})">🏠 Root</span>`;
+  let html = `<span class="breadcrumb-item" onclick="browsePath(${jsArg('/')})">Root</span>`;
   
   let currentPath = '';
   for (const part of parts) {
@@ -2827,7 +2932,9 @@ function renderFileList(files) {
   
   const html = files.map(file => {
     const isDirectory = file.type === 'directory' || file.isDirectory;
-    const icon = isDirectory ? '📁' : '📄';
+    const icon = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${isDirectory
+      ? 'M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z'
+      : 'M6 3h8l5 5v13H6zM14 3v5h5'}"/></svg>`;
     const size = isDirectory ? '' : formatBytes(file.size);
     const date = new Date(file.modified || file.mtime).toLocaleString();
     
