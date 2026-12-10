@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (v1.16.0)
+
+### Added
+- File portal: select several files and folders to download as one ZIP or delete together; a
+  folder downloads as a ZIP from its own row.
+- File portal: search the folder you are in and everything below it.
+- File portal: click a picture, video, audio or text file to see it in the page (a PDF opens in a new
+  tab). HTML and scripts are shown as text, never run. Each ZIP file entry and preview is recorded in
+  the activity log as a download, and follows the same permissions and speed limits.
+
+### Changed
+- File portal: file type icons, and a layout that fits phones.
+
+### Fixed
+- A file portal download that broke off half-way is cut off cleanly, so the browser reports it as failed.
+
 ## v1.15.2 — 2026-12-10
 
 ### Security

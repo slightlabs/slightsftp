@@ -11,7 +11,7 @@ import { pipelineStages } from './stream-pipeline';
 import express, { Request, Response, NextFunction } from 'express';
 import { DatabaseManager } from './database';
 import { Session, SessionStore, endSignIns, newSessionToken } from './sessions';
-import { resolveUserPath, ResolvedUserPath, statListedEntry, virtualFolderChildren } from './path-utils';
+import { resolveUserPath, ResolvedUserPath } from './path-utils';
 import './express-types';
 import { vpAllows } from './access-policy';
 import { requiresPasswordChange, validateNewPassword, timingDummyHash, verifyPasswordHashAsync } from './password';
@@ -28,6 +28,7 @@ import { isDirectoryUser, verifyUserPassword } from './credentials';
 import { deleteFileAsync, purgeItem, restoreItem } from './recycle-bin';
 import { checksumsEnabled } from './checksum';
 import { cloudPath, cloudTarget, isCloudPath, parentKey, parseCloudPath, receiveCloudFile, sendCloudFile } from './cloud-storage';
+import { HttpError, UserFiles, ZipDownloads, searchFiles, sendPreview, sendZip } from './portal-files';
 import { errorMessage, errorCode } from './service-errors';
 
 export const PORTAL_COOKIE = 'portalSession';
@@ -42,10 +43,6 @@ export interface PortalOptions {
   /** record an activity entry (and push it to admin GUIs) */
   logActivity: (username: string, action: string, filePath: string, success: boolean, extra?: { bytes?: number; checksum?: string }) => void;
   secureCookies: () => boolean;
-}
-
-class HttpError extends Error {
-  constructor(public status: number, message: string) { super(message); }
 }
 
 /**
@@ -121,7 +118,11 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     try {
       await fn(req, res);
     } catch (err) {
-      if (err instanceof HttpError) {
+      if (res.headersSent || res.destroyed) {
+        // a download that broke off half-way: cut the connection, so the browser sees it failed
+        if (errorCode(err) !== 'ERR_STREAM_PREMATURE_CLOSE') logger.warn('Portal download broken off:', errorMessage(err));
+        res.destroy();
+      } else if (err instanceof HttpError) {
         res.status(err.status).json({ error: errorMessage(err) });
       } else if (errorCode(err) === 'ENOENT') {
         res.status(404).json({ error: 'Not found' });
@@ -250,40 +251,59 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   router.get('/list', handle(async (req, res) => {
     const user: User = req.portalUser!;
     const virtual = normalizeVirtual(req.query.path);
-    const vps = db.getEffectiveVirtualPaths(user.id!);
-
-    // Folders that only lead to mappings: users without a "/" mapping see their
-    // mapped folders as the top level ("/photos" for a mapping at /photos/2024, too)
-    const children = virtualFolderChildren(vps, virtual);
-    if (children) {
-      res.json({ path: virtual, permissions: permissionsAt(user, virtual), files: children.map(name => ({ name, type: 'directory', size: 0, modified: null })) });
-      return;
-    }
-
-    const target = resolveFor(user, virtual, 'canList');
-    const cloud = cloudTarget(db, target.localPath);
-    if (cloud) {
-      const entries = await cloud.backend.list(cloud.key);
-      const files = entries
-        .map(e => ({ name: e.name, type: e.isDir ? 'directory' : 'file', size: e.isDir ? 0 : e.size, modified: e.isDir ? null : e.mtime }))
-        .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
-      options.logActivity(user.username, 'PORTAL_LIST', virtual, true);
-      res.json({ path: virtual, permissions: permissionsAt(user, virtual), files });
-      return;
-    }
-    const stat = await fs.promises.stat(target.localPath);
-    if (!stat.isDirectory()) throw new HttpError(400, 'Not a folder');
-    const names = await fs.promises.readdir(target.localPath);
-    const files = [];
-    const root = path.resolve(target.virtualPath.localPath);
-    for (const name of names) {
-      // vanished entries and links that lead out of the mapped folder are left out
-      const st = await statListedEntry(root, path.join(target.localPath, name));
-      if (st) files.push({ name, type: st.isDirectory() ? 'directory' : 'file', size: st.isDirectory() ? 0 : st.size, modified: st.mtime });
-    }
-    files.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
+    const files = await new UserFiles(db, user).list(virtual);
     options.logActivity(user.username, 'PORTAL_LIST', virtual, true);
     res.json({ path: virtual, permissions: permissionsAt(user, virtual), files });
+  }));
+
+  router.get('/search', handle(async (req, res) => {
+    const user: User = req.portalUser!;
+    const virtual = normalizeVirtual(req.query.path);
+    const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 200) : '';
+    if (!query) throw new HttpError(400, 'Type something to search for');
+    const { results, truncated } = await searchFiles(new UserFiles(db, user), virtual, query, () => res.destroyed);
+    const inFolder = virtual === '/' ? '/' : virtual + '/';
+    options.logActivity(user.username, 'PORTAL_SEARCH', virtual, true);
+    res.json({
+      path: virtual,
+      truncated,
+      // each result may be in a folder with other permissions
+      files: results.map(({ virtual: found, ...file }) => ({ ...file, name: found.slice(inFolder.length), permissions: permissionsAt(user, path.posix.dirname(found)) })),
+    });
+  }));
+
+  // ── several files as one ZIP ────────────────────────────────────────────
+  const zips = new ZipDownloads();
+
+  router.post('/zip', handle(async (req, res) => {
+    const user: User = req.portalUser!;
+    res.status(201).json(await zips.prepare(new UserFiles(db, user), user.username, normalizeVirtual(req.body?.path), req.body?.names, normalizeVirtual));
+  }));
+
+  router.get('/zip/:id', handle(async (req, res) => {
+    const user: User = req.portalUser!;
+    const pending = zips.take(user.username, String(req.params.id));
+    if (!pending) throw new HttpError(404, 'This download has expired. Start it again from your files.');
+    await sendZip(res, new UserFiles(db, user), pending, getLimiter(db, user, 'download'),
+      virtual => options.logActivity(user.username, 'PORTAL_DOWNLOAD', virtual, true));
+  }));
+
+  // A video is fetched in many pieces: one log entry per file every ten minutes is enough,
+  // but reading any piece of a file leaves at least one
+  const previewed = new Map<string, number>();
+  const logPreview = (username: string, virtual: string, partial: boolean) => {
+    const key = `${username}\0${virtual}`;
+    if (partial && Date.now() - (previewed.get(key) ?? 0) < 600_000) return;
+    if (previewed.size > 5000) previewed.clear();
+    previewed.set(key, Date.now());
+    options.logActivity(username, 'PORTAL_DOWNLOAD', virtual, true);
+  };
+
+  router.get('/preview', handle(async (req, res) => {
+    const user: User = req.portalUser!;
+    const virtual = normalizeVirtual(req.query.path);
+    await sendPreview(req, res, db, new UserFiles(db, user), virtual, getLimiter(db, user, 'download'),
+      () => logPreview(user.username, virtual, !!req.headers.range));
   }));
 
   router.get('/download', handle(async (req, res) => {

@@ -215,6 +215,103 @@ test('the Size and Modified columns line up for files and folders', async () => 
   }
 });
 
+test('searches this folder and the ones below, and clears again', async () => {
+  await page.fill('#search', 'INNER');
+  await expect(row('inner.txt')).toBeVisible();
+  await expect(row('inner.txt')).toContainText('in docs/sub');
+  await expect(row('welcome.txt')).toHaveCount(0);
+  await page.fill('#search', 'no-such-name');
+  await expect(page.locator('#rows')).toContainText('Nothing here is called “no-such-name”');
+  await page.fill('#search', '');
+  await expect(row('welcome.txt')).toBeVisible();
+});
+
+test('a file found by searching is renamed and deleted where it is', async () => {
+  fs.writeFileSync(path.join(home, 'docs', 'sub', 'found-me.txt'), 'x');
+  await page.fill('#search', 'found');
+  page.once('dialog', d => d.accept('found-you.txt'));
+  await row('found-me.txt').getByRole('button', { name: 'Rename' }).click();
+  await expect(row('found-you.txt')).toBeVisible(); // still the search results
+  expect(fs.existsSync(path.join(home, 'docs', 'sub', 'found-you.txt'))).toBe(true);
+  page.once('dialog', d => d.accept());
+  await row('found-you.txt').getByRole('button', { name: 'Delete' }).click();
+  await expect(row('found-you.txt')).toHaveCount(0);
+  expect(fs.existsSync(path.join(home, 'docs', 'sub', 'found-you.txt'))).toBe(false);
+  await page.fill('#search', '');
+  await expect(row('welcome.txt')).toBeVisible();
+});
+
+const zipNames = (file: string) => {
+  const zip = fs.readFileSync(file).toString('latin1');
+  return [...zip.matchAll(/PK\x01\x02[\s\S]{42}/g)].map(m => {
+    const at = m.index! + 46;
+    return zip.slice(at, at + zip.charCodeAt(m.index! + 28) + zip.charCodeAt(m.index! + 29) * 256);
+  }).sort();
+};
+
+test('selects several files and downloads them as a ZIP', async () => {
+  await expect(page.locator('#selection')).toBeHidden();
+  await row('welcome.txt').getByRole('checkbox').check();
+  await row('docs').getByRole('checkbox').check();
+  await expect(page.locator('#selectionCount')).toHaveText('2 selected');
+  const pending = page.waitForEvent('download');
+  await page.click('#zipBtn');
+  const download = await pending;
+  expect(download.suggestedFilename()).toBe('files.zip');
+  expect(zipNames((await download.path())!)).toEqual(expect.arrayContaining(['welcome.txt', 'docs/invoice.pdf', 'docs/sub/inner.txt']));
+  await page.click('#clearSelectionBtn');
+  await expect(page.locator('#selection')).toBeHidden();
+  await expect(row('welcome.txt').getByRole('checkbox')).not.toBeChecked();
+});
+
+test('a folder downloads as a ZIP from its own row', async () => {
+  const pending = page.waitForEvent('download');
+  await row('docs').getByRole('button', { name: 'Download' }).click();
+  const download = await pending;
+  expect(download.suggestedFilename()).toBe('docs.zip');
+  expect(zipNames((await download.path())!)).toContain('docs/sub/inner.txt');
+});
+
+test('selects everything, and deletes several at once', async () => {
+  fs.mkdirSync(path.join(home, 'tidy'));
+  for (const f of ['a.txt', 'b.txt']) fs.writeFileSync(path.join(home, 'tidy', f), f);
+  await page.reload();
+  await row('tidy').locator('.name button').click();
+  await expect(row('b.txt')).toBeVisible();
+  await page.locator('#selectAll').check();
+  await expect(page.locator('#selectionCount')).toHaveText('2 selected');
+  page.once('dialog', d => { expect(d.message()).toContain('2 items'); void d.accept(); });
+  await page.click('#deleteSelectedBtn');
+  await expect(page.locator('#rows')).toContainText('This folder is empty');
+  expect(fs.readdirSync(path.join(home, 'tidy')).filter(f => f.endsWith('.txt'))).toEqual([]);
+  await page.locator('#crumbs button', { hasText: 'My files' }).click();
+  page.once('dialog', d => d.accept());
+  await row('tidy').getByRole('button', { name: 'Delete' }).click();
+  await expect(row('tidy')).toHaveCount(0);
+});
+
+test('previews text and images; other files download', async () => {
+  fs.writeFileSync(path.join(home, 'note.html'), '<b onclick="x">markup stays text</b>');
+  fs.writeFileSync(path.join(home, 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+  fs.writeFileSync(path.join(home, 'data.bin'), 'binary');
+  await page.reload();
+  await row('note.html').locator('.name button').click();
+  await expect(page.locator('#previewBody pre')).toHaveText('<b onclick="x">markup stays text</b>');
+  await page.click('#previewClose');
+
+  await row('dot.png').locator('.name button').click();
+  await expect.poll(() => page.locator('#previewBody img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#previewDialog')).toBeHidden();
+
+  const pending = page.waitForEvent('download');
+  await row('data.bin').locator('.name button').click();
+  expect((await pending).suggestedFilename()).toBe('data.bin');
+  for (const f of ['note.html', 'dot.png', 'data.bin']) fs.rmSync(path.join(home, f));
+  await page.reload();
+  await expect(row('welcome.txt')).toBeVisible();
+});
+
 test('a user whose folder is mapped deeper sees the folders leading to it', async ({ browser }) => {
   const context = await browser.newContext({ baseURL: page.url().replace(/\/files.*$/, '') });
   const other = await context.newPage();
