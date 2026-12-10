@@ -11,6 +11,7 @@ jobs:
     name: Test (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         node-version: [22, 24]
 
@@ -65,7 +66,8 @@ jobs:
         run: npx -y -p typescript@7.0.2 tsc --noEmit
 
       - name: Run tests
-        run: npm test -- --runInBand --forceExit
+        # (the second reporter marks a failing test on the run page)
+        run: npm test -- --runInBand --forceExit --reporters=default --reporters=github-actions
 
   e2e:
     name: GUI end-to-end (browser + Electron)
