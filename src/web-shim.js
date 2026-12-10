@@ -58,6 +58,8 @@ const desktopOnly = async () => { throw new Error('Manage the Windows service fr
 // Electron IPC channel → REST call
 const channelMap = {
   // ── sign-in ──
+  // desktop only: the server never sends the generated password to a browser
+  'get-initial-password': async () => null,
   'authenticate-user': async (username, password, totp) => {
     const response = await fetch('/api/login', {
       method: 'POST',

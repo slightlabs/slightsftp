@@ -6,7 +6,7 @@ import { getServerCertificate } from './tls';
 import { WebhookDispatcher } from './webhooks';
 import { SyslogForwarder } from './syslog';
 import { purgeExpired } from './recycle-bin';
-import { seedDefaultAdmin } from './default-admin';
+import { initialPasswordFile, readInitialPassword, seedDefaultAdmin } from './default-admin';
 import { createShutdown, installProcessHandlers, shutdownGraceMs } from './lifecycle';
 import { BackupScheduler } from './backup-schedule';
 import { CONTROL_PIPE_ENV, listenForStop, requestStop } from './control-pipe';
@@ -48,7 +48,12 @@ function startServer(): void {
     
       // Fresh install only: create the default admin (a password change is forced on first sign-in)
       if (seedDefaultAdmin(db) !== null) {
-        logger.info('👤 Created default admin user (username: admin, password: admin123 — change it on first sign-in)');
+        logger.info('👤 Created the admin user');
+      }
+      // console only: the password must not end up in the log files or syslog
+      const initialPassword = readInitialPassword(db);
+      if (initialPassword) {
+        console.log(`\n🔑 First sign-in:  username: admin   password: ${initialPassword}\n   (also in ${initialPasswordFile(db)} until you choose a new password)\n`);
       }
 
       // Keep the activity log within its retention period (also daily while running)
@@ -69,7 +74,7 @@ function startServer(): void {
   
       if (listeners.length === 0) {
         logger.warn('⚠️  No listeners configured in database');
-        logger.info('💡 The test database should auto-create listeners on first run');
+        logger.info('💡 Sign in to the web GUI: the setup wizard creates one');
       }
   
       // Start all enabled listeners

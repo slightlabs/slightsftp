@@ -329,10 +329,14 @@
             <div class="config-section">
                 <h2>Default Configuration</h2>
                 <div class="warning-box">
-                    <h3>Default Credentials</h3>
+                    <h3>First sign-in</h3>
                     <p><strong>Username:</strong> admin</p>
-                    <p><strong>Password:</strong> admin123</p>
-                    <p class="warning">⚠️ You must choose a new password the first time you sign in with the default one.</p>
+                    <p><strong>Password:</strong> generated on the first start. The desktop app fills it in; a headless server prints it to
+                        the console (<code>docker logs slightsftp</code>). It is also in <code>initial-admin-password.txt</code> next to
+                        config.db until you choose your own, which you are asked to do when you sign in.</p>
+                    <p>To choose it in advance, set <code>SLIGHTSFTP_ADMIN_PASSWORD</code> (at least 8 characters) before the first start.</p>
+                    <p>Installed before 1.15.2 and never signed in? The password is <code>admin123</code>. It works in the web GUI and the
+                        desktop app, where you must change it, but not over SFTP, FTP or WebDAV.</p>
                 </div>
             </div>
         </div>

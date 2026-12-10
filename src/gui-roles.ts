@@ -41,7 +41,7 @@ export function viewerMayCallApi(method: string, path: string): boolean {
 
 /** Desktop IPC channels usable before signing in. */
 export const PRE_LOGIN_CHANNELS: ReadonlySet<string> = new Set([
-  'authenticate-user', 'set-first-login-password', 'get-authenticated-user', 'logout',
+  'authenticate-user', 'get-initial-password', 'set-first-login-password', 'get-authenticated-user', 'logout',
 ]);
 
 /** Desktop IPC channels a read-only user may use (besides get-*). */

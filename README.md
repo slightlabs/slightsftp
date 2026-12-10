@@ -17,8 +17,8 @@ or Linux · [Docker](#docker) · [Website](https://slightsftp.download/) ·
 
 ![A short tour: adding a user, putting them in a group, then signing in to the file portal](docs/images/demo.gif)
 
-**Try it in one command** (Docker), then open http://localhost:3000 and sign in as
-`admin` / `admin123`:
+**Try it in one command** (Docker), then open http://localhost:3000 and sign in as `admin` with the
+password shown by `docker logs slightsftp`:
 
 ```bash
 docker run -d --name slightsftp -p 3000:3000 -p 2222:2222 -v slightsftp-data:/data ghcr.io/slightlabs/slightsftp
@@ -86,9 +86,10 @@ docker run -d --name slightsftp \
   ghcr.io/slightlabs/slightsftp:latest
 ```
 
-Open https://localhost:3000, sign in as `admin` / `admin123` (you will be asked for a new
-password), create an SFTP listener on port 2222 and map users' virtual paths to folders
-under `/files`. Configuration, keys and the recycle bin are kept in the `/data` volume.
+Open https://localhost:3000, sign in as `admin` with the password shown by `docker logs slightsftp`
+(you will be asked for a new one), and share a folder under `/files` with the setup wizard. The server
+runs as user 1000, which needs write access to it: `sudo chown 1000:1000 /srv/files`. The image runs on
+Intel/AMD and 64-bit ARM (Raspberry Pi, ARM servers and NAS devices). Configuration, keys and the recycle bin are kept in the `/data` volume.
 For FTP, also publish port 2121 and the passive range `30000-30009`, and set
 `FTP_PASV_URL` to the server's public address. Behind a reverse proxy (nginx, Caddy,
 Traefik), set `TRUST_PROXY` to the proxy's address or range (e.g. `TRUST_PROXY=172.16.0.0/12`)
@@ -127,10 +128,13 @@ npm start            # desktop app
 npm run start:web    # headless server with the web admin GUI on :3000
 ```
 
-## Default Credentials
+## First sign-in
 
 - Username: `admin`
-- Password: `admin123` — you must choose a new password the first time you sign in
+- Password: generated on the first start; you choose your own when you sign in. The desktop app fills
+  it in, a headless server prints it to the console (`docker logs slightsftp`), and it is in
+  `initial-admin-password.txt` next to `config.db`. Set `SLIGHTSFTP_ADMIN_PASSWORD` before the first
+  start to choose it yourself.
 
 ## Configuration
 

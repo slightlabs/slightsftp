@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { DatabaseManager } from '../database';
 import { SqliteDatabase } from '../sqlite';
-import { DEFAULT_ADMIN_SEEDED, seedDefaultAdmin } from '../default-admin';
+import { DEFAULT_ADMIN_SEEDED, INITIAL_PASSWORD_FILE, readInitialPassword, seedDefaultAdmin } from '../default-admin';
 import { publicSettings, validateSetting } from '../settings-policy';
 
 jest.mock('../logger', () => ({
@@ -43,6 +43,47 @@ describe('default admin seeding', () => {
     expect(db.getSetting(DEFAULT_ADMIN_SEEDED)).toBe('true');
     db.deleteUser('boss');
     expect(seedDefaultAdmin(db)).toBeNull();
+  });
+
+  describe('the first password', () => {
+    let dir: string;
+    let onDisk: DatabaseManager;
+    beforeEach(async () => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slightsftp-initial-'));
+      onDisk = new DatabaseManager(path.join(dir, 'config.db'));
+      await onDisk.init();
+    });
+    afterEach(() => {
+      onDisk.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const file = () => path.join(dir, INITIAL_PASSWORD_FILE);
+
+    test('is random and kept in an owner-only file until it is changed', () => {
+      seedDefaultAdmin(onDisk, {});
+      const password = readInitialPassword(onDisk)!;
+      expect(password).toMatch(/^[A-Za-z0-9]{16}$/);
+      expect(onDisk.checkPassword('admin', password)).toBe(true);
+      expect(onDisk.checkPassword('admin', 'admin123')).toBe(false);
+      if (process.platform !== 'win32') expect(fs.statSync(file()).mode & 0o777).toBe(0o600);
+
+      onDisk.updateUser('admin', { password: 'My-0wn-Pass', mustChangePassword: false });
+      expect(readInitialPassword(onDisk)).toBeNull();
+      expect(fs.existsSync(file())).toBe(false);
+    });
+
+    test('can be chosen with SLIGHTSFTP_ADMIN_PASSWORD', () => {
+      seedDefaultAdmin(onDisk, { SLIGHTSFTP_ADMIN_PASSWORD: 'Ch0sen-by-me' });
+      expect(onDisk.checkPassword('admin', 'Ch0sen-by-me')).toBe(true);
+      expect(onDisk.getUser('admin')!.mustChangePassword).toBe(false);
+      expect(fs.existsSync(file())).toBe(false);
+    });
+
+    test.each(['admin123', 'short'])('SLIGHTSFTP_ADMIN_PASSWORD=%s is refused; a random one is used', bad => {
+      seedDefaultAdmin(onDisk, { SLIGHTSFTP_ADMIN_PASSWORD: bad });
+      expect(onDisk.checkPassword('admin', bad)).toBe(false);
+      expect(onDisk.checkPassword('admin', readInitialPassword(onDisk)!)).toBe(true);
+    });
   });
 });
 

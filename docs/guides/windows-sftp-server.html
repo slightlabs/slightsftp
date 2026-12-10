@@ -51,8 +51,7 @@
                 <ol>
                     <li><a href="#install">Install SLightSFTP</a></li>
                     <li><a href="#sign-in">Sign in and set the admin password</a></li>
-                    <li><a href="#listener">Create an SFTP listener</a></li>
-                    <li><a href="#user">Create a user and give them a folder</a></li>
+                    <li><a href="#share">Share your first folder</a></li>
                     <li><a href="#firewall">Allow the port in Windows Firewall</a></li>
                     <li><a href="#connect">Connect with WinSCP, FileZilla or OpenSSH</a></li>
                     <li><a href="#service">Keep it running as a Windows service</a></li>
@@ -67,61 +66,69 @@
             <code>Get-FileHash .\SLightSFTP-&lt;version&gt;-setup.msi</code> in PowerShell.</p>
 
             <h2 id="sign-in">2. Sign in and set the admin password</h2>
-            <p>Start SLightSFTP from the Start menu. Sign in as <code>admin</code> with the password <code>admin123</code>. You are asked to
-            choose a new password straight away. Pick a strong one, because this account controls the server.</p>
+            <p>Start SLightSFTP from the Start menu. The first sign-in is filled in for you: click <em>Sign In</em> and choose
+            your own password. Pick a strong one, because this account controls the server.</p>
+            <p class="guide-note">Versions before 1.15.2 do not fill it in: sign in as <code>admin</code> with the password
+            <code>admin123</code>.</p>
 
-            <h2 id="listener">3. Create an SFTP listener</h2>
-            <p>A <em>listener</em> is a port the server accepts connections on. Open <em>Listeners</em> and click <em>Add Listener</em>:</p>
+            <h2 id="share">3. Share your first folder</h2>
+            <p>A short wizard opens after you sign in. Fill in:</p>
             <ul>
-                <li><strong>Name:</strong> anything, for example <code>Office SFTP</code></li>
-                <li><strong>Protocol:</strong> SFTP</li>
-                <li><strong>Binding IP:</strong> <code>0.0.0.0</code> to accept connections on every network interface</li>
-                <li><strong>Port:</strong> <code>22</code> is the standard SFTP port. If something else already uses it (for example Windows'
-                    own OpenSSH server), use <code>2222</code>.</li>
+                <li><strong>Folder to share:</strong> click <em>Browse</em> and choose a folder on this computer, for example
+                    <code>D:\Shares\alice</code>. The user sees it as their root and cannot go above it.</li>
+                <li><strong>Username</strong> and <strong>password</strong> for the person you share with.</li>
+                <li><strong>Allow uploads, renames and deletes:</strong> untick it to let them only download.</li>
+                <li><strong>Also allow access from a web browser:</strong> lets them use the file portal as well as SFTP.</li>
             </ul>
-            <p>Click <em>Create Listener</em>. It starts at once, and its card shows the server's <strong>host key fingerprint</strong>.
-            Give it to your users so their SFTP client can confirm they reached the right server the first time they connect.</p>
-            <figure class="guide-shot"><a href="../images/listeners.png"><img src="../images/listeners.png" alt="The Listeners panel with an SFTP and an FTP listener" loading="lazy" width="1440" height="900"></a><figcaption>Listeners, each with its port, status and host key</figcaption></figure>
+            <p>Click <em>Share folder</em>. That is all: the SFTP server runs on port <code>2222</code>, and the wizard shows what to
+            send to the user, including the server's <strong>key fingerprint</strong>, with which they can confirm they reached the
+            right server the first time they connect.</p>
+            <p class="guide-note">Skipped the wizard, or adding more people? See <a href="#more">Add more users</a> below.</p>
 
-            <h2 id="user">4. Create a user and give them a folder</h2>
-            <p>Open <em>Users</em> and click <em>Add User</em>. Enter a username and a password, and click <em>Create User</em>.
-            Then click <em>Edit</em> next to the new user:</p>
-            <ol>
-                <li>Under <em>Subscribed Listeners &amp; Permissions</em>, tick your SFTP listener and the permissions they need
-                    (read, upload, delete and so on).</li>
-                <li>Under <em>Virtual Paths</em>, click <em>Add Virtual Path</em>. Enter <code>/</code> as the virtual path and choose a
-                    folder on this computer as the real path, for example <code>D:\Shares\alice</code>. The user sees that folder as their
-                    root and cannot go above it.</li>
-                <li>Click <em>Update User</em>.</li>
-            </ol>
-            <p>Users can also sign in with SSH keys: paste their public key into <em>SSH public keys</em>. You can set a storage quota,
-            speed limits and the IP addresses they may connect from on the same form.</p>
-            <figure class="guide-shot"><a href="../images/edit-user.png"><img src="../images/edit-user.png" alt="Editing a user: SSH keys, quota, IP allow-list and speed limits" loading="lazy" width="1440" height="900"></a><figcaption>Per-user settings</figcaption></figure>
-            <p class="guide-note">Many users with the same access? Create a <a href="../configuration.html#groups">group</a> with the
-            listener, permissions and folders once, and add the users to it.</p>
-
-            <h2 id="firewall">5. Allow the port in Windows Firewall</h2>
+            <h2 id="firewall">4. Allow the port in Windows Firewall</h2>
             <p>Windows may ask whether to allow SLightSFTP on the network the first time a listener starts. If it doesn't, or other computers
-            can't connect, open the port in PowerShell as administrator (change <code>22</code> if you chose another port):</p>
-            <pre><code>New-NetFirewallRule -DisplayName "SLightSFTP SFTP" -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow</code></pre>
+            can't connect, open the port in PowerShell as administrator (change <code>2222</code> if you chose another port):</p>
+            <pre><code>New-NetFirewallRule -DisplayName "SLightSFTP SFTP" -Direction Inbound -Protocol TCP -LocalPort 2222 -Action Allow</code></pre>
             <p>To reach the server from the internet, also forward the port on your router to this computer.</p>
 
-            <h2 id="connect">6. Connect</h2>
+            <h2 id="connect">5. Connect</h2>
             <p>From another computer, use any SFTP client with the server's address, the port, and the user's name and password:</p>
             <ul>
                 <li><strong>WinSCP</strong> or <strong>FileZilla</strong> (client): choose SFTP as the protocol.</li>
-                <li><strong>Command line</strong> (Windows, macOS, Linux): <code>sftp -P 22 alice@192.168.1.20</code></li>
+                <li><strong>Command line</strong> (Windows, macOS, Linux): <code>sftp -P 2222 alice@192.168.1.20</code></li>
             </ul>
             <p>The client shows the server's host key fingerprint on the first connection. Check that it matches the one on the listener's
             card.</p>
             <p class="guide-note">Users can also reach their files in a web browser at <code>http://&lt;server&gt;:3000/files</code> once you
             tick <em>Enable web file access</em> for them and start the <em>Web GUI Server</em> under <em>Listeners</em>. See <a href="share-files-with-clients.html">sharing files with clients</a>.</p>
 
-            <h2 id="service">7. Keep it running as a Windows service</h2>
+            <h2 id="service">6. Keep it running as a Windows service</h2>
             <p>So far the server runs while the app is open and you are signed in. To keep it running after you sign out, and start it with
             Windows, open <em>Listeners</em> and click <em>Install and start service</em> on the <em>Windows service</em> card
             (Windows asks for administrator permission). The app then hands the listeners to the service. You keep managing users and their folders in the app,
             and the service uses the changes straight away.</p>
+
+            <h2 id="more">Add more users</h2>
+            <p>Open <em>Users</em> and click <em>Add User</em>. Enter a username and a password, and click <em>Create User</em>.
+            Then click <em>Edit</em> next to the new user:</p>
+            <ol>
+                <li>Under <em>Subscribed Listeners &amp; Permissions</em>, tick the SFTP listener and the permissions they need
+                    (read, upload, delete and so on).</li>
+                <li>Under <em>Virtual Paths</em>, click <em>Add Virtual Path</em>. Enter <code>/</code> as the virtual path and choose a
+                    folder on this computer as the real path.</li>
+                <li>Click <em>Update User</em>.</li>
+            </ol>
+            <p>On the same form you can paste SSH public keys, and set a storage quota, speed limits and the IP addresses they may
+            connect from.</p>
+            <figure class="guide-shot"><a href="../images/edit-user.png"><img src="../images/edit-user.png" alt="Editing a user: SSH keys, quota, IP allow-list and speed limits" loading="lazy" width="1440" height="900"></a><figcaption>Per-user settings</figcaption></figure>
+            <p class="guide-note">Many users with the same access? Create a <a href="../configuration.html#groups">group</a> with the
+            listener, permissions and folders once, and add the users to it.</p>
+
+            <h2 id="port">Use another port, such as 22</h2>
+            <p>SFTP's usual port is <code>22</code>. To use it, open <em>Listeners</em>, click <em>Edit</em> on <em>Default SFTP</em> and
+            change the port. If something else already uses port 22 (for example Windows' own OpenSSH server), stay on
+            <code>2222</code>. The listener's card also shows the key fingerprint.</p>
+            <figure class="guide-shot"><a href="../images/listeners.png"><img src="../images/listeners.png" alt="The Listeners panel with an SFTP and an FTP listener" loading="lazy" width="1440" height="900"></a><figcaption>Listeners, each with its port, status and host key</figcaption></figure>
 
             <h2>Next steps</h2>
             <ul>

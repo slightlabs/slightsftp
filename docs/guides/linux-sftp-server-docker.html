@@ -54,19 +54,28 @@
             <ul>
                 <li><code>/data</code> keeps the configuration, host keys and the recycle bin: keep this volume and you keep everything.</li>
                 <li><code>/files</code> is where users' files live. Map it to any folder on the host.</li>
-                <li><code>3000</code> is the web admin GUI, <code>2222</code> the SFTP port you will create in the next step.</li>
+                <li><code>3000</code> is the web admin GUI, <code>2222</code> the SFTP port.</li>
             </ul>
             <p>A <code>docker-compose.yml</code> with the same settings is in the
             <a href="https://github.com/slightlabs/slightsftp/blob/master/docker-compose.yml" target="_blank">repository</a>.</p>
 
-            <h2>2. Sign in and create a listener</h2>
-            <p>Open <code>https://&lt;server&gt;:3000</code>, sign in as <code>admin</code> / <code>admin123</code> and choose a new password.
-            Under <em>Listeners</em>, click <em>Add Listener</em>, choose SFTP, port <code>2222</code>, and create it: an enabled listener
-            starts straight away.</p>
+            <p>It runs on Intel/AMD and 64-bit ARM machines (Raspberry Pi 4 and 5, ARM servers and NAS devices). The server runs as user
+            1000 inside the container, so let that user write to the folder: <code>sudo chown 1000:1000 /srv/files</code>.</p>
 
-            <h2>3. Add a user</h2>
-            <p>Under <em>Users</em>, click <em>Add User</em>, give a password or paste an SSH public key, and add a virtual path such as
-            <code>/</code> mapped to <code>/files/alice</code>. Users can never leave the folders you map for them.</p>
+            <h2>2. Sign in</h2>
+            <p>The first password is generated. Show it with:</p>
+<pre><code>docker logs slightsftp</code></pre>
+            <p>Open <code>https://&lt;server&gt;:3000</code> (the certificate is self-signed, so the browser warns the first time), sign in
+            as <code>admin</code> with that password, and choose your own.</p>
+            <p class="guide-note">To choose the first password yourself, add <code>-e SLIGHTSFTP_ADMIN_PASSWORD=...</code> to the
+            <code>docker run</code> command. Images before 1.15.2 start with <code>admin</code> / <code>admin123</code>.</p>
+
+            <h2>3. Share your first folder</h2>
+            <p>A short wizard opens. Enter <code>/files/alice</code> as the folder to share and a username and password for the person you
+            share with, then click <em>Share folder</em>. It creates the SFTP listener on port <code>2222</code> and the user, and shows
+            how to connect.</p>
+            <p>Add more people under <em>Users</em>: give a password or paste an SSH public key, tick the listener, and add a virtual path
+            such as <code>/</code> mapped to <code>/files/bob</code>. Users can never leave the folders you map for them.</p>
             <figure class="guide-shot"><a href="../images/edit-user.png"><img src="../images/edit-user.png" alt="Editing a user: keys, folders, quota and limits" loading="lazy" width="1440" height="900"></a><figcaption>Per-user keys, folders, quota and speed limits</figcaption></figure>
 
             <h2>4. Connect</h2>

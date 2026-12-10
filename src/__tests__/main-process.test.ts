@@ -184,10 +184,16 @@ describe('Electron main process (main.ts) with real backend', () => {
     });
 
 
-    test('the default admin password forces a new password before the dashboard opens', async () => {
+    let initialPassword: string;
+
+    test('the generated admin password forces a new password before the dashboard opens', async () => {
       expect(await invoke('set-first-login-password', 'Whatever123')).toEqual({ success: false, error: 'No password change is pending' });
 
-      const result = await invoke('authenticate-user', 'admin', 'admin123');
+      // the published default password of older versions is not used any more
+      expect((await invoke('authenticate-user', 'admin', 'admin123')).success).toBe(false);
+      initialPassword = await invoke('get-initial-password');
+      expect(initialPassword).toMatch(/^[A-Za-z0-9]{16}$/);
+      const result = await invoke('authenticate-user', 'admin', initialPassword);
       expect(result).toEqual({ success: true, requirePasswordChange: true });
       expect(await invoke('get-authenticated-user')).toBeNull();
       expect(visibleWindows('login.html')).toHaveLength(1);
@@ -204,8 +210,9 @@ describe('Electron main process (main.ts) with real backend', () => {
       expect((await invoke('get-user', 'admin')).mustChangePassword).toBe(false);
       expect((await invoke('get-user', 'admin')).password).toBeUndefined();
 
-      // the old default password no longer works
-      expect((await invoke('authenticate-user', 'admin', 'admin123')).success).toBe(false);
+      // the generated password no longer works, and is no longer shown
+      expect((await invoke('authenticate-user', 'admin', initialPassword)).success).toBe(false);
+      expect(await invoke('get-initial-password')).toBeNull();
 
       expect(visibleWindows('login.html')).toHaveLength(0);
       const main = visibleWindows('index.html');
@@ -230,6 +237,8 @@ describe('Electron main process (main.ts) with real backend', () => {
         ['Default SFTP', 'SFTP', 2222],
         ['Default FTP', 'FTP', 2121],
       ]);
+      // plain FTP stays off until the admin turns it on
+      expect(listeners.map((l: any) => l.enabled)).toEqual([true, false]);
 
       const admin = await invoke('get-user', 'admin');
       expect(await invoke('get-user-listeners', admin.id)).toEqual(listeners.map((l: any) => l.id));

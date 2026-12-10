@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.15.2 — 2026-12-10
+
+### Security
+- A fresh install no longer starts with the published password `admin123`. The first password is
+  generated: the desktop app fills it in, a headless server prints it to the console
+  (`docker logs slightsftp`), and it is kept in `initial-admin-password.txt` next to `config.db` until
+  you choose your own. Set `SLIGHTSFTP_ADMIN_PASSWORD` before the first start to choose it yourself.
+- The password `admin123` no longer signs anyone in over SFTP, FTP or WebDAV. Those clients cannot
+  change it, so a desktop install nobody had signed in to yet accepted it from the whole network. It
+  still opens the web GUI, file portal and desktop app, which ask for a new one straight away.
+  **If one of your users has exactly this password, set a new one for them.**
+- Fresh desktop installs leave the plain FTP listener off. Existing installs keep their settings.
+- Removed the unmaintained `mv`, `rimraf` and `glob` packages from what ships (three moderate
+  `npm audit` findings, in code SLightSFTP never ran).
+
+### Added
+- The Docker image also runs on 64-bit ARM: Raspberry Pi, ARM servers and NAS devices.
+
+### Changed
+- The Windows and Docker guides use the setup wizard instead of the longer manual steps.
+
 ## v1.15.1 — 2026-12-07
 
 ### Security

@@ -66,9 +66,11 @@ test('a wrong password shows an error and keeps the user on the login page', asy
   await expect(page).toHaveURL(/\/login$/);
 });
 
-test('the default admin must choose a new password, then lands on the dashboard', async () => {
+test('the first admin must choose a new password, then lands on the dashboard', async () => {
   await page.fill('#username', 'admin');
-  await page.fill('#password', 'admin123');
+  // a fresh install generates the password (no more admin123)
+  const initialPassword = fs.readFileSync(path.join(workDir, 'initial-admin-password.txt'), 'utf8').trim();
+  await page.fill('#password', initialPassword);
   await page.click('#loginBtn');
   await expect(page.locator('#changePasswordForm')).toBeVisible();
   await expect(page.locator('#loginForm')).toBeHidden();

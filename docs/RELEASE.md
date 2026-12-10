@@ -84,15 +84,15 @@ The main homebrew-cask repository asks for a notarized app and some popularity f
 - `SHA256SUMS` — checksums of the installers
 - `sbom.cdx.json` — CycloneDX software bill of materials of the shipped dependencies
 - Build provenance attestations for each installer (GitHub artifact attestations)
-- The Docker image `ghcr.io/<owner>/slightsftp`, signed with Sigstore cosign (keyless) and
+- The Docker image `ghcr.io/<owner>/slightsftp` (amd64 and arm64), signed with Sigstore cosign (keyless) and
   carrying SBOM and SLSA provenance attestations
 
 ### Verifying a download
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify SLightSFTP-1.15.1-setup.msi --repo slightlabs/slightsftp
-cosign verify ghcr.io/slightlabs/slightsftp:1.15.1 \
+gh attestation verify SLightSFTP-1.15.2-setup.msi --repo slightlabs/slightsftp
+cosign verify ghcr.io/slightlabs/slightsftp:1.15.2 \
   --certificate-identity-regexp 'https://github.com/slightlabs/slightsftp/.github/workflows/release.yml@.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

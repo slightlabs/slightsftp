@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://slightsftp.download/</loc><lastmod>2026-12-05</lastmod></url>
+  <url><loc>https://slightsftp.download/</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://slightsftp.download/features.html</loc><lastmod>2026-12-05</lastmod></url>
   <url><loc>https://slightsftp.download/compare.html</loc><lastmod>2026-12-05</lastmod></url>
   <url><loc>https://slightsftp.download/guides/</loc><lastmod>2026-12-05</lastmod></url>
-  <url><loc>https://slightsftp.download/guides/windows-sftp-server.html</loc><lastmod>2026-12-05</lastmod></url>
+  <url><loc>https://slightsftp.download/guides/windows-sftp-server.html</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://slightsftp.download/guides/share-files-with-clients.html</loc><lastmod>2026-12-05</lastmod></url>
   <url><loc>https://slightsftp.download/guides/microsoft-365-google-sign-in.html</loc><lastmod>2026-12-05</lastmod></url>
-  <url><loc>https://slightsftp.download/guides/linux-sftp-server-docker.html</loc><lastmod>2026-12-07</lastmod></url>
+  <url><loc>https://slightsftp.download/guides/linux-sftp-server-docker.html</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://slightsftp.download/guides/sftp-to-s3-azure.html</loc><lastmod>2026-12-07</lastmod></url>
-  <url><loc>https://slightsftp.download/configuration.html</loc><lastmod>2026-12-05</lastmod></url>
+  <url><loc>https://slightsftp.download/configuration.html</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://slightsftp.download/operations.html</loc><lastmod>2026-12-05</lastmod></url>
   <url><loc>https://slightsftp.download/troubleshooting.html</loc><lastmod>2026-12-05</lastmod></url>
   <url><loc>https://slightsftp.download/api.html</loc><lastmod>2026-12-05</lastmod></url>

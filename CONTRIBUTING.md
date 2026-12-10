@@ -12,7 +12,8 @@ npm start            # desktop app (Electron)
 npm run start:web    # headless server with the web admin GUI on :3000
 ```
 
-On a fresh install, sign in as `admin` / `admin123`; you are asked for a new password.
+On a fresh install, sign in as `admin` with the generated password (the desktop app fills it in; `npm run start:web`
+prints it); you are asked for a new one.
 
 ## Tests
 

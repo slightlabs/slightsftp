@@ -38,12 +38,12 @@
             <p class="hero-subtitle">SFTP, FTPS and WebDAV for Windows, macOS, Linux and Docker. Point-and-click setup, with what paid servers charge for: Let's Encrypt certificates, single sign-on with Microsoft 365 or Google, user groups, a file portal and share links.</p>
             <p class="open-source-badge">100% free and open source (MIT license)</p>
             <div class="cta-buttons">
-                <a href="https://github.com/slightlabs/slightsftp/releases/latest" class="btn btn-primary">Download v1.15.1</a>
+                <a href="https://github.com/slightlabs/slightsftp/releases/latest" class="btn btn-primary">Download v1.15.2</a>
                 <a href="guides/windows-sftp-server.html" class="btn btn-secondary">5-minute setup guide</a>
             </div>
             <div class="hero-try">
-                <p>Or try it in one command, then open <code>http://localhost:3000</code> and sign in as <code>admin</code> / <code>admin123</code>:</p>
-                <pre><code>docker run -d -p 3000:3000 -p 2222:2222 -v slightsftp-data:/data ghcr.io/slightlabs/slightsftp</code></pre>
+                <p>Or try it in one command, then open <code>http://localhost:3000</code> and sign in as <code>admin</code> with the password shown by <code>docker logs slightsftp</code>:</p>
+                <pre><code>docker run -d --name slightsftp -p 3000:3000 -p 2222:2222 -v slightsftp-data:/data ghcr.io/slightlabs/slightsftp</code></pre>
             </div>
             <img class="hero-shot" src="images/demo.gif" alt="A short tour: adding a user, putting them in a group, then signing in to the file portal" width="1100" height="690">
         </div>
@@ -159,7 +159,7 @@
 
             <div class="download-section">
                 <h3>Download Installers</h3>
-                <p>Get pre-built installers for your platform — latest release: <a href="https://github.com/slightlabs/slightsftp/releases/tag/v1.15.1" target="_blank"><strong>v1.15.1</strong></a></p>
+                <p>Get pre-built installers for your platform — latest release: <a href="https://github.com/slightlabs/slightsftp/releases/tag/v1.15.2" target="_blank"><strong>v1.15.2</strong></a></p>
                 <div class="download-buttons">
                     <a href="https://github.com/slightlabs/slightsftp/releases/latest" target="_blank" class="download-btn download-windows">
                         <span class="download-icon">🪟</span>
@@ -202,7 +202,7 @@
   -v slightsftp-data:/data -v /srv/files:/files \
   -e WEB_HTTPS=true \
   ghcr.io/slightlabs/slightsftp:latest</code></pre>
-                    <p>Then open <code>https://localhost:3000</code>, sign in as <code>admin</code> / <code>admin123</code> and choose a new password.</p>
+                    <p>Then open <code>https://localhost:3000</code>, sign in as <code>admin</code> with the password shown by <code>docker logs slightsftp</code>, and choose a new one. Runs on Intel/AMD and 64-bit ARM (Raspberry Pi, NAS).</p>
                 </div>
             </div>
 
@@ -227,10 +227,8 @@ cd slightsftp</code></pre>
                 </div>
             </div>
             <div class="default-credentials">
-                <h3>Default Credentials</h3>
-                <p><strong>Username:</strong> admin</p>
-                <p><strong>Password:</strong> admin123</p>
-                <p class="warning">Please change these credentials after first login!</p>
+                <h3>First sign-in</h3>
+                <p>The username is <code>admin</code>. Its password is generated: the desktop app fills it in for you, and with Docker <code>docker logs slightsftp</code> shows it. You choose your own when you sign in.</p>
             </div>
         </div>
     </section>

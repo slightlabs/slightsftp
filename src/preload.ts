@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 const INVOKE_CHANNELS = [
-  'authenticate-user', 'get-authenticated-user', 'logout',
+  'authenticate-user', 'get-initial-password', 'get-authenticated-user', 'logout',
   'create-user', 'get-user', 'get-all-users', 'update-user', 'delete-user',
   'get-user-listeners', 'get-virtual-paths', 'get-permission', 'get-user-usage',
   'get-user-subscriptions', 'add-user-subscription', 'remove-user-subscription',

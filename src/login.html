@@ -232,6 +232,8 @@
         <div id="errorMessage" class="error-message"></div>
         <div id="httpWarning" class="http-warning" hidden>⚠️ This connection is not encrypted: your password can be read on the network. Ask your administrator to turn on HTTPS.</div>
 
+        <div id="firstSignIn" class="change-note" hidden>Welcome! Your first sign-in details are filled in below. Click <strong>Sign In</strong> and choose your own password.</div>
+
         <form id="loginForm">
             <div class="form-group">
                 <label for="username">Username</label>
@@ -314,6 +316,16 @@
             const h = window.location.hostname.toLowerCase().replace(/^\[|\]$/g, '');
             const local = h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\./.test(h);
             document.getElementById('httpWarning').hidden = local;
+        }
+
+        // Fresh install (desktop only): fill in the generated password of the first administrator
+        if (window.api && window.api.desktop) {
+            ipcRenderer.invoke('get-initial-password').then(initial => {
+                if (!initial || usernameInput.value || passwordInput.value) return;
+                usernameInput.value = 'admin';
+                passwordInput.value = initial;
+                document.getElementById('firstSignIn').hidden = false;
+            }).catch(() => undefined);
         }
 
         // Single sign-on (browser only): a button when it is set up, and the reason when it failed

@@ -17,7 +17,7 @@ import { purgeExpired } from './recycle-bin';
 import { endSignIns } from './sessions';
 import { BackupScheduler } from './backup-schedule';
 import { isDirectoryUser, verifyUserPassword } from './credentials';
-import { seedDefaultAdmin } from './default-admin';
+import { readInitialPassword, seedDefaultAdmin } from './default-admin';
 import { ServiceState, WindowsService } from './windows-service';
 import { isReadOnly, PRE_LOGIN_CHANNELS, READ_ONLY_ERROR, viewerMayInvoke } from './gui-roles';
 import { AdminService, Actor } from './admin-service';
@@ -439,7 +439,7 @@ async function initializeDatabase(): Promise<void> {
       protocol: 'FTP',
       bindingIp: '0.0.0.0',
       port: 2121,
-      enabled: true
+      enabled: false // plain FTP sends passwords unencrypted: the admin turns it on
     });
     
     // Subscribe admin to both listeners
@@ -646,6 +646,10 @@ function setupIpcHandlers(): void {
       return { success: false, error: 'An error occurred during authentication' };
     }
   });
+
+  // The generated password of a fresh install, shown in this computer's sign-in window
+  // until the admin has chosen their own
+  handle('get-initial-password', async () => (authenticatedUser ? null : readInitialPassword(db)));
 
   // Forced password change after authenticate-user returned requirePasswordChange
   handle('set-first-login-password', async (event, newPassword) => {

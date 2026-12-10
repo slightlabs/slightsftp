@@ -22,7 +22,7 @@ and share links, the desktop app, the Docker image, and the release artifacts.
 
 ## Hardening guidance
 
-- Change the default `admin` password (enforced on first sign-in) and enable two-factor sign-in.
+- Choose a strong `admin` password (asked for on first sign-in) and enable two-factor sign-in.
 - Expose the web GUI over HTTPS only, ideally behind a reverse proxy (set `TRUST_PROXY`).
 - Keep `secret.key` with `config.db` and encrypt configuration backups with a passphrase.
 - Leave *SSH algorithms* on *Modern* unless a client needs SHA-1.

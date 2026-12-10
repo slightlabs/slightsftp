@@ -78,7 +78,13 @@ test('rejects bad credentials in the login window', async () => {
 });
 
 test('first admin login forces a new password, then opens the dashboard window', async () => {
-  dashboard = await signIn('admin', 'admin123', ADMIN_PW);
+  // a fresh install fills in the generated password in the sign-in window
+  await login.reload();
+  await expect(login.locator('#firstSignIn')).toBeVisible();
+  await expect(login.locator('#username')).toHaveValue('admin');
+  const generated = await login.locator('#password').inputValue();
+  expect(generated).toMatch(/^[A-Za-z0-9]{16}$/);
+  dashboard = await signIn('admin', generated, ADMIN_PW);
   await expect(dashboard.locator('#setupWizard')).toHaveClass(/active/);
   await dashboard.locator('#setupStep1').getByRole('button', { name: 'Skip' }).click();
   await expect(dashboard.locator('#setupWizard')).not.toHaveClass(/active/);
@@ -92,6 +98,7 @@ test('default listeners use non-privileged ports', async () => {
   await nav('listeners');
   await expect(card('Default SFTP')).toContainText('0.0.0.0:2222');
   await expect(card('Default FTP')).toContainText('0.0.0.0:2121');
+  await expect(card('Default FTP')).toContainText('Stopped'); // plain FTP is off until turned on
   await expect(card('Web GUI Server')).toContainText('Stopped');
 });
 
