@@ -1,0 +1,9 @@
+{
+  "name": "mv",
+  "version": "2.1.1-slightsftp.1",
+  "description": "Minimal replacement for the unmaintained 'mv' package, whose rimraf and glob have open advisories (GHSA-c6wh-w8c3-cv3g): only mv(source, dest, callback), as bunyan's log rotation calls it",
+  "main": "index.js",
+  "license": "MIT",
+  "private": true,
+  "files": ["index.js"]
+}
