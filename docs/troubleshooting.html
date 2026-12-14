@@ -44,7 +44,20 @@
         <div class="container">
             <div class="troubleshoot-section">
                 <h2>Installation Issues</h2>
-                
+
+                <div class="issue-card" id="macos-unsigned">
+                    <h3>macOS says the app can't be opened</h3>
+                    <p><strong>Problem:</strong> The macOS DMG is not signed yet, so Gatekeeper blocks it on first launch. On macOS 15 (Sequoia) and later, right-click → Open no longer overrides Gatekeeper.</p>
+                    <p><strong>Solution:</strong></p>
+                    <ol>
+                        <li>Try opening <strong>SLightSFTP</strong> once from Applications and dismiss the Gatekeeper alert.</li>
+                        <li>Open <strong>System Settings → Privacy &amp; Security</strong>, scroll to the Security section, and click <strong>Open Anyway</strong> next to the SLightSFTP notice.</li>
+                        <li>Confirm with your password or Touch ID. After that, the app opens normally.</li>
+                    </ol>
+                    <p>Alternatively, remove the quarantine attribute from Terminal:</p>
+                    <pre><code>xattr -dr com.apple.quarantine /Applications/SLightSFTP.app</code></pre>
+                </div>
+
                 <div class="issue-card">
                     <h3>Node.js not found</h3>
                     <p><strong>Problem:</strong> Command not found error when running npm commands</p>
