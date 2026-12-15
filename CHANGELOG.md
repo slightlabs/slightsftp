@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.16.7 — 2026-12-15
+
+### Changed
+- Release automatically after every merge to master
+
 ## v1.16.6 — 2026-12-15
 
 ### Documentation
