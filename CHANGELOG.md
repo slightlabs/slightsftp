@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.16.6 — 2026-12-15
+
+### Documentation
+- macOS: the [troubleshooting page](https://slightsftp.download/troubleshooting.html#macos-unsigned)
+  explains how to open the unsigned app on macOS 15 (Sequoia) and later, where right-click → Open no
+  longer works (#36, thanks @ProstoAndriuha). The app itself is unchanged from v1.16.5.
+
 ## v1.16.5 — 2026-12-14
 
 ### Added
