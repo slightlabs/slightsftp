@@ -78,4 +78,6 @@ before an upgrade, and older versions refuse to open a newer database.
 
 ## Releases
 
-See [docs/RELEASE.md](docs/RELEASE.md).
+Every merge to `master` is released automatically once CI passes. The pull request title
+picks the version: `feat: …` for a feature, `fix: …` (or anything else) for a patch, `!` before
+the colon for a breaking change. See [docs/RELEASE.md](docs/RELEASE.md).

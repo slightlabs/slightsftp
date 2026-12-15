@@ -1,0 +1,88 @@
+name: Auto release
+
+# Releases every change that reaches master, once CI has passed on it: picks the
+# version, updates the changelog, tags, and starts "Build and Release" on the tag.
+# "[skip release]" in the commit message (or pull request title) holds a change back
+# until the next release. Rules: tools/prepare-release.js and docs/RELEASE.md.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+# One release at a time. Merges that arrive meanwhile wait, and go out together in
+# the next one (GitHub keeps only the newest waiting run, which covers them all).
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Tag and release
+    # event == push: a pull request from a fork's own "master" must never get here
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write # push the release commit and tag
+      actions: write  # start the release workflow
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Prepare the release
+        id: prepare
+        env:
+          TESTED: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$TESTED" ]; then
+            echo "::notice::master has moved on since $TESTED; the CI run of the newest commit releases both"
+            exit 0
+          fi
+          version="$(node tools/prepare-release.js)"
+          if [ -z "$version" ]; then echo "::notice::Nothing to release"; exit 0; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and tag
+        if: steps.prepare.outputs.version
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release v$VERSION"
+          git tag "v$VERSION"
+          git push --atomic origin HEAD:master "v$VERSION"
+
+      # A tag pushed with the workflow token does not start other workflows, so start it here
+      - name: Start the release build and wait for it
+        if: steps.prepare.outputs.version
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --ref "v$VERSION"
+          run=""
+          for _ in $(seq 1 30); do
+            run="$(gh run list --workflow release.yml --branch "v$VERSION" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            [ -n "$run" ] && break
+            sleep 5
+          done
+          [ -n "$run" ] || { echo "::error::The release build of v$VERSION did not start"; exit 1; }
+          echo "Release build: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
+          gh run watch "$run" --exit-status --interval 30 > /dev/null

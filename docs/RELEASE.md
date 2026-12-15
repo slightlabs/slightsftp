@@ -13,11 +13,31 @@ Use GitHub Actions for automated cross-platform building - no local setup requir
 
 ### Create a Release
 
+Merge the pull request. Once CI passes on `master`, the *Auto release* workflow
+(`.github/workflows/auto-release.yml`) picks the version, updates `package.json`,
+`CHANGELOG.md` and the website, commits and tags that, and starts the release build.
+
+| Commit message on `master` (for a pull request: its title) | Release |
+| --- | --- |
+| `feat: …` | minor (1.4.2 → 1.5.0) |
+| `feat!: …`, `fix!: …`, or a `BREAKING CHANGE:` line in the body | major (1.4.2 → 2.0.0) |
+| anything else | patch (1.4.2 → 1.4.3) |
+| contains `[skip release]` | none; the change goes out with the next release |
+
+- The changelog entry is the *Unreleased* section of `CHANGELOG.md`; without one it is
+  written from the commit messages.
+- Merges made while a release is building go out together in the next one.
+- `node tools/prepare-release.js --dry-run` prints the version that would come next.
+- If a release build fails after its tag was pushed, re-run its failed jobs on the
+  *Actions* page, or run `gh workflow run release.yml --ref v1.2.3`.
+- The workflow pushes the release commit straight to `master`. A branch protection rule
+  that requires pull requests would block it.
+
+To release by hand instead, update the version, then push the commit and its tag together:
+
 ```bash
-# Update version in package.json
-# Then tag and push
 git tag v1.1.0
-git push origin v1.1.0
+git push --atomic origin master v1.1.0
 ```
 
 GitHub Actions will automatically:
