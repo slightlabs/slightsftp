@@ -1,18 +1,19 @@
 name: Auto release
 
-# Releases every change that reaches master, once CI has passed on it: picks the
+# Releases what has been merged to master since the last release: every Monday, or
+# at once when started by hand (Actions page, or `gh workflow run auto-release.yml`),
+# for example for a security fix. Only a commit that passed CI is released. Picks the
 # version, updates the changelog, tags, and starts "Build and Release" on the tag.
-# "[skip release]" in the commit message (or pull request title) holds a change back
-# until the next release. Rules: tools/prepare-release.js and docs/RELEASE.md.
+# Batched because each signed release will need a manual approval (docs/code-signing.html).
+# Rules: tools/prepare-release.js and docs/RELEASE.md.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  schedule:
+    - cron: '17 6 * * 1' # Mondays, 06:17 UTC
+  workflow_dispatch:
 
 permissions: {}
 
-# One release at a time. Merges that arrive meanwhile wait, and go out together in
-# the next one (GitHub keeps only the newest waiting run, which covers them all).
+# One release at a time
 concurrency:
   group: auto-release
   cancel-in-progress: false
@@ -20,11 +21,8 @@ concurrency:
 jobs:
   release:
     name: Tag and release
-    # event == push: a pull request from a fork's own "master" must never get here
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'master'
+    # forks run schedules too; and a release is only ever made from master
+    if: github.repository == 'slightlabs/slightsftp' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -45,16 +43,18 @@ jobs:
 
       - name: Prepare the release
         id: prepare
-        env:
-          TESTED: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          if [ "$(git rev-parse HEAD)" != "$TESTED" ]; then
-            echo "::notice::master has moved on since $TESTED; the CI run of the newest commit releases both"
-            exit 0
+          version="$(node tools/prepare-release.js --dry-run)"
+          if [ -z "$version" ]; then echo "::notice::Nothing to release"; exit 0; fi
+          # the newest CI run of exactly this commit, pushed to master (not a pull request's)
+          sha="$(git rev-parse HEAD)"
+          ci="$(gh run list --workflow ci.yml --branch master --event push --commit "$sha" --limit 1 --json conclusion --jq '.[0].conclusion // empty')"
+          if [ "$ci" != success ]; then
+            echo "::error::CI has not passed on $sha (${ci:-no finished run}); start this workflow again once it has"
+            exit 1
           fi
           version="$(node tools/prepare-release.js)"
-          if [ -z "$version" ]; then echo "::notice::Nothing to release"; exit 0; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Commit and tag

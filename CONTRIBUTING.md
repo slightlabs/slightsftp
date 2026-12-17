@@ -78,6 +78,6 @@ before an upgrade, and older versions refuse to open a newer database.
 
 ## Releases
 
-Every merge to `master` is released automatically once CI passes. The pull request title
+Merges to `master` are released together every Monday, once CI passes (urgent fixes sooner). The pull request title
 picks the version: `feat: …` for a feature, `fix: …` (or anything else) for a patch, `!` before
 the colon for a breaking change. See [docs/RELEASE.md](docs/RELEASE.md).

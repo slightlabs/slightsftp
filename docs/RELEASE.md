@@ -13,8 +13,9 @@ Use GitHub Actions for automated cross-platform building - no local setup requir
 
 ### Create a Release
 
-Merge the pull request. Once CI passes on `master`, the *Auto release* workflow
-(`.github/workflows/auto-release.yml`) picks the version, updates `package.json`,
+Merge the pull requests. Every Monday the *Auto release* workflow
+(`.github/workflows/auto-release.yml`) releases everything merged since the last release, if
+CI passed on the newest commit of `master`: it picks the version, updates `package.json`,
 `CHANGELOG.md` and the website, commits and tags that, and starts the release build.
 
 | Commit message on `master` (for a pull request: its title) | Release |
@@ -22,11 +23,15 @@ Merge the pull request. Once CI passes on `master`, the *Auto release* workflow
 | `feat: …` | minor (1.4.2 → 1.5.0) |
 | `feat!: …`, `fix!: …`, or a `BREAKING CHANGE:` line in the body | major (1.4.2 → 2.0.0) |
 | anything else | patch (1.4.2 → 1.4.3) |
-| contains `[skip release]` | none; the change goes out with the next release |
+| contains `[skip release]` | no release for this change alone; it goes out with the next one |
 
 - The changelog entry is the *Unreleased* section of `CHANGELOG.md`; without one it is
   written from the commit messages.
-- Merges made while a release is building go out together in the next one.
+- To release without waiting for Monday (a security fix, say), start the workflow on the
+  *Actions* page or run `gh workflow run auto-release.yml`.
+- The highest change wins: one `feat:` among five fixes makes a minor release.
+- If CI failed or is still running on the newest commit, the workflow fails and releases
+  nothing; start it again once CI has passed.
 - `node tools/prepare-release.js --dry-run` prints the version that would come next.
 - If a release build fails after its tag was pushed, re-run its failed jobs on the
   *Actions* page, or run `gh workflow run release.yml --ref v1.2.3`.

@@ -93,6 +93,7 @@
         ]
       }
     ],
+    "msiProjectCreated": "./tools/msi-privacy.js",
     "nodeGypRebuild": false,
     "npmRebuild": false,
     "buildDependenciesFromSource": false,

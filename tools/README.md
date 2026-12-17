@@ -11,6 +11,7 @@ never ship in the desktop packages or the Docker image.
 | `npm run tools:build && node dist-tools/tools/server-only.js` | Starts the listeners without any GUI |
 | `node tools/production-sbom.js > sbom.cdx.json` | CycloneDX SBOM of the shipped dependencies (used by the release workflow) |
 | `node tools/prepare-release.js --dry-run` | Prints the next version; without `--dry-run` it updates the version and changelog (used by the auto-release workflow) |
+| `tools/msi-privacy.js` | Adds the privacy page to the Windows installer; `electron-builder` runs it during `npm run dist:win` |
 | `node tools/generate-icons.js` | Builds every app icon (PNG sizes for Linux, `.ico` for Windows, 1024 px for macOS) from `assets/icon.svg`; commit the results |
 | `npm run test:auto` | Windows: starts a server, runs the test client against it, stops it (`tools/run-tests-with-server.ps1`) |
 

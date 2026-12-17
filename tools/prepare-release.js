@@ -71,12 +71,13 @@ function prepare(root, { dryRun = false, date = new Date().toISOString().slice(0
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
   const file = rel => path.join(root, rel);
 
-  if (SKIP.test(git('log', '-1', '--format=%B'))) return null;
   const tag = git('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', '--exclude', '*-*').trim();
   // first parents only: one entry per merged pull request, not its work-in-progress commits
-  const commits = git('log', '--first-parent', '--reverse', '-z', '--format=%B', `${tag}..HEAD`)
-    .split('\0').filter(m => m.trim()).map(parseCommit);
-  if (!commits.length) return null;
+  const messages = git('log', '--first-parent', '--reverse', '-z', '--format=%B', `${tag}..HEAD`)
+    .split('\0').filter(m => m.trim());
+  // "[skip release]" changes are no reason for a release; they go out with the next one
+  if (messages.every(m => SKIP.test(m))) return null;
+  const commits = messages.map(parseCommit);
 
   const current = tag.slice(1);
   const version = nextVersion(current, commits);

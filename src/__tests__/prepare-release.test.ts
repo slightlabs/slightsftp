@@ -70,6 +70,13 @@ describe('prepare, in a git repository', () => {
     expect(git('status', '--porcelain')).toBe('');
   });
 
+  test('[skip release] does not hold back the other changes of the week', () => {
+    const old = JSON.parse(read('package.json')).version;
+    git('commit', '-q', '--allow-empty', '-m', 'fix: a bug');
+    git('commit', '-q', '--allow-empty', '-m', 'ci: tidy [skip release]');
+    expect(prepare(dir, { dryRun: true })).toBe(nextVersion(old, [{ type: 'fix' }]));
+  });
+
   test('updates every file that shows the version, and changes nothing else in them', () => {
     const old = JSON.parse(read('package.json')).version;
     git('commit', '-q', '--allow-empty', '-m', 'feat: something (#99)');
@@ -85,12 +92,14 @@ describe('prepare, in a git repository', () => {
   });
 });
 
-test('the workflow only releases pushes to master that passed CI', () => {
+test('the workflow releases weekly or by hand, from master, and only what passed CI', () => {
   const load = (f: string) => yaml.load(fs.readFileSync(path.join(process.cwd(), '.github/workflows', f), 'utf8'));
   const wf = load('auto-release.yml');
-  expect(wf.on.workflow_run.workflows).toEqual([load('ci.yml').name]);
-  for (const condition of ["conclusion == 'success'", "event == 'push'", "head_branch == 'master'"]) {
-    expect(wf.jobs.release.if).toContain(condition);
-  }
+  expect(Object.keys(wf.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+  expect(wf.on.schedule).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* 1$/) }]);
+  expect(wf.jobs.release.if).toContain("github.ref == 'refs/heads/master'");
+  const script = wf.jobs.release.steps.find((s: { id?: string }) => s.id === 'prepare').run;
+  expect(script).toContain('--workflow ci.yml --branch master --event push --commit "$sha"');
+  expect(script.indexOf('!= success')).toBeLessThan(script.indexOf('version="$(node tools/prepare-release.js)"'));
   expect(load('release.yml').on).toHaveProperty('workflow_dispatch');
 });

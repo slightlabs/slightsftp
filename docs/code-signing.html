@@ -48,8 +48,11 @@
 
             <h2 id="status">Status</h2>
             <p>The Windows and macOS installers are <strong>not code-signed yet</strong>, so Windows and macOS warn when you open them. We
-            plan to apply to the <a href="https://signpath.org/">SignPath Foundation</a>, which signs open-source software for free.
-            This page will say so when releases are signed.</p>
+            are preparing an application to the <a href="https://signpath.org/">SignPath Foundation</a>, which signs open-source
+            software for free. This page will say so when releases are signed.</p>
+            <p>If the application is accepted, this will apply to the signed Windows releases: Free code signing provided by
+            <a href="https://about.signpath.io">SignPath.io</a>, certificate by
+            <a href="https://signpath.org">SignPath Foundation</a>. Windows will then show SignPath Foundation as the publisher.</p>
 
             <h2 id="build">How releases are built</h2>
             <ul>
@@ -58,6 +61,8 @@
                     <a href="https://github.com/slightlabs/slightsftp/blob/master/.github/workflows/release.yml">GitHub Actions release workflow</a>.
                     Installers are never built on someone's own computer.</li>
                 <li>The whole test suite has to pass first.</li>
+                <li>Changes are normally released together once a week; urgent fixes sooner. Once releases are signed, the approver
+                    below approves each one by hand.</li>
                 <li>Only SLightSFTP's own installers will be signed. They contain other open-source software, such as Electron,
                     unchanged; each release lists it in <code>sbom.cdx.json</code>.</li>
             </ul>
@@ -82,7 +87,8 @@
             <p>It contacts another system by itself for one thing: when an administrator uses the dashboard, it asks GitHub for the
             latest version number, at most every six hours in normal use. GitHub sees the server's IP address and SLightSFTP's version
             (<a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>).
-            Set <code>SLIGHTSFTP_NO_UPDATE_CHECK=1</code> to turn it off.</p>
+            Set <code>SLIGHTSFTP_NO_UPDATE_CHECK=1</code> to turn it off. The Windows
+            installer shows this before it installs anything (silent installs show no pages).</p>
             <p>Everything else it connects to is something you set up: for example Let's Encrypt, cloud storage, single sign-on, LDAP,
             email, webhooks or syslog.</p>
 
