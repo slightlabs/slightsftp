@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.17.0 — 2026-12-17
+
+### Added
+- Show a privacy page in the Windows installer, release weekly
+
 ## v1.16.7 — 2026-12-15
 
 ### Changed
