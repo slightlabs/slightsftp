@@ -183,6 +183,10 @@
     .modal-header h2 { font-size: 18px; margin: 0; }
     .close-btn { background: none; border: none; font-size: 22px; line-height: 1; padding: 4px 8px; border-radius: 8px; cursor: pointer; color: var(--muted); }
     .close-btn:hover { color: var(--text); background: var(--hover); }
+    .help-link { display: block; padding: 12px 14px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 10px; color: var(--text); text-decoration: none; }
+    .help-link:hover { background: var(--hover); border-color: var(--accent); }
+    .help-link strong, .help-link span { display: block; }
+    .help-link span { color: var(--muted); font-size: 13px; }
     .modal-footer { position: sticky; bottom: -24px; margin: 20px -24px -24px; padding: 14px 24px; background: var(--panel); border-top: 1px solid var(--border); display: flex; gap: 4px; }
 
     .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 18px; overflow-x: auto; }
@@ -255,6 +259,7 @@
           <div class="user-badge" id="currentUser">Loading...</div>
           <button class="btn-header" onclick="toggleTheme()" id="themeBtn" title="Theme: follow system" aria-label="Change theme"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18zM12 3a9 9 0 0 1 0 18"/></svg></button>
           <button class="btn-header" onclick="showTwoFactorModal()" id="twoFactorBtn" title="Two-factor sign-in">Two-factor</button>
+          <button class="btn-header" onclick="showHelpModal()" id="helpBtn" title="Report a bug, request a feature or ask a question">Help &amp; feedback</button>
           <button class="btn-logout" onclick="logout()">Logout</button>
         </div>
       </div>
@@ -1389,6 +1394,27 @@
         <div class="form-group"><label>Current code (to turn it off)</label><input type="text" id="twoFactorDisableCode" inputmode="numeric" maxlength="7"></div>
         <button type="button" class="btn btn-danger" onclick="disableTwoFactor()">Turn off</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Help & feedback: links to the project's GitHub forms (renderer.js adds version and setup) -->
+  <div id="helpModal" class="modal">
+    <div class="modal-content" style="max-width: 520px;">
+      <div class="modal-header">
+        <h2>Help &amp; feedback</h2>
+        <button class="close-btn" aria-label="Close" onclick="closeModal('helpModal')">&times;</button>
+      </div>
+      <a class="help-link" id="helpBug" href="https://github.com/slightlabs/slightsftp/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer"><strong>Report a bug</strong><span>Something doesn't work as it should</span></a>
+      <a class="help-link" id="helpFeature" href="https://github.com/slightlabs/slightsftp/issues/new?template=feature_request.yml" target="_blank" rel="noopener noreferrer"><strong>Request a feature</strong><span>Suggest an improvement or something new</span></a>
+      <a class="help-link" id="helpQuestion" href="https://github.com/slightlabs/slightsftp/issues/new?template=question.yml" target="_blank" rel="noopener noreferrer"><strong>Ask a question</strong><span>Something is unclear, or you need help with a setup</span></a>
+      <a class="help-link" id="helpDocs" href="https://slightsftp.download/troubleshooting.html" target="_blank" rel="noopener noreferrer"><strong>Troubleshooting guide</strong><span>Solutions to common problems</span></a>
+      <p class="muted" style="font-size: 13px; margin: 14px 0 0;">
+        The forms open on GitHub and need a free GitHub account. What you submit is public, so leave out passwords and addresses.
+        <span id="helpInfo"></span>
+      </p>
+      <p class="muted" style="font-size: 13px; margin: 8px 0 0;">
+        Found a security problem? <a id="helpSecurity" href="https://github.com/slightlabs/slightsftp/security/advisories/new" target="_blank" rel="noopener noreferrer">Report it privately</a>.
+      </p>
     </div>
   </div>
 

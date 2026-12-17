@@ -131,6 +131,36 @@ async function disableTwoFactor() {
   }
 }
 
+// Help & feedback: the project's GitHub issue forms, with version and setup filled in
+async function showHelpModal() {
+  showModal('helpModal');
+  try {
+    const info = await ipcRenderer.invoke('get-app-info');
+    const about = `${info.version} (${info.deployment}, ${info.system})`;
+    // parameter names are the field ids in .github/ISSUE_TEMPLATE/*.yml
+    prefillForm('helpBug', { version: about, deployment: info.deployment });
+    prefillForm('helpQuestion', { version: about });
+    document.getElementById('helpInfo').textContent = `Bug reports and questions start with your version filled in: ${about}.`;
+  } catch (err) {
+    console.error('Could not read the version:', err); // the plain forms still work
+  }
+}
+
+function prefillForm(linkId, fields) {
+  const link = document.getElementById(linkId);
+  const url = new URL(link.href);
+  for (const [name, value] of Object.entries(fields)) url.searchParams.set(name, value);
+  link.href = url.href;
+}
+
+// Browser GUI: plain links. Desktop app: its windows open nothing themselves, the system browser does.
+document.getElementById('helpModal').addEventListener('click', (e) => {
+  const link = /** @type {HTMLAnchorElement | null} */ (/** @type {Element} */ (e.target).closest('a[href]'));
+  if (!link || isWebGuiMode()) return;
+  e.preventDefault();
+  ipcRenderer.invoke('open-external', link.href).catch(err => alert(`Could not open the browser: ${errorText(err)}`));
+});
+
 // Update notification banner
 async function checkForUpdates() {
   try {

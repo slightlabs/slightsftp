@@ -116,6 +116,32 @@ test('the dashboard follows the system dark mode and can be switched', async () 
   await page.emulateMedia({ colorScheme: 'light' });
 });
 
+test('Help & feedback opens the GitHub forms in a new tab with version and setup filled in', async () => {
+  const requests: { url: string; referer?: string }[] = [];
+  await page.context().route('https://github.com/**', async route => {
+    requests.push({ url: route.request().url(), referer: (await route.request().allHeaders()).referer });
+    await route.fulfill({ contentType: 'text/html', body: '<title>stub</title>' });
+  });
+  await page.click('#helpBtn');
+  await expect(page.locator('#helpModal')).toHaveClass(/active/);
+  const { version } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  await expect(page.locator('#helpInfo')).toContainText(`${version} (`);
+
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), page.click('#helpBug')]);
+  await tab.waitForLoadState();
+  const opened = new URL(requests[0].url);
+  expect(opened.pathname).toBe('/slightlabs/slightsftp/issues/new');
+  expect(opened.searchParams.get('template')).toBe('bug_report.yml');
+  expect(opened.searchParams.get('version')).toContain(version);
+  expect(opened.searchParams.get('deployment')).toBeTruthy();
+  expect(requests[0].referer).toBeUndefined(); // the server's address is not passed on
+  await tab.close();
+  await page.context().unroute('https://github.com/**');
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#helpModal')).not.toHaveClass(/active/);
+});
+
 test('admin creates an SFTP listener from the Listeners panel', async () => {
   await nav('listeners');
   await expect(card('Web GUI Server')).toContainText('Running');

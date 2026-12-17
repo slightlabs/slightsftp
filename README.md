@@ -154,6 +154,14 @@ the built-in (scheduled, passphrase-encrypted) backups. See the
 How installers are built, approved and verified, and what SLightSFTP sends over the network:
 [code signing policy](https://slightsftp.download/code-signing.html). The installers are not code-signed yet.
 
+## Help and feedback
+
+Open **Help & feedback** in the admin GUI, or go straight to GitHub:
+[report a bug](https://github.com/slightlabs/slightsftp/issues/new?template=bug_report.yml),
+[request a feature](https://github.com/slightlabs/slightsftp/issues/new?template=feature_request.yml) or
+[ask a question](https://github.com/slightlabs/slightsftp/issues/new?template=question.yml).
+Report security problems [privately](SECURITY.md).
+
 ## Support the project
 
 If SLightSFTP is useful to you, you can support its development through

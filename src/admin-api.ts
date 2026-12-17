@@ -69,6 +69,9 @@ export function registerAdminApi(api: express.Application, admin: AdminService, 
     return admin.testStorage(actor, input, connectionId);
   }));
 
+  // Version and deployment (prefills the GitHub forms in Help & feedback)
+  api.get('/api/app-info', run(() => admin.appInfo()));
+
   // Update notifications
   api.get('/api/update', run(req => admin.checkForUpdate(req.query.force === '1')));
 

@@ -55,6 +55,8 @@ describe('prepare, in a git repository', () => {
     for (const f of ['package.json', 'package-lock.json', 'CHANGELOG.md', 'docs/index.html', 'docs/RELEASE.md']) {
       fs.copyFileSync(path.join(process.cwd(), f), path.join(dir, f));
     }
+    // the real changelog may already have notes waiting for the next release
+    fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), read('CHANGELOG.md').replace(/^## Unreleased\n[\s\S]*?(?=^## )/m, ''));
     const version = JSON.parse(read('package.json')).version;
     git('init', '-q', '-b', 'master');
     git('add', '.');

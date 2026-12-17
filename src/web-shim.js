@@ -271,6 +271,7 @@ const channelMap = {
   'update-storage-connection': (id, input) => api('PUT', `/api/storage/${id}`, input),
   'delete-storage-connection': (id) => api('DELETE', `/api/storage/${id}`),
   'test-storage-connection': (input, id) => api('POST', '/api/storage/test', { ...input, id }),
+  'get-app-info': () => api('GET', '/api/app-info'),
   'check-for-update': () => api('GET', '/api/update'),
   'open-external': async (url) => { window.open(url, '_blank', 'noopener'); return true; },
 };

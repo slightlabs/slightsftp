@@ -94,6 +94,25 @@ test('first admin login forces a new password, then opens the dashboard window',
   expect(await dashboard.title()).toBeTruthy();
 });
 
+test('Help & feedback opens the GitHub forms in the system browser', async () => {
+  await app.evaluate(({ shell }) => {
+    (globalThis as any).openedUrls = [];
+    (shell as any).openExternal = async (url: string) => { (globalThis as any).openedUrls.push(url); };
+  });
+  const opened = () => app.evaluate(() => (globalThis as any).openedUrls as string[]);
+  await dashboard.click('#helpBtn');
+  await expect(dashboard.locator('#helpInfo')).toContainText('Desktop app');
+  await dashboard.click('#helpBug');
+  await expect.poll(async () => (await opened()).length).toBe(1);
+  const url = new URL((await opened())[0]);
+  expect(url.searchParams.get('template')).toBe('bug_report.yml');
+  expect(url.searchParams.get('deployment')).toMatch(/^Desktop app/);
+  await dashboard.click('#helpDocs');
+  await expect.poll(async () => (await opened())[1]).toBe('https://slightsftp.download/troubleshooting.html');
+  expect(app.windows().filter(w => w.url().startsWith('http'))).toHaveLength(0);
+  await dashboard.locator('#helpModal .close-btn').click();
+});
+
 test('default listeners use non-privileged ports', async () => {
   await nav('listeners');
   await expect(card('Default SFTP')).toContainText('0.0.0.0:2222');

@@ -1,0 +1,25 @@
+name: Question
+description: Ask how something works, or for help with a setup
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [guides](https://slightsftp.download/guides/) and [troubleshooting](https://slightsftp.download/troubleshooting.html)
+        pages may already have the answer. Issues are public: leave out passwords, keys and addresses you don't want to share.
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like to know?
+      description: What are you trying to set up, and which part is unclear?
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you tried or read so far?
+  - type: input
+    id: version
+    attributes:
+      label: SLightSFTP version and how you run it (if relevant)
+      placeholder: "1.17.0 (Docker, linux x64)"

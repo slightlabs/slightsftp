@@ -30,6 +30,7 @@ import { TrashItem, purgeItem, recycleSettings, restoreItem, saveRecycleSettings
 import { createApiToken } from './api-tokens';
 import { exportBackup, restoreBackup } from './backup';
 import { BackupScheduleInput, readBackupSchedule, runBackup, saveBackupSchedule } from './backup-schedule';
+import { appInfo } from './app-info';
 import { checkForUpdate } from './update-check';
 import { publicLdapSettings, readLdapSettings, saveLdapSettings, testLdap } from './ldap-auth';
 import { CloudBackend, CloudEntry, ConnectionInput, cloudTarget, deleteConnection, listConnectionsForAdmin, saveConnection, testConnectionInput } from './cloud-storage';
@@ -266,6 +267,11 @@ export class AdminService {
   testStorage(actor: Actor, input: ConnectionInput, id?: number) {
     this.requireAdmin(actor);
     return testConnectionInput(this.db, input || {}, id);
+  }
+
+  /** Version and deployment, for the Help & feedback dialog. */
+  appInfo() {
+    return appInfo(this.deps.appVersion);
   }
 
   // ── update notifications ──────────────────────────────────────────────────

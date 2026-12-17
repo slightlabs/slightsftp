@@ -265,6 +265,14 @@ function createWindow(): void {
       label: 'Help',
       submenu: [
         {
+          label: 'Report a Bug, Request a Feature or Ask a Question',
+          click: () => {
+            shell.openExternal('https://github.com/slightlabs/slightsftp/issues/new/choose')
+              .catch(err => logger.error('Could not open the browser:', err));
+          }
+        },
+        { type: 'separator' },
+        {
           label: 'About',
           click: () => {
             const iconPath = path.join(__dirname, 'assets/icon.png');
@@ -705,12 +713,15 @@ function setupIpcHandlers(): void {
   handle('set-ldap-settings', async (event, settings) => admin.saveLdapSettings(actor(), settings));
   handle('test-ldap', async (event, username) => admin.testLdap(actor(), username || undefined));
 
+  // Version and deployment (prefills the GitHub forms in Help & feedback)
+  handle('get-app-info', async () => admin.appInfo());
+
   // Update notifications (GitHub Releases)
   handle('check-for-update', async () => admin.checkForUpdate());
 
   handle('open-external', async (event, url) => {
-    // only release pages of this project
-    if (typeof url === 'string' && url.startsWith('https://github.com/slightlabs/slightsftp/')) {
+    // only this project's GitHub pages (releases, issue forms) and website
+    if (typeof url === 'string' && ['https://github.com/slightlabs/slightsftp/', 'https://slightsftp.download/'].some(p => url.startsWith(p))) {
       await shell.openExternal(url);
       return true;
     }

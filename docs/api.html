@@ -498,6 +498,10 @@ curl -k -b jar -H 'Content-Type: application/json' \
                     <p>Body: a bundle from <code>GET /api/backup</code>, or <code>{ bundle, passphrase }</code> for an encrypted one. Replaces the configuration and restarts the listeners. A missing or wrong passphrase returns <code>400</code> with <code>passphraseRequired: true</code>.</p>
                 </div>
                 <div class="api-item">
+                    <h3><code>GET /api/app-info</code></h3>
+                    <p><code>{ version, deployment, system }</code>, for example <code>1.17.0</code>, <code>Docker</code>, <code>linux x64</code>.</p>
+                </div>
+                <div class="api-item">
                     <h3><code>GET /api/update</code></h3>
                     <p><code>{ currentVersion, latestVersion, updateAvailable, url }</code> from GitHub Releases (<code>?force=1</code> skips the cache).</p>
                 </div>

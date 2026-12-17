@@ -93,6 +93,7 @@ const backend: Record<string, Handler> = {
   'get-ldap-settings': () => ({ ...model.ldap, hasBindPassword: true }),
   'set-ldap-settings': (u: any) => { Object.assign(model.ldap, u); return model.ldap; },
   'test-ldap': (u: string) => ({ ok: true, message: u ? `Found uid=${u},dc=example,dc=com` : 'Connected' }),
+  'get-app-info': () => ({ version: '1.5.0', deployment: 'Docker', system: 'linux x64' }),
   'check-for-update': () => ({ currentVersion: '1.5.0', latestVersion: '1.6.0', updateAvailable: true, url: 'https://github.com/slightlabs/slightsftp/releases/tag/v1.6.0' }),
   'open-external': () => true,
   'export-backup': () => ({ success: true, path: '/home/admin/slightsftp-backup.json' }),
@@ -444,6 +445,32 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       $('#updateLink').click();
       await flush();
       expect(lastCall('open-external')).toEqual(['https://github.com/slightlabs/slightsftp/releases/tag/v1.6.0']);
+    });
+  });
+
+  describe('help & feedback', () => {
+    const target = (id: string) => new URL(($(id) as HTMLAnchorElement).href);
+
+    test('links to the GitHub forms, with version and setup filled in', async () => {
+      $('#helpBtn').click();
+      await flush();
+      expect($('#helpModal').classList.contains('active')).toBe(true);
+
+      const about = '1.5.0 (Docker, linux x64)';
+      const bug = target('#helpBug');
+      expect(bug.origin + bug.pathname).toBe('https://github.com/slightlabs/slightsftp/issues/new');
+      expect(Object.fromEntries(bug.searchParams)).toEqual({ template: 'bug_report.yml', version: about, deployment: 'Docker' });
+      expect(Object.fromEntries(target('#helpFeature').searchParams)).toEqual({ template: 'feature_request.yml' });
+      expect(Object.fromEntries(target('#helpQuestion').searchParams)).toEqual({ template: 'question.yml', version: about });
+      expect($('#helpInfo').textContent).toContain(about);
+    });
+
+    test('the desktop app opens them in the system browser', async () => {
+      $('#helpQuestion strong').click();
+      await flush();
+      expect(lastCall('open-external')).toEqual([target('#helpQuestion').href]);
+      $('#helpModal .close-btn').click();
+      expect($('#helpModal').classList.contains('active')).toBe(false);
     });
   });
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- *Help & feedback* in the admin GUI (browser and desktop app): report a bug, request a feature or ask a question on
+  GitHub, with your version and setup filled in. Nothing is sent until you submit the form on GitHub.
+- A *Question* form on GitHub, next to the bug report and feature request forms.
+
 ## v1.17.0 — 2026-12-17
 
 ### Added
