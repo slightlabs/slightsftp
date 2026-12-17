@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.0 — 2026-12-17
 
 ### Added
 - *Help & feedback* in the admin GUI (browser and desktop app): report a bug, request a feature or ask a question on
