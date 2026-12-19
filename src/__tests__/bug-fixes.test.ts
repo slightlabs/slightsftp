@@ -351,7 +351,9 @@ describe('Fix 3: file mutation handlers reset the idle timer', () => {
     const { client, sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
     // 'ready' sets a 1 s timer; now invoke the handler to reset it
     emit(sftp);
-    for (let i = 0; i < 100; i++) await new Promise(r => setImmediate(r)); // the request is answered
+    // wait for the answer, however long the file system takes (setImmediate is real here)
+    const answered = () => [sftp.status, sftp.name].some(fn => (fn as jest.Mock).mock.calls.length > 0);
+    while (!answered()) await new Promise(r => setImmediate(r));
     // 500 ms after the reset → not yet disconnected
     await jest.advanceTimersByTimeAsync(500);
     const notCalled = !(client.end as jest.Mock).mock.calls.length;
