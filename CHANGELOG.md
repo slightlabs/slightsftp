@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.19.0 — 2026-12-19
 
 Fixes from a full code review. Upgrading is recommended for every installation.
 
