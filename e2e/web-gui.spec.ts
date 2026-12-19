@@ -7,7 +7,7 @@ import { test, expect, Page, Dialog } from '@playwright/test';
 import { ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getFreePort, makeTempDir, openUserTab, startWebOnlyServer, stopProcess } from './helpers';
+import { generateSshKeyPair, getFreePort, makeTempDir, openUserTab, startWebOnlyServer, stopProcess } from './helpers';
 
 const SftpClient = require('ssh2-sftp-client');
 
@@ -483,6 +483,31 @@ test('the Activity Log can be filtered', async () => {
   ).toBe(true);
   expect(await visible.count()).toBeGreaterThanOrEqual(total);
   await expect(page.locator('#full-activity-log .filter-empty')).toHaveCount(0);
+});
+
+test('a user\'s SSH key can be added and taken away again', async () => {
+  const key = generateSshKeyPair();
+  const modal = page.locator('#editUserModal');
+  const canUseKey = async () => {
+    const client = new SftpClient();
+    client.on('error', () => undefined);
+    try {
+      await client.connect({ host: '127.0.0.1', port: sftpPort, username: 'webuser', privateKey: key.private, readyTimeout: 5000, retries: 0 });
+      return true;
+    } catch { return false; } finally { await client.end().catch(() => undefined); }
+  };
+  const saveKeys = async (text: string) => {
+    await nav('users');
+    await userRow('webuser').getByRole('button', { name: 'Edit' }).click();
+    await modal.locator('[name=publicKey]').fill(text);
+    await modal.getByRole('button', { name: 'Update User' }).click();
+    await expect(modal).not.toHaveClass(/active/);
+  };
+  await saveKeys(key.public);
+  expect(await canUseKey()).toBe(true);
+  await saveKeys('');
+  expect(await canUseKey()).toBe(false);
+  await nav('listeners');
 });
 
 test('Edit moves the running listener to a new port', async () => {

@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a full code review. Upgrading is recommended for every installation.
+
+### Added
+- SFTP: clients can cut or extend a file (set its size), by path and while it is open. It needs Write permission and
+  counts towards the quota. Finished files in cloud storage cannot be resized; the client is told so (#50).
+- FTP: clients that do not sign in are disconnected after 30 seconds, and idle ones after 5 minutes. Transfers are
+  never idle.
+
+### Changed
+- SFTP `REMOVE` deletes files only; folders are removed with `RMDIR`, when empty.
+- A shared folder, or a folder that contains another shared folder, can no longer be renamed, moved or removed by
+  its users over SFTP, FTP, WebDAV or the portal.
+- Portal: restoring a deleted file needs Write permission for its folder at that moment.
+- Deleted files of a removed account stay in the administrators' recycle bin as "name (deleted account)"; a new
+  account with the same name does not see them.
+- Alert emails no longer wait for the batch of an earlier event, and a failed email is tried again for up to a day
+  instead of being dropped (#46).
+- Web GUI: *Web GUI Server → Edit* in the browser saves HTTPS and the listen address for the next start; the port is
+  set with `WEB_PORT` (#57).
+
+### Fixed
+- Permissions, quota and sign-in checks are stricter in several places.
+- WebDAV: moving or copying a file or folder onto its own parent folder, or onto itself through another path, deleted
+  it. It is now refused (#38).
+- SFTP and FTP: a rename that fails no longer removes the file it was going to replace (#39).
+- A configuration backup that is refused no longer replaces the encryption key, which made saved passwords
+  unreadable (#40).
+- Clearing the activity log by date, and automatic clean-up, no longer remove later entries of the same day (#41).
+- Hidden files (names starting with a dot) can be downloaded from the portal and share links (#42).
+- SFTP: cloud folders with thousands of files can be listed (#43), clients that only create folders or rename are not
+  seen as idle (#49), and closing a file after an invalid read or write no longer hangs (#52).
+- Cloud folders given through a group work while they are still empty (#44).
+- Headless server: alerts are sent for listeners that fail at start-up (#45).
+- Syslog over TCP uses a changed server or port at once (#47).
+- Let's Encrypt: changing from staging to production requests a new certificate (#48).
+- The activity log no longer shows a failed sign-in before each successful SFTP sign-in with a key or password (#51).
+- Uploads with names up to the file system's limit work in the portal, share links and WebDAV; longer names give a
+  clear message (#53).
+- Share links: link previews and other `HEAD` requests no longer use up a download (#54).
+- WebDAV: file names with control characters no longer break the folder listing (#55).
+- Web GUI: live updates are not shown several times after the connection was lost (#56), sizes of a terabyte and more
+  are shown (#58), removing a user's last SSH key is saved, and the date for clearing the log is in local time.
+- `POST /api/login` without a body answers 400 instead of 500 (#59).
+
 ## v1.18.0 — 2026-12-17
 
 ### Added

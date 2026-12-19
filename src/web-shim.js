@@ -284,46 +284,33 @@ window.ipcRenderer = {
     throw new Error(`Unknown IPC channel: ${channel}`);
   },
 
-  /** Server push events over a WebSocket (reconnects after 5 s). */
+  /** Server push events over a WebSocket (see connectEvents). */
   on(channel, callback) {
-    if (!window.wsConnection) {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      window.wsConnection = new WebSocket(protocol + '//' + window.location.host);
-
-      window.wsConnection.onmessage = (event) => {
-        const message = JSON.parse(event.data);
-        if (window.wsHandlers && window.wsHandlers[message.type]) {
-          window.wsHandlers[message.type].forEach(handler => handler(null, message.data));
-        }
-      };
-
-      window.wsConnection.onerror = (error) => {
-        console.warn('WebSocket error:', error);
-      };
-
-      window.wsConnection.onclose = () => {
-        console.debug('WebSocket connection closed');
-        setTimeout(() => {
-          window.wsConnection = null;
-          if (window.wsHandlers) {
-            // Re-register handlers
-            Object.keys(window.wsHandlers).forEach(ch => {
-              window.ipcRenderer.on(ch, window.wsHandlers[ch][0]);
-            });
-          }
-        }, 5000);
-      };
-    }
-
-    if (!window.wsHandlers) {
-      window.wsHandlers = {};
-    }
-    if (!window.wsHandlers[channel]) {
-      window.wsHandlers[channel] = [];
-    }
-    window.wsHandlers[channel].push(callback);
+    if (!window.wsHandlers) window.wsHandlers = {};
+    (window.wsHandlers[channel] = window.wsHandlers[channel] || []).push(callback);
+    if (!window.wsConnection) connectEvents();
   }
 };
+
+/** Connect, and again 5 s after the connection is lost. The handlers stay registered. */
+function connectEvents() {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  window.wsConnection = new WebSocket(protocol + '//' + window.location.host);
+
+  window.wsConnection.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    ((window.wsHandlers || {})[message.type] || []).forEach(handler => handler(null, message.data));
+  };
+
+  window.wsConnection.onerror = (error) => {
+    console.warn('WebSocket error:', error);
+  };
+
+  window.wsConnection.onclose = () => {
+    console.debug('WebSocket connection closed');
+    setTimeout(connectEvents, 5000);
+  };
+}
 
 // No native dialogs in a browser
 if (typeof window.electron === 'undefined') {

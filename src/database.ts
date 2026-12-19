@@ -42,8 +42,12 @@ export class DatabaseManager extends WebSessionStore {
     return this.db.serialize(['DELETE FROM web_sessions']);
   }
 
-  /** Replace the configuration with a backup (validated first). */
-  async restoreFrom(bytes: Buffer): Promise<void> {
+  /**
+   * Replace the configuration with a backup (validated first). `onReplaced` runs once
+   * the backup's database is in place, before it is opened; if it throws, the current
+   * configuration is put back.
+   */
+  async restoreFrom(bytes: Buffer, onReplaced?: () => void): Promise<void> {
     if (!this.db) throw new Error('Database not initialized');
     // next to the database, so the finished file can be renamed into place
     const dir = fs.mkdtempSync(path.join(this.dbPath === ':memory:' ? os.tmpdir() : path.dirname(path.resolve(this.dbPath)), '.restore-'));
@@ -82,12 +86,22 @@ export class DatabaseManager extends WebSessionStore {
           this.db.run(`INSERT INTO main."${String(name)}" SELECT * FROM backup."${String(name)}"`);
         }
         this.db.run('DETACH DATABASE backup');
+        onReplaced?.();
       } else {
         // swap the file: close, replace (dropping the old journal), reopen
         this.db.close();
         this.db = null;
+        const previous = `${this.dbPath}.previous`;
         for (const suffix of ['-wal', '-shm']) fs.rmSync(this.dbPath + suffix, { force: true });
-        fs.renameSync(candidate, this.dbPath);
+        fs.renameSync(this.dbPath, previous);
+        try {
+          fs.renameSync(candidate, this.dbPath);
+          onReplaced?.();
+        } catch (err) {
+          fs.renameSync(previous, this.dbPath); // carry on with the current one
+          throw err;
+        }
+        fs.rmSync(previous, { force: true });
         this.db = this.open();
       }
       this.initialize(); // bring older backups up to the current schema

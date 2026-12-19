@@ -1376,6 +1376,12 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
   });
 
   describe('usability details', () => {
+    test('sizes from zero to petabytes', () => {
+      const format = (window as any).formatBytes;
+      expect([0, -1, NaN, 0.5, 1536, 2 * 1024 ** 4, 3 * 1024 ** 5, 5000 * 1024 ** 5].map(format))
+        .toEqual(['0 Bytes', '0 Bytes', '0 Bytes', '0.5 Bytes', '1.5 KB', '2 TB', '3 PB', '5000 PB']);
+    });
+
     beforeAll(() => {
       (Element.prototype as any).scrollIntoView = jest.fn();
     });

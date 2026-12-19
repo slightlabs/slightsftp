@@ -339,7 +339,7 @@ describe('Fix 3: file mutation handlers reset the idle timer', () => {
     mockDb = m.mockDb; mockSSHSrv = m.mockSSHSrv;
     server = new SFTPServer(TEST_LISTENER, mockDb, 1000); // 1 s idle timeout
     await server.start();   // async setup with REAL timers
-    jest.useFakeTimers();   // switch to fake timers AFTER async setup
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });   // switch to fake timers AFTER async setup
   });
 
   afterEach(async () => {
@@ -347,49 +347,50 @@ describe('Fix 3: file mutation handlers reset the idle timer', () => {
     await server.stop();
   });
 
-  function sessionAndAdvance(emit: (sftp: any) => void) {
+  async function sessionAndAdvance(emit: (sftp: any) => void) {
     const { client, sftp } = simulateFullSession(mockSSHSrv._clientHandler, mockDb);
     // 'ready' sets a 1 s timer; now invoke the handler to reset it
     emit(sftp);
+    for (let i = 0; i < 100; i++) await new Promise(r => setImmediate(r)); // the request is answered
     // 500 ms after the reset → not yet disconnected
-    jest.advanceTimersByTime(500);
+    await jest.advanceTimersByTimeAsync(500);
     const notCalled = !(client.end as jest.Mock).mock.calls.length;
     // 600 ms more (1100 ms total since reset) → should disconnect
-    jest.advanceTimersByTime(600);
+    await jest.advanceTimersByTimeAsync(600);
     const called = !!(client.end as jest.Mock).mock.calls.length;
     return { notCalled, called };
   }
 
-  test('REMOVE resets idle timeout', () => {
-    const { notCalled, called } = sessionAndAdvance(sftp =>
+  test('REMOVE resets idle timeout', async () => {
+    const { notCalled, called } = await sessionAndAdvance(sftp =>
       sftp.emit('REMOVE', 1, '/file.txt'));
     expect(notCalled).toBe(true);
     expect(called).toBe(true);
   });
 
-  test('RMDIR resets idle timeout', () => {
-    const { notCalled, called } = sessionAndAdvance(sftp =>
+  test('RMDIR resets idle timeout', async () => {
+    const { notCalled, called } = await sessionAndAdvance(sftp =>
       sftp.emit('RMDIR', 1, '/dir'));
     expect(notCalled).toBe(true);
     expect(called).toBe(true);
   });
 
-  test('MKDIR resets idle timeout', () => {
-    const { notCalled, called } = sessionAndAdvance(sftp =>
+  test('MKDIR resets idle timeout', async () => {
+    const { notCalled, called } = await sessionAndAdvance(sftp =>
       sftp.emit('MKDIR', 1, '/newdir', {}));
     expect(notCalled).toBe(true);
     expect(called).toBe(true);
   });
 
-  test('RENAME resets idle timeout', () => {
-    const { notCalled, called } = sessionAndAdvance(sftp =>
+  test('RENAME resets idle timeout', async () => {
+    const { notCalled, called } = await sessionAndAdvance(sftp =>
       sftp.emit('RENAME', 1, '/old.txt', '/new.txt'));
     expect(notCalled).toBe(true);
     expect(called).toBe(true);
   });
 
-  test('REALPATH resets idle timeout', () => {
-    const { notCalled, called } = sessionAndAdvance(sftp =>
+  test('REALPATH resets idle timeout', async () => {
+    const { notCalled, called } = await sessionAndAdvance(sftp =>
       sftp.emit('REALPATH', 1, '/'));
     expect(notCalled).toBe(true);
     expect(called).toBe(true);

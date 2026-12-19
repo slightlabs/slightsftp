@@ -505,7 +505,11 @@ export class WebServer {
 
     // Authentication endpoints
     this.app.post('/api/login', async (req: Request, res: Response) => {
-      const { username, password } = req.body;
+      const { username, password } = req.body || {};
+      if (typeof username !== 'string' || !username) {
+        res.status(400).json({ error: 'Enter your username and password' });
+        return;
+      }
       const guard = getLoginGuard(this.db);
       const ip = req.ip;
       if (guard.isBanned(ip)) {

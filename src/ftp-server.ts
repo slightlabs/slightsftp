@@ -12,18 +12,18 @@ import { getServerCertificate } from './tls';
 import { UploadHasher, uploadChecksum, uploadHasher } from './checksum';
 import { QuotaExceededError, QuotaManager, getQuotaManager } from './quota';
 import { RateLimiter, getLimiter } from './bandwidth';
-import { deleteFileAsync } from './recycle-bin';
+import { deleteFileAsync, renameReplacing } from './recycle-bin';
 import { verifyUserPassword } from './credentials';
 import { timingDummyHash, verifyPasswordHashAsync } from './password';
-import { maxConnections, passiveAddressResolver } from './connection-limits';
+import { maxConnections, passiveAddressResolver, preAuthTimeoutMs } from './connection-limits';
 import { waitUntilIdle } from './drain';
 import { tlsServerOptions } from './crypto-policy';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
 import { SessionTransferStats, TransferDirection, TransferHandle, TransferTracker } from './transfers';
 import { Readable, Transform, Writable } from 'stream';
-import { matchVirtualPath, statListedEntry, resolveCloudUserPath, resolveUserPath, resolveUserPathAsync, virtualFolderChildren } from './path-utils';
+import { holdsMappedFolder, isMappedFolder, matchVirtualPath, statListedEntry, resolveCloudUserPath, resolveUserPath, resolveUserPathAsync, virtualFolderChildren } from './path-utils';
 import { ListenerAction, protocolAllows } from './access-policy';
-import { CloudEntry, CloudTarget, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
+import { CloudEntry, CloudTarget, cloudTarget, entryMode, isCloudPath, renameCloudReplacing, stagingFile } from './cloud-storage';
 import { errorCode } from './service-errors';
 
 // ── ftp-srv internals its typings leave out ─────────────────────────────
@@ -34,6 +34,7 @@ type FtpClient = FtpConnection & {
   socket?: net.Socket;
   commandSocket?: net.Socket;
   username?: string;
+  authenticated?: boolean;
   commands?: FtpCommands;
   /** both arguments have defaults (421, 'Closing connection'); the typings give `message` as a number */
   close(code?: number, message?: string): Promise<unknown>;
@@ -54,6 +55,58 @@ interface ClientSession {
   connectedAt: Date;
 }
 
+/** A signed-in client that sends no command for this long is disconnected (as over SFTP). */
+const IDLE_TIMEOUT_MS = 300_000;
+
+/**
+ * Hang up on a client that does not sign in within preAuthMs, or that sends no
+ * command for idleMs afterwards. ftp-srv waits for ever by default, so silent
+ * connections could use up the listener's connection limit. A command still
+ * being carried out (a long transfer) counts as activity.
+ */
+export function disconnectWhenIdle(connection: FtpClient | undefined, preAuthMs: number, idleMs: number): void {
+  const commands = connection?.commands;
+  const socket = connection?.commandSocket; // the TCP socket: AUTH TLS wraps it, closing it ends both
+  if (!commands || typeof commands.handle !== 'function' || !socket) return;
+  let running = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const hangUp = (message: string) => {
+    // the goodbye may have nobody to take it: drop the socket itself soon after
+    setTimeout(() => socket.destroy(), 1000).unref?.();
+    Promise.resolve(connection.close(421, message)).catch(() => undefined);
+  };
+  const arm = () => {
+    clearTimeout(timer);
+    if (socket.destroyed) return;
+    timer = setTimeout(() => {
+      if (running > 0) return arm();
+      logger.debug(`FTP client ${connection.ip}: idle for ${idleMs / 1000}s; disconnecting`);
+      hangUp('Idle for too long');
+    }, idleMs);
+    timer.unref?.();
+  };
+  const signIn = setTimeout(() => {
+    if (connection.authenticated) return;
+    logger.warn(`FTP client ${connection.ip} did not sign in within ${preAuthMs / 1000}s; disconnecting`);
+    hangUp('Sign-in took too long');
+  }, preAuthMs);
+  signIn.unref?.();
+  socket.once('close', () => { clearTimeout(signIn); clearTimeout(timer); });
+
+  const handle = commands.handle.bind(commands);
+  commands.handle = (command: unknown) => {
+    running++;
+    const done = () => {
+      running--;
+      if (connection.authenticated) { clearTimeout(signIn); arm(); }
+    };
+    let result: unknown;
+    try { result = handle(command); } catch (err) { done(); throw err; }
+    Promise.resolve(result).then(done, done);
+    return result;
+  };
+}
+
 export class FTPServer extends EventEmitter {
   private server: FtpSrv | null = null;
   private listener: Listener;
@@ -69,7 +122,7 @@ export class FTPServer extends EventEmitter {
   private sessionsByConnection = new Map<string, { sessionId: string; username: string }>();
   private transfers = new TransferTracker();
 
-  constructor(listener: Listener, db: DatabaseManager) {
+  constructor(listener: Listener, db: DatabaseManager, private readonly idleTimeoutMs = IDLE_TIMEOUT_MS) {
     super();
     this.listener = listener;
     this.db = db;
@@ -103,6 +156,7 @@ export class FTPServer extends EventEmitter {
       internals.on('connect', ({ connection, id }) => {
         const ip = connection?.ip;
         const local = connection?.commandSocket?.localAddress;
+        disconnectWhenIdle(connection, preAuthTimeoutMs(), this.idleTimeoutMs);
         if (ip && local) this.rememberControlAddress(ip, id ?? connection?.id, local);
         if (tlsMode === 'required') requireTlsBeforeSignIn(connection, (user) => {
           this.logActivity(`LOGIN_FAILED (TLS required) [${ip || 'unknown'}]`, user || 'unknown', '/', false);
@@ -785,6 +839,16 @@ export class CustomFileSystem extends FileSystem {
     });
   }
 
+  /** Count `bytes` (negative: freed) before an upload starts; throws when they exceed the quota. */
+  private reserve(fileName: string, bytes: number): void {
+    const quota = getQuotaManager(this.db);
+    if (bytes > 0 && quota.wouldExceed(this.user, bytes)) {
+      this.logCallback('WRITE_DENIED (quota exceeded)', fileName, false);
+      throw new QuotaExceededError(this.user.quotaBytes!);
+    }
+    quota.adjust(this.user.username, bytes);
+  }
+
   private writeLocal(fileName: string, realPath: string, existing: fs.Stats | null, options?: TransferOptions): Promise<{ stream: Writable }> {
     if (existing?.isDirectory()) return Promise.reject(new Error('Cannot overwrite a folder'));
     if (!this.uploadAllowed(fileName, existing ? existing.size : null, options)) {
@@ -801,9 +865,11 @@ export class CustomFileSystem extends FileSystem {
     const flags = options?.append ? 'a' : start !== undefined && existing ? 'r+' : 'w';
 
     return prepare.then(() => new Promise((resolve, reject) => {
-      // an overwrite (not append / resume) frees the old file's space
-      if (hasQuota && flags === 'w' && existing) {
-        quota.adjust(this.user.username, -existing.size);
+      if (hasQuota && existing) {
+        // an overwrite (not append / resume) frees the old file's space; resuming
+        // past the end fills the gap with zeros, which count
+        if (flags === 'w') quota.adjust(this.user.username, -existing.size);
+        else if (flags === 'r+' && start! > existing.size) this.reserve(fileName, start! - existing.size);
       }
       const writeStream = fs.createWriteStream(realPath, { flags, ...(flags === 'r+' ? { start } : {}) });
       // a fresh file (plain STOR) is hashed on the way in; set up first so it
@@ -859,9 +925,14 @@ export class CustomFileSystem extends FileSystem {
       return Promise.reject(new Error('Permission denied'));
     }
     const quota = getQuotaManager(this.db);
+    const refuseShared = () => {
+      this.logCallback('DELETE_DENIED (shared folder)', fileName, false);
+      return Promise.reject(new Error('Cannot remove a shared folder'));
+    };
 
     const cloud = this.cloud(fileName);
     if (cloud) {
+      if (isMappedFolder(this.virtualPaths, cloud.url)) return refuseShared();
       const { backend, key } = cloud.target;
       // cloud files are deleted directly (the recycle bin is for local folders)
       return backend.stat(key)
@@ -881,6 +952,7 @@ export class CustomFileSystem extends FileSystem {
 
     // logged once, after it happened (webhooks, syslog and metrics count these)
     return this.mapPathAsync(fileName).then(async realPath => {
+      if (isMappedFolder(this.virtualPaths, realPath)) return refuseShared();
       try {
         const stats = await fs.promises.stat(realPath);
         if (stats.isDirectory()) {
@@ -941,6 +1013,10 @@ export class CustomFileSystem extends FileSystem {
       this.logCallback('RENAME_DENIED (target exists)', label, false);
       return Promise.reject(new Error('A file with that name already exists'));
     };
+    const refuseShared = () => {
+      this.logCallback('RENAME_DENIED (shared folder)', label, false);
+      return Promise.reject(new Error('Cannot rename a shared folder'));
+    };
     const quota = getQuotaManager(this.db);
 
     const cloudFrom = this.cloud(fromPath);
@@ -950,17 +1026,21 @@ export class CustomFileSystem extends FileSystem {
         this.logCallback('RENAME_FAILED', label, false);
         return Promise.reject(new Error('Cannot move between different storage locations'));
       }
+      if (holdsMappedFolder(this.virtualPaths, cloudFrom.url)) return refuseShared();
       const from = cloudFrom.target;
       const to = cloudTo.target;
       return (async () => {
+        const source = await from.backend.stat(from.key);
+        if (!source) throw Object.assign(new Error('No such file or directory'), { code: 'ENOENT' });
         const existing = from.key === to.key ? null : await to.backend.stat(to.key);
         if (existing) {
-          if (existing.isDir || !this.checkVpPermission('canDelete', toPath)) return refuseReplace();
-          await to.backend.remove(to.key);
+          if (existing.isDir || source.isDir || !this.checkVpPermission('canDelete', toPath)) return refuseReplace();
+          await renameCloudReplacing(from, to);
           quota.invalidate(this.user.username);
           this.logCallback('DELETE (replaced by rename)', toPath, true);
+        } else {
+          await from.backend.rename(from.key, to.key);
         }
-        await from.backend.rename(from.key, to.key);
         this.logCallback('RENAME', label, true);
       })().catch((err: Error) => {
         if (err?.message !== 'A file with that name already exists') this.logCallback('RENAME_FAILED', label, false);
@@ -971,6 +1051,7 @@ export class CustomFileSystem extends FileSystem {
     return (async () => {
       const realFromPath = await this.mapPathAsync(fromPath);
       const realToPath = await this.mapPathAsync(toPath);
+      if (holdsMappedFolder(this.virtualPaths, realFromPath)) return refuseShared();
       const target = await fs.promises.lstat(realToPath).catch((err: unknown) => {
         if (errorCode(err) === 'ENOENT') return undefined;
         throw err;
@@ -978,19 +1059,16 @@ export class CustomFileSystem extends FileSystem {
       // the same file under another spelling ("a" -> "A" on Windows / macOS) is not a replacement
       const sameFile = !!target && await fs.promises.stat(realFromPath).then(() => true, () => false)
         && await realpathOf(realFromPath) === await realpathOf(realToPath);
-      if (target && !sameFile) {
-        if (target.isDirectory() || !this.checkVpPermission('canDelete', toPath)) return refuseReplace();
-        try {
-          const outcome = await deleteFileAsync(this.db, this.user.username, toVirtualPath(this.virtualPaths, realToPath), realToPath);
+      const replaces = !!target && !sameFile;
+      if (replaces && (target.isDirectory() || !this.checkVpPermission('canDelete', toPath))) return refuseReplace();
+      try {
+        if (replaces) {
+          const outcome = await renameReplacing(this.db, this.user.username, toVirtualPath(this.virtualPaths, realToPath), realFromPath, realToPath);
           quota.invalidate(this.user.username);
           this.logCallback(outcome === 'trashed' ? 'DELETE (replaced by rename, to recycle bin)' : 'DELETE (replaced by rename)', toPath, true);
-        } catch (err) {
-          this.logCallback('RENAME_FAILED', label, false);
-          throw err;
+        } else {
+          await fs.promises.rename(realFromPath, realToPath);
         }
-      }
-      try {
-        await fs.promises.rename(realFromPath, realToPath);
       } catch (err) {
         this.logCallback('RENAME_FAILED', label, false);
         throw err;
@@ -1025,9 +1103,9 @@ export class CustomFileSystem extends FileSystem {
       this.logCallback('WRITE_DENIED', fileName, false);
       throw new Error('Permission denied');
     }
-    // an overwrite (not append) frees the old file's space
-    if (hasQuota && existing && !options?.append) quota.adjust(this.user.username, -existing.size);
     const keepExisting = !!existing && (options?.append || (options?.start ?? 0) > 0);
+    // an overwrite frees the old file's space; a resume only what lies after its offset
+    if (hasQuota && existing && !options?.append) this.reserve(fileName, (keepExisting ? Number(options?.start) : 0) - existing.size);
     const from = keepExisting ? await backend.read(key) : undefined;
     this.logCallback('WRITE', fileName, true);
 

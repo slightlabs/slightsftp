@@ -77,7 +77,8 @@ export function limitFromForm(value: unknown): number | null {
 /** Send a file as a download, paced by the limiter when there is one. */
 export async function sendFileThrottled(res: import('express').Response, filePath: string, name: string, limiter: RateLimiter | null): Promise<void> {
   if (!limiter) {
-    res.download(filePath, name);
+    // hidden files are listed, so they can be downloaded (Express refuses them by default)
+    res.download(filePath, name, { dotfiles: 'allow' });
     return;
   }
   const stat = await fs.promises.stat(filePath);

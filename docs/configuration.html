@@ -98,6 +98,7 @@
                         <li><strong>Binding IP:</strong> IP address to bind to (0.0.0.0 for all interfaces)</li>
                         <li><strong>Port:</strong> Port number for the listener. The default listeners use non-privileged ports (SFTP 2222, FTP 2121) so the server runs without root; the standard ports 22/21 can be used when running with administrator/root rights.</li>
                         <li><strong>Enable/Disable:</strong> Toggle listener on/off</li>
+                        <li><strong>Idle clients:</strong> disconnected after 5 minutes without a request or transfer; FTP and SFTP clients that do not sign in, after 30 seconds</li>
                     </ul>
                 </div>
 
@@ -105,7 +106,7 @@
                     <h3>Security Settings</h3>
                     <ul>
                         <li><strong>FTPS:</strong> per FTP listener choose <em>None</em>, <em>FTPS optional</em> (clients may use AUTH TLS) or <em>FTPS required</em> (unencrypted logins are refused)</li>
-                        <li><strong>HTTPS:</strong> enable <em>Use HTTPS</em> for the web GUI in <em>Listeners → Web GUI Server → Edit</em>. A self-signed certificate is created automatically; set the <code>tlsCertPath</code> and <code>tlsKeyPath</code> settings to use your own</li>
+                        <li><strong>HTTPS:</strong> enable <em>Use HTTPS</em> for the web GUI in <em>Listeners → Web GUI Server → Edit</em>. In the browser the change applies after the server restarts (the desktop app restarts it for you). A self-signed certificate is created automatically; set the <code>tlsCertPath</code> and <code>tlsKeyPath</code> settings to use your own</li>
                         <li><strong>SFTP host key:</strong> generated once and kept in the config directory (<code>ssh_host_rsa_key</code>); its SHA256 fingerprint is shown on each SFTP listener so users can verify the server</li>
                         <li><strong>Passwords:</strong> stored as salted scrypt hashes; users authenticate with a password and/or an SSH public key</li>
                     </ul>
@@ -165,7 +166,8 @@
                             an address banned after failed sign-ins. Alerts go out within 10 seconds and ignore the user and path filters.</li>
                         <li>File events, as for webhooks: uploads, downloads, deletes, sign-ins, failed sign-ins, share links; optionally only for one
                             user or below one folder.</li>
-                        <li>Events are collected for <em>Collect for</em> seconds (60 by default) and sent as one email.</li>
+                        <li>Events are collected for <em>Collect for</em> seconds (60 by default) and sent as one email. Alerts go out within 10 seconds.</li>
+                        <li>When the mail server cannot be reached, the events are kept and tried again for up to a day (while the server runs).</li>
                         <li>Encryption: STARTTLS (port 587) or TLS (port 465); the server's certificate is verified unless you untick it.
                             Microsoft 365 and Gmail need an app password or an SMTP-enabled account.</li>
                         <li>The SMTP password is stored encrypted with the other secrets and never shown again. <em>Send test email</em> uses the
@@ -188,7 +190,7 @@
                         <li>Binding port 80 needs administrator rights on Windows (the Windows service has them) and
                             <code>CAP_NET_BIND_SERVICE</code> on Linux.</li>
                         <li>Wildcard certificates and IP addresses need DNS validation, which is not supported.</li>
-                        <li>Try with <em>Let's Encrypt staging</em> first: its certificates are not trusted, but its rate limits are generous.</li>
+                        <li>Try with <em>Let's Encrypt staging</em> first: its certificates are not trusted, but its rate limits are generous. After a change to production, a new certificate is requested.</li>
                         <li>The account key and the certificate are stored next to <code>config.db</code> (<code>acme-account.key</code>,
                             <code>acme.crt</code>, <code>acme.key</code>); the <code>tlsCertPath</code> / <code>tlsKeyPath</code> settings point at them.
                             Turning it off keeps the last certificate in use until you change those settings.</li>
@@ -259,7 +261,7 @@
                         <li><strong>Delete:</strong> delete files and folders (deleted files go to the recycle bin when it is on)</li>
                         <li><strong>List:</strong> list folder contents</li>
                         <li><strong>Create folders:</strong> make new folders</li>
-                        <li><strong>Rename:</strong> rename and move. Renaming onto an existing file replaces it only when the user also has <strong>Delete</strong> there; the replaced file goes to the recycle bin. A folder is never replaced.</li>
+                        <li><strong>Rename:</strong> rename and move. Renaming onto an existing file replaces it only when the user also has <strong>Delete</strong> there; the replaced file goes to the recycle bin. A folder is never replaced, and a mapped folder (or one that contains another mapped folder) cannot be renamed, moved or removed by its users.</li>
                     </ul>
                 </div>
 

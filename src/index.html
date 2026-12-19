@@ -909,12 +909,12 @@
   <div id="editWebPortModal" class="modal">
     <div class="modal-content">
       <div class="modal-header">
-        <h2>Edit Web Server Port</h2>
+        <h2>Edit Web GUI Server</h2>
         <button class="close-btn" aria-label="Close" onclick="closeModal('editWebPortModal')">&times;</button>
       </div>
       <form id="editWebPortForm">
-        <div class="form-group">
-          <label>Port</label>
+        <div class="form-group" id="webServerPortGroup">
+          <label for="webServerPort">Port</label>
           <input type="text" id="webServerPort" name="port" pattern="[0-9]+" inputmode="numeric" required autofocus>
           <small class="muted" style="display: block; margin-top: 5px;">Enter a port number between 1 and 65535</small>
         </div>
@@ -929,9 +929,14 @@
             <code>127.0.0.1</code> allows only this computer, for example behind a reverse proxy. Not in Docker: the container needs every address.</small>
         </div>
 
-        <div class="note note-info">
+        <div class="note note-info" id="webServerRestartNote">
           <p style="margin: 0; font-size: 13px;">
             ℹ️ The web server will be restarted on the new port. You'll need to access the web GUI at the new URL.
+          </p>
+        </div>
+        <div class="note note-info" id="webServerBrowserNote" style="display: none;">
+          <p style="margin: 0; font-size: 13px;">
+            ℹ️ Changes apply after you restart the server. The port is set with the <code>WEB_PORT</code> environment variable.
           </p>
         </div>
         <div style="display: flex; gap: 10px;">

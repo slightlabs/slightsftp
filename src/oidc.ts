@@ -24,6 +24,7 @@ export const OIDC_SETTING = 'oidc';
 export const OIDC_SECRET_SETTING = 'oidcClientSecret';
 export const CALLBACK_PATH = '/auth/oidc/callback';
 const STATE_COOKIE = 'oidcState';
+const MAX_SPENT_STATES = 10_000;
 const PENDING_TTL_MS = 10 * 60_000;
 const CLOCK_SKEW_S = 120;
 
@@ -236,7 +237,8 @@ export interface OidcRouteOptions {
   secureCookies: () => boolean;
 }
 
-interface Pending { verifier: string; nonce: string; target: OidcTarget; createdAt: number; redirectUri: string }
+/** A sign-in in progress: kept in the browser's own (encrypted) cookie, see registerOidcRoutes. */
+interface Pending { state: string; verifier: string; nonce: string; target: OidcTarget; createdAt: number; redirectUri: string }
 
 export function callbackUrl(settings: OidcSettings, req?: Request): string {
   const base = settings.publicUrl || (req ? `${req.protocol}://${req.get('host')}` : '');
@@ -244,9 +246,35 @@ export function callbackUrl(settings: OidcSettings, req?: Request): string {
 }
 
 export function registerOidcRoutes(app: express.Application, db: DatabaseManager, options: OidcRouteOptions): void {
-  const pending = new Map<string, Pending>();
-  const sweep = () => {
-    for (const [k, p] of pending) if (Date.now() - p.createdAt > PENDING_TTL_MS) pending.delete(k);
+  // Starting a sign-in needs no account, so the server keeps nothing about it: a list
+  // here could be filled by anyone, locking everybody else out. What the callback needs
+  // travels in a cookie only this process can read or make (AES-256-GCM).
+  const cookieKey = crypto.randomBytes(32);
+  const sealPending = (p: Pending): string => {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', cookieKey, iv);
+    const data = Buffer.concat([cipher.update(JSON.stringify(p), 'utf8'), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url');
+  };
+  // Each sign-in comes back once. Only digests are kept, and only so many: the oldest make
+  // room, so this cannot be filled up either (the provider refuses a used code as well).
+  const spent = new Set<string>();
+  const spend = (state: string): boolean => {
+    const digest = crypto.createHash('sha256').update(state).digest('base64');
+    if (spent.has(digest)) return false;
+    spent.add(digest);
+    if (spent.size > MAX_SPENT_STATES) spent.delete(spent.values().next().value!);
+    return true;
+  };
+  const openPending = (cookie: unknown): Pending | undefined => {
+    try {
+      const raw = Buffer.from(String(cookie || ''), 'base64url');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', cookieKey, raw.subarray(0, 12), { authTagLength: 16 });
+      decipher.setAuthTag(raw.subarray(12, 28));
+      return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'));
+    } catch {
+      return undefined; // none, or not ours
+    }
   };
   const landing = (target: OidcTarget) => (target === 'portal' ? '/files' : '/login');
   const fail = (res: Response, target: OidcTarget, message: string) =>
@@ -264,15 +292,12 @@ export function registerOidcRoutes(app: express.Application, db: DatabaseManager
     if (!settings.enabled || !settings[target]) { fail(res, target, 'Single sign-on is not enabled'); return; }
     try {
       const d = await discover(settings.issuer);
-      sweep();
-      if (pending.size > 1000) { fail(res, target, 'Too many sign-ins in progress; try again shortly'); return; }
       const state = crypto.randomBytes(24).toString('base64url');
       const verifier = crypto.randomBytes(32).toString('base64url');
       const nonce = crypto.randomBytes(24).toString('base64url');
       const redirectUri = callbackUrl(settings, req);
-      pending.set(state, { verifier, nonce, target, createdAt: Date.now(), redirectUri });
-      // bind the sign-in to this browser: the callback must come back with the same cookie
-      res.cookie(STATE_COOKIE, state, { httpOnly: true, sameSite: 'lax', secure: options.secureCookies(), maxAge: PENDING_TTL_MS, path: '/auth/oidc' });
+      // binds the sign-in to this browser: the callback must come back with the same cookie
+      res.cookie(STATE_COOKIE, sealPending({ state, verifier, nonce, target, createdAt: Date.now(), redirectUri }), { httpOnly: true, sameSite: 'lax', secure: options.secureCookies(), maxAge: PENDING_TTL_MS, path: '/auth/oidc' });
       const url = new URL(d.authorization_endpoint);
       url.search = new URLSearchParams({
         response_type: 'code',
@@ -293,11 +318,11 @@ export function registerOidcRoutes(app: express.Application, db: DatabaseManager
 
   app.get(CALLBACK_PATH, async (req: Request, res: Response) => {
     const state = String(req.query.state || '');
-    const entry = pending.get(state);
-    pending.delete(state);
+    const entry = openPending(req.cookies?.[STATE_COOKIE]);
     res.clearCookie(STATE_COOKIE, { path: '/auth/oidc' });
     const target: OidcTarget = entry?.target || 'gui';
-    if (!entry || Date.now() - entry.createdAt > PENDING_TTL_MS || req.cookies?.[STATE_COOKIE] !== state) {
+    const first = spend(state);
+    if (!entry || !first || Date.now() - entry.createdAt > PENDING_TTL_MS || entry.state !== state) {
       fail(res, target, 'This sign-in expired or was started in another browser. Try again.');
       return;
     }

@@ -17,6 +17,7 @@ import { RateLimiter, throttle } from './bandwidth';
 import type { DatabaseManager } from './database';
 import { StorageConnection, StorageType } from './types';
 import { errorMessage } from './service-errors';
+import logger from './logger';
 
 export interface CloudEntry {
   name: string;
@@ -228,6 +229,24 @@ export function cloudTarget(db: DatabaseManager, localPath: string): CloudTarget
   if (!parsed) return null;
   const backend = new RootAwareBackend(getBackend(db, parsed.connectionId), connectionRoots(db, parsed.connectionId));
   return { backend, key: parsed.prefix, connectionId: parsed.connectionId };
+}
+
+/**
+ * Rename the object `from` to `to`, replacing the object there. The old one is
+ * moved aside, not deleted, until the rename has worked (cloud storage has no
+ * recycle bin to get it back from).
+ */
+export async function renameCloudReplacing(from: CloudTarget, to: CloudTarget): Promise<void> {
+  const aside = `${to.key}.${crypto.randomBytes(8).toString('hex')}.replaced`;
+  await to.backend.rename(to.key, aside);
+  try {
+    await from.backend.rename(from.key, to.key);
+  } catch (err) {
+    await to.backend.rename(aside, to.key)
+      .catch(undo => logger.error(`Could not put ${to.key} back after a failed rename; it is now ${aside}: ${errorMessage(undo)}`));
+    throw err;
+  }
+  await to.backend.remove(aside);
 }
 
 /** "Test connection": list the root, then write, read back and delete a probe object. */

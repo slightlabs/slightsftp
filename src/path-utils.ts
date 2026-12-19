@@ -162,6 +162,40 @@ export function vpAllows(vp: Pick<VirtualPath, 'virtualPath' | 'applyToSubdirs' 
   return vp[perm] !== false && permissionReaches(vp, perm, virtualPath);
 }
 
+/** Is `localPath` (local or cloud://) itself the folder one of the user's mappings points at? */
+export function isMappedFolder(virtualPaths: Array<Pick<VirtualPath, 'localPath'>>, localPath: string): boolean {
+  return virtualPaths.some(vp => relationToMapping(vp.localPath, localPath) === 'same');
+}
+
+/**
+ * Is one of the user's mapped folders at `localPath`, or somewhere below it?
+ * Such a folder is not theirs to move or remove: the administrator's mapping
+ * (and everyone else using the folder) would lose it, and a nested mapping
+ * has permissions of its own that the folder above it does not decide.
+ */
+export function holdsMappedFolder(virtualPaths: Array<Pick<VirtualPath, 'localPath'>>, localPath: string): boolean {
+  return virtualPaths.some(vp => relationToMapping(vp.localPath, localPath) !== null);
+}
+
+/** Where a mapping's folder lies as seen from `localPath`: there, below it, or neither (null). */
+function relationToMapping(mapped: string, localPath: string): 'same' | 'below' | null {
+  if (isCloudPath(mapped) !== isCloudPath(localPath)) return null;
+  if (!isCloudPath(localPath)) {
+    const from = path.resolve(localPath);
+    const to = path.resolve(mapped);
+    return from === to ? 'same' : inside(from, to) ? 'below' : null;
+  }
+  try {
+    const from = parseCloudPath(localPath);
+    const to = parseCloudPath(mapped);
+    if (!from || !to || from.connectionId !== to.connectionId) return null;
+    if (from.prefix === to.prefix) return 'same';
+    return !from.prefix || to.prefix.startsWith(`${from.prefix}/`) ? 'below' : null;
+  } catch {
+    return null; // an invalid stored path never resolves anyway
+  }
+}
+
 /** Thrown when a path resolves (through a symlink) outside the user's folders. */
 export class PathEscapeError extends Error {
   constructor(public readonly localPath: string) {
@@ -198,7 +232,7 @@ export function escapesRoot(root: string, localPath: string): boolean {
       const real = fs.realpathSync.native(current);
       return !inside(realRoot, path.join(real, ...rest));
     } catch (err) {
-      if (errorCode(err) !== 'ENOENT' && errorCode(err) !== 'ENOTDIR') return true;
+      if (!['ENOENT', 'ENOTDIR', 'ENAMETOOLONG'].includes(errorCode(err) ?? '')) return true;
       // exists as an entry but can't be resolved: a dangling (or looping) link
       try {
         fs.lstatSync(current);
@@ -232,7 +266,7 @@ async function escapesRealRootAsync(realRoot: string, localPath: string): Promis
       const real = await fs.promises.realpath(current);
       return !inside(realRoot, path.join(real, ...rest));
     } catch (err) {
-      if (errorCode(err) !== 'ENOENT' && errorCode(err) !== 'ENOTDIR') return true;
+      if (!['ENOENT', 'ENOTDIR', 'ENAMETOOLONG'].includes(errorCode(err) ?? '')) return true;
       // exists as an entry but can't be resolved: a dangling (or looping) link
       if (await fs.promises.lstat(current).then(() => true, () => false)) return true;
     }

@@ -167,6 +167,27 @@ describe('Web GUI IPC shim (WebServer.injectWebAPI)', () => {
     await expect(ipc().invoke('select-directory')).resolves.toBe('/srv/picked');
   });
 
+  test('server events keep arriving once each after the connection was lost', () => {
+    jest.useFakeTimers();
+    try {
+      const sockets: any[] = [];
+      (window as any).WebSocket = jest.fn(function (this: any) { sockets.push(this); });
+      const activity = jest.fn();
+      const sessions = jest.fn();
+      ipc().on('activity', activity);
+      ipc().on('sessions', sessions);
+      expect(sockets).toHaveLength(1);
+      for (let i = 0; i < 3; i++) {
+        sockets.at(-1).onclose();
+        jest.advanceTimersByTime(5000);
+      }
+      expect(sockets).toHaveLength(4);
+      sockets.at(-1).onmessage({ data: JSON.stringify({ type: 'activity', data: 1 }) });
+      expect(activity.mock.calls).toEqual([[null, 1]]);
+      expect(sessions).not.toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
+  });
+
   test('web-server controls report the browser-hosted server as running and unstoppable', async () => {
     await expect(ipc().invoke('get-web-server-status')).resolves.toMatchObject({ running: true });
     await expect(ipc().invoke('stop-web-server')).resolves.toMatchObject({ success: false });

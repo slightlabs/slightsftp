@@ -70,6 +70,16 @@ test('a WebDAV client lists, uploads, downloads, renames and deletes', async () 
   expect(fs.existsSync(path.join(home, 'renamed.json'))).toBe(false);
 });
 
+test('a folder moved onto its own parent is refused and stays', async () => {
+  const dav = (method: string, where: string, headers: Record<string, string> = {}) =>
+    fetch(`${srv.baseURL}/webdav${where}`, { method, headers: { authorization: AUTH, ...headers } });
+  expect((await dav('MKCOL', '/parent')).status).toBe(201);
+  expect((await dav('MKCOL', '/parent/child')).status).toBe(201);
+  expect((await dav('MOVE', '/parent/child', { destination: `${srv.baseURL}/webdav/parent`, overwrite: 'T' })).status).toBe(409);
+  expect((await dav('PROPFIND', '/parent/child', { depth: '0' })).status).toBe(207);
+  expect((await dav('DELETE', '/parent')).status).toBe(204);
+});
+
 test('a write from another site is refused', async () => {
   const r = await dav('PUT', '/webdav/evil.txt', { body: 'x', headers: { origin: 'https://evil.example' } });
   expect(r.status).toBe(403);

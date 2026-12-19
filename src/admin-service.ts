@@ -18,7 +18,7 @@ import { DatabaseManager } from './database';
 import { ServerManager } from './server-manager';
 import { Listener, Permission, User, VirtualPath, Webhook } from './types';
 import { describeShare } from './shares';
-import { cleanAllowedIps, getLoginGuard, saveGuardSettings } from './login-guard';
+import { TOO_MANY_ATTEMPTS, cleanAllowedIps, getLoginGuard, saveGuardSettings } from './login-guard';
 import { WebhookDispatcher, WebhookInput, describeWebhook, validateWebhookInput } from './webhooks';
 import { beginTotpSetup, confirmTotpSetup, disableTotp, publicUser } from './two-factor';
 import { cleanAuthorizedKeys } from './authorized-keys';
@@ -42,7 +42,7 @@ import * as groups from './groups';
 import { AcmeManager, describeAcme, saveAcmeSettings } from './acme';
 import { EmailNotifier, publicSmtpSettings, saveSmtpSettings } from './email-notify';
 import { publicOidcSettings, saveOidcSettings } from './oidc';
-import { BadRequestError, ConflictError, ForbiddenError, GoneError, NotFoundError, UnavailableError, UpstreamError, errorCode, errorMessage } from './service-errors';
+import { BadRequestError, ConflictError, ForbiddenError, GoneError, NotFoundError, ServiceError, UnavailableError, UpstreamError, errorCode, errorMessage } from './service-errors';
 
 /** Who is asking, and through which front end. */
 export interface Actor {
@@ -587,8 +587,14 @@ export class AdminService {
     return true;
   }
 
-  disableTotp(actor: Actor, code: unknown): boolean {
-    if (!disableTotp(this.db, actor.username, code)) return false;
+  /** `ip`: where the request came from; guessing codes with a stolen session counts like a failed sign-in. */
+  disableTotp(actor: Actor, code: unknown, ip?: string): boolean {
+    const guard = getLoginGuard(this.db);
+    if (ip && guard.isBanned(ip)) throw new ServiceError(TOO_MANY_ATTEMPTS, 429);
+    if (!disableTotp(this.db, actor.username, code)) {
+      if (ip) guard.recordFailure(ip, 'two-factor sign-in', actor.username);
+      return false;
+    }
     this.audit(actor, actor.channel === 'web' ? '2FA_DISABLED' : 'GUI_2FA_DISABLED', 'Two-factor sign-in disabled');
     return true;
   }

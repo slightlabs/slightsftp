@@ -524,12 +524,13 @@ async function loadDashboard() {
 
 async function editWebGUIListener(id) {
   try {
-    // Check if we're in Electron mode
-    if (typeof ipcRenderer === 'undefined') {
-      alert('Changing the web server port from the web interface is not supported.\n\nPlease restart the server with the WEB_PORT environment variable set to your desired port.');
-      return;
-    }
-    
+    // A browser is served by this very server: it cannot restart it, and the port is
+    // set where the server is started
+    const inBrowser = isWebGuiMode();
+    document.getElementById('webServerPortGroup').style.display = inBrowser ? 'none' : '';
+    document.getElementById('webServerRestartNote').style.display = inBrowser ? 'none' : '';
+    document.getElementById('webServerBrowserNote').style.display = inBrowser ? '' : 'none';
+
     const status = await ipcRenderer.invoke('get-web-server-status');
     const currentPort = status.port || 3000;
     
@@ -2482,6 +2483,8 @@ function showClearActivityModal() {
   // Set default to 30 days ago
   const date = new Date();
   date.setDate(date.getDate() - 30);
+  // the field is in local time
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
   document.getElementById('clearBeforeDate').value = date.toISOString().slice(0, 16);
   showModal('clearActivityModal');
 }
@@ -2763,7 +2766,7 @@ document.getElementById('editUserForm').addEventListener('submit', async (e) => 
   const data = {
     password: formData.get('password') || undefined,
     passwordEnabled: formData.get('passwordEnabled') === 'on',
-    publicKey: formData.get('publicKey') || undefined,
+    publicKey: formData.get('publicKey') || '', // empty removes the keys (undefined would keep them)
     guiEnabled: formData.get('guiEnabled') === 'on',
     // read the field itself: it is disabled (left out of FormData) while GUI access is off
     guiRole: e.target.elements.namedItem('guiRole').value === 'viewer' ? 'viewer' : 'admin',
@@ -2858,6 +2861,11 @@ document.getElementById('editWebPortForm').addEventListener('submit', async (e) 
   try {
     await ipcRenderer.invoke('set-setting', 'webHttps', document.getElementById('webServerHttps').checked ? 'true' : 'false');
     await ipcRenderer.invoke('set-setting', 'webBindAddress', document.getElementById('webServerBind').value.trim());
+    if (isWebGuiMode()) {
+      alert('Saved. Restart the server to apply the change.');
+      closeModal('editWebPortModal');
+      return;
+    }
     const status = await ipcRenderer.invoke('get-web-server-status');
     
     // If web server is running, stop it first
@@ -3001,10 +3009,10 @@ async function downloadFile(filename) {
 }
 
 function formatBytes(bytes) {
-  if (bytes === 0) return '0 Bytes';
+  if (!(bytes > 0)) return '0 Bytes';
   const k = 1024;
-  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const i = Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(k)), 0), sizes.length - 1);
   return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
 }
 

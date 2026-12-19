@@ -22,7 +22,7 @@ import { pipelineStages } from './stream-pipeline';
 import express, { Request, Response } from 'express';
 import { DatabaseManager } from './database';
 import { User, VirtualPath } from './types';
-import { resolveUserPathAsync, statListedEntry, virtualFolderChildren } from './path-utils';
+import { holdsMappedFolder, resolveUserPathAsync, statListedEntry, virtualFolderChildren } from './path-utils';
 import './express-types';
 import { vpAllows } from './access-policy';
 import { CloudTarget, cloudPath, cloudTarget, parseCloudPath, receiveCloudFile } from './cloud-storage';
@@ -66,7 +66,9 @@ export function webdavEnabled(db: DatabaseManager): boolean {
   try { return db.getSetting(WEBDAV_SETTING) === 'true'; } catch { return false; }
 }
 
-const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** Text for XML. Characters XML 1.0 has no way to carry (file names may hold them) become U+FFFD. */
+// eslint-disable-next-line no-control-regex
+const xml = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '\ufffd').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** "/a b/c" -> "/webdav/a%20b/c" (collections end with "/"). */
 function href(virtual: string, isDir: boolean): string {
@@ -99,6 +101,7 @@ function mapError(err: unknown): DavError {
     case 'ENOTDIR': return new DavError(409, 'A parent is not a folder');
     case 'EISDIR': return new DavError(405, 'This is a folder');
     case 'EEXIST': return new DavError(405, 'Already exists');
+    case 'ENAMETOOLONG': return new DavError(400, 'The name is too long');
     case 'ENOTEMPTY': return new DavError(409, 'Folder is not empty');
     case 'EACCES':
     case 'EPERM': return new DavError(403, 'Permission denied');
@@ -170,14 +173,17 @@ async function openRead(t: Target, start?: number, end?: number): Promise<Readab
   const source = await t.cloud.backend.read(t.cloud.key, start);
   if (end === undefined) return source;
   let left = end - (start || 0) + 1;
-  return source.pipe(new Transform({
+  const part = new Transform({
     transform(chunk: Buffer, _e, cb) {
       if (left <= 0) return cb();
-      const part = chunk.length > left ? chunk.subarray(0, left) : chunk;
-      left -= part.length;
-      cb(null, part);
+      const piece = chunk.length > left ? chunk.subarray(0, left) : chunk;
+      left -= piece.length;
+      cb(null, piece);
     },
-  }));
+  });
+  // pipe() does not pass errors on: a download that breaks off must end this one
+  source.once('error', err => part.destroy(err));
+  return source.pipe(part);
 }
 
 /** Write a file from a stream (atomically for local folders): size and checksum. */
@@ -187,7 +193,7 @@ async function writeT(db: DatabaseManager, t: Target, body: Readable, stages: No
     return { size: stored.size, checksum: checksumsEnabled(db) ? stored.sha256 : undefined };
   }
   const parent = path.dirname(t.localPath);
-  const temp = path.join(parent, `.${path.basename(t.localPath)}.${crypto.randomBytes(6).toString('hex')}.part`);
+  const temp = path.join(parent, `.${crypto.randomBytes(12).toString('hex')}.part`);
   const hasher = uploadHasher(db);
   try {
     await pipelineStages(body, ...stages, hashStage(hasher), fs.createWriteStream(temp, { flags: 'wx' }));
@@ -241,7 +247,9 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
     }
     signedIn.delete(key);
 
-    if (!user) await verifyPasswordHashAsync(timingDummyHash(), password || 'x');
+    // refusals before the password check take as long as a wrong password, so
+    // response times do not tell which accounts exist
+    if (!password || !usable(user)) await verifyPasswordHashAsync(timingDummyHash(), password || 'x');
     if (!usable(user) || !password || !(await verifyUserPassword(db, user, password, true))) {
       options.logActivity(username || 'unknown', 'WEBDAV_LOGIN_FAILED', '/', false);
       guard.recordFailure(ip, 'WebDAV', username);
@@ -409,6 +417,9 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
     res.status(existing ? 204 : 201).end();
   }
 
+  /** Is another of the user's shared folders in there (with permissions of its own)? */
+  const holdsShared = (user: User, t: Target) => holdsMappedFolder(db.getEffectiveVirtualPaths(user.id!), t.localPath);
+
   // ── DELETE ──
   async function removeTree(user: User, t: Target): Promise<void> {
     need(t, 'canDelete');
@@ -438,7 +449,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
 
   async function del(user: User, virtual: string, res: Response): Promise<void> {
     const t = await requireTarget(user, virtual);
-    if (isMappingRoot(t)) throw new DavError(403, 'Cannot delete a shared folder');
+    if (isMappingRoot(t) || holdsShared(user, t)) throw new DavError(403, 'Cannot delete a shared folder');
     await removeTree(user, t);
     getQuotaManager(db).invalidate(user.username);
     options.logActivity(user.username, 'WEBDAV_DELETE', virtual, true);
@@ -483,6 +494,31 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
     await writeT(db, to, await openRead(from), user.quotaBytes ? [quotaLimiter(quota, user, 0)] : []);
   }
 
+  /**
+   * How two existing or planned places relate on disk (or in the bucket),
+   * whatever mapping, link or spelling leads to them. 'renamed': the same entry
+   * spelled in another case ("a" -> "A" on Windows and macOS).
+   */
+  async function relation(from: Target, to: Target): Promise<'same' | 'renamed' | 'from inside to' | 'to inside from' | null> {
+    if (!!from.cloud !== !!to.cloud) return null;
+    let a = from.localPath;
+    let b = to.localPath;
+    let sep = '/';
+    if (!from.cloud) {
+      sep = path.sep;
+      a = await fs.promises.realpath(from.localPath);
+      b = await fs.promises.realpath(to.localPath)
+        .catch(async () => path.join(await fs.promises.realpath(path.dirname(to.localPath)), path.basename(to.localPath)));
+      if (a === b && from.localPath !== to.localPath && from.localPath.toLowerCase() === to.localPath.toLowerCase()) {
+        const [x, y] = await Promise.all([fs.promises.lstat(from.localPath), fs.promises.lstat(to.localPath)]);
+        if (x.dev === y.dev && x.ino === y.ino) return 'renamed';
+      }
+    }
+    if (a === b) return 'same';
+    const within = (inner: string, outer: string) => inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+    return within(a, b) ? 'from inside to' : within(b, a) ? 'to inside from' : null;
+  }
+
   async function copyOrMove(user: User, virtual: string, req: Request, res: Response, move: boolean): Promise<void> {
     const from = await requireTarget(user, virtual);
     const toVirtual = destination(req);
@@ -493,7 +529,14 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
     if (!(await statT(parentT(to)))?.isDir) throw new DavError(409, 'The destination folder does not exist');
     if (isMappingRoot(to) || (move && isMappingRoot(from))) throw new DavError(403, 'Cannot replace or move a shared folder');
     const overwrite = String(req.headers.overwrite || 'T').toUpperCase() !== 'F';
-    const existing = await statT(to);
+    // Replacing the destination deletes it first: never when that would take the source with it
+    const related = await relation(from, to);
+    if (related === 'same' || (related === 'renamed' && !move)) throw new DavError(403, 'Source and destination are the same');
+    if (related === 'to inside from') throw new DavError(409, 'Cannot copy or move a folder into itself');
+    if (related === 'from inside to') throw new DavError(409, 'Cannot replace a folder with something inside it');
+    if (move && holdsShared(user, from)) throw new DavError(403, 'Cannot replace or move a shared folder');
+    const existing = related === 'renamed' ? null : await statT(to);
+    if (existing && holdsShared(user, to)) throw new DavError(403, 'Cannot replace or move a shared folder');
     if (existing && !overwrite) throw new DavError(412, 'The destination exists');
     if (move) {
       need(from, 'canRename');

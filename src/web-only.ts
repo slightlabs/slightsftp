@@ -70,6 +70,11 @@ function startServer(): void {
       cleanupActivities();
       setInterval(cleanupActivities, 86_400_000).unref();
 
+      // before the listeners, so a listener that cannot start is reported too
+      const webhooks = new WebhookDispatcher(db);
+      const syslog = new SyslogForwarder(db);
+      const email = new EmailNotifier(db);
+
       // Get all listeners and start them
       const listeners = db.getAllListeners();
       logger.info(`📡 Found ${listeners.length} listener(s) configured`);
@@ -91,9 +96,6 @@ function startServer(): void {
       }
       purgeExpired(db);
       setInterval(() => { try { purgeExpired(db); } catch { /* logged on next run */ } }, 3_600_000).unref();
-      const webhooks = new WebhookDispatcher(db);
-      const syslog = new SyslogForwarder(db);
-      const email = new EmailNotifier(db);
       // Let's Encrypt: renewed certificates go to the web server and FTPS listeners without a restart
       let webServerRef: WebServer | null = null;
       const acme = new AcmeManager(db, {

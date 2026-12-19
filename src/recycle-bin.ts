@@ -64,6 +64,7 @@ function moveFile(from: string, to: string): void {
  * remove it permanently when the bin is off (or the move fails).
  */
 export function deleteFile(db: DatabaseManager, username: string, virtualPath: string, localPath: string): 'trashed' | 'deleted' {
+  assertNotFolder(fs.lstatSync(localPath));
   let settings: RecycleSettings;
   try {
     settings = recycleSettings(db);
@@ -99,11 +100,18 @@ async function moveFileAsync(from: string, to: string): Promise<void> {
   }
 }
 
+/** Only files go to the bin this way: a folder would take everything in it along, unchecked and uncounted. */
+function assertNotFolder(st: fs.Stats): void {
+  if (st.isDirectory()) throw Object.assign(new Error('This is a folder'), { code: 'EISDIR' });
+}
+
 /**
  * deleteFile without blocking the event loop (same rules, same outcome), for
  * the file servers and the portal, where a slow disk must not stall everyone.
+ * `originalPath`: where the file belongs, when it was moved aside first.
  */
-export async function deleteFileAsync(db: DatabaseManager, username: string, virtualPath: string, localPath: string): Promise<'trashed' | 'deleted'> {
+export async function deleteFileAsync(db: DatabaseManager, username: string, virtualPath: string, localPath: string, originalPath = localPath): Promise<'trashed' | 'deleted'> {
+  assertNotFolder(await fs.promises.lstat(localPath)); // a link to a folder is just a link
   let settings: RecycleSettings;
   try {
     settings = recycleSettings(db);
@@ -115,9 +123,9 @@ export async function deleteFileAsync(db: DatabaseManager, username: string, vir
       const size = (await fs.promises.stat(localPath)).size;
       const folder = path.join(trashDir(db), crypto.randomBytes(8).toString('hex'));
       await fs.promises.mkdir(folder, { recursive: true });
-      const target = path.join(folder, path.basename(localPath));
+      const target = path.join(folder, path.basename(originalPath));
       await moveFileAsync(localPath, target);
-      db.addTrashItem({ username, virtualPath, originalPath: path.resolve(localPath), trashPath: target, size });
+      db.addTrashItem({ username, virtualPath, originalPath: path.resolve(originalPath), trashPath: target, size });
       return 'trashed';
     } catch (err) {
       if (errorCode(err) === 'ENOENT' && !(await fs.promises.stat(localPath).then(() => true, () => false))) throw err;
@@ -126,6 +134,26 @@ export async function deleteFileAsync(db: DatabaseManager, username: string, vir
   }
   await fs.promises.unlink(localPath);
   return 'deleted';
+}
+
+/**
+ * Rename `from` to `to`, replacing the file there, which is deleted the way the
+ * recycle-bin settings say. The old file is only moved aside until the rename
+ * has worked: a rename that fails (the source is gone, another file system)
+ * leaves it where it was.
+ */
+export async function renameReplacing(db: DatabaseManager, username: string, virtualTarget: string, from: string, to: string): Promise<'trashed' | 'deleted'> {
+  await fs.promises.lstat(from);
+  const aside = path.join(path.dirname(to), `.${crypto.randomBytes(8).toString('hex')}.replaced`);
+  await fs.promises.rename(to, aside);
+  try {
+    await fs.promises.rename(from, to);
+  } catch (err) {
+    await fs.promises.rename(aside, to)
+      .catch(undo => logger.error(`Could not put ${to} back after a failed rename; it is now ${aside}: ${errorMessage(undo)}`));
+    throw err;
+  }
+  return deleteFileAsync(db, username, virtualTarget, aside, to);
 }
 
 /** Put an item back where it was ("name (restored).ext" if that name is taken). */

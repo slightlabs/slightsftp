@@ -51,6 +51,8 @@ export interface AcmeStatus {
   state: 'off' | 'pending' | 'valid' | 'error';
   domains?: string[];
   notAfter?: string;
+  /** directory URL of the CA that issued the certificate in use */
+  directory?: string;
   lastAttemptAt?: string;
   lastError?: string;
 }
@@ -353,10 +355,10 @@ export async function createCsr(domains: string[]): Promise<{ keyPem: string; cs
 }
 
 /** Expiry and names of a PEM certificate (the first in a chain). */
-export function describeCertificate(pem: string): { notAfter: Date; domains: string[] } {
+export function describeCertificate(pem: string): { notAfter: Date; domains: string[]; issuer: string } {
   const x = new crypto.X509Certificate(pem);
   const domains = (x.subjectAltName || '').split(',').map(s => s.trim()).filter(s => s.startsWith('DNS:')).map(s => s.slice(4).toLowerCase());
-  return { notAfter: new Date(x.validTo), domains };
+  return { notAfter: new Date(x.validTo), domains, issuer: x.issuer || '' };
 }
 
 // ── issuing and renewing ─────────────────────────────────────────────────
@@ -397,14 +399,17 @@ export class AcmeManager {
     this.firstCheck = null;
   }
 
-  /** Whether the current certificate is missing, for other names, or due for renewal. */
+  /** Whether the current certificate is missing, for other names, from another CA, or due for renewal. */
   isDue(settings = readAcmeSettings(this.db), now = Date.now()): boolean {
     if (!settings.enabled || !settings.domains.length) return false;
     if (!fs.existsSync(this.certPath) || !fs.existsSync(this.keyPath)) return true;
     try {
-      const { notAfter, domains } = describeCertificate(fs.readFileSync(this.certPath, 'utf8'));
+      const { notAfter, domains, issuer } = describeCertificate(fs.readFileSync(this.certPath, 'utf8'));
       const sameNames = settings.domains.length === domains.length && settings.domains.every(d => domains.includes(d));
-      return !sameNames || notAfter.getTime() - now < RENEW_BEFORE_MS;
+      const wanted = directoryUrl(settings);
+      // certificates from before the CA was recorded: Let's Encrypt's staging ones say so themselves
+      const issuedBy = readAcmeStatus(this.db).directory ?? (/\(STAGING\)/i.test(issuer) ? ACME_DIRECTORIES.staging : wanted);
+      return !sameNames || issuedBy !== wanted || notAfter.getTime() - now < RENEW_BEFORE_MS;
     } catch {
       return true;
     }
@@ -452,7 +457,7 @@ export class AcmeManager {
       fs.renameSync(`${this.certPath}.new`, this.certPath);
       this.db.setSetting('tlsCertPath', this.certPath);
       this.db.setSetting('tlsKeyPath', this.keyPath);
-      writeStatus(this.db, { state: 'valid', domains, notAfter: notAfter.toISOString(), lastAttemptAt: started });
+      writeStatus(this.db, { state: 'valid', domains, notAfter: notAfter.toISOString(), directory: url, lastAttemptAt: started });
       logger.info(`ACME: certificate for ${domains.join(', ')} issued, valid until ${notAfter.toISOString()}`);
       this.options.log?.('CERTIFICATE_ISSUED', domains.join(', '), true);
       const issued = { key: keyPem, cert: chain, notAfter, domains };

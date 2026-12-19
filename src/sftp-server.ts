@@ -12,7 +12,7 @@ import { findAuthorizedKey, parseAuthorizedKeys } from './authorized-keys';
 import { UploadHasher, uploadChecksum, uploadHasher } from './checksum';
 import { getQuotaManager } from './quota';
 import { getLimiter } from './bandwidth';
-import { deleteFileAsync } from './recycle-bin';
+import { deleteFileAsync, renameReplacing } from './recycle-bin';
 import { verifyUserPassword } from './credentials';
 import { timingDummyHash, verifyPasswordHashAsync } from './password';
 import { maxConnections, preAuthTimeoutMs } from './connection-limits';
@@ -20,10 +20,10 @@ import { FORCE_CLOSE_AFTER_MS, waitUntilIdle } from './drain';
 import { sshAlgorithmProfile, sshServerAlgorithms } from './crypto-policy';
 import { SessionTransferStats, TransferHandle, TransferTracker } from './transfers';
 import {
-  PathEscapeError, matchVirtualPath, statListedEntry, normalizeClientPath, resolveUserPathAsync, virtualFolderChildren,
+  PathEscapeError, holdsMappedFolder, isMappedFolder, matchVirtualPath, statListedEntry, normalizeClientPath, resolveUserPathAsync, virtualFolderChildren,
 } from './path-utils';
 import { ListenerAction, protocolAllows, writeAccess as writeAccessFor } from './access-policy';
-import { CloudEntry, CloudTarget, StagedDownload, cloudTarget, entryMode, isCloudPath, stagingFile } from './cloud-storage';
+import { CloudEntry, CloudTarget, StagedDownload, cloudTarget, entryMode, isCloudPath, renameCloudReplacing, stagingFile } from './cloud-storage';
 import { errorCode, errorField, errorMessage } from './service-errors';
 
 let cryptoModeLogged = false;
@@ -67,6 +67,12 @@ const SFTP_OPEN_MODE = {
   TRUNC: 0x00000010,
   EXCL: 0x00000020
 };
+
+/**
+ * Any of these changes the file, so write permission is needed. TRUNC counts on
+ * its own too: without WRITE it still empties the file.
+ */
+const SFTP_WRITE_FLAGS = SFTP_OPEN_MODE.WRITE | SFTP_OPEN_MODE.APPEND | SFTP_OPEN_MODE.CREAT | SFTP_OPEN_MODE.TRUNC;
 
 /** An SFTP handle on a cloud file: the client reads / writes a local staging copy. */
 interface CloudFile {
@@ -123,11 +129,16 @@ interface InFlightRange { start: number; end: number; write: boolean; done: Prom
  */
 function onFd<T>(open: OpenFile, op: (done: (err: NodeJS.ErrnoException | null, value?: T) => void) => void, after?: Promise<void> | null): Promise<T> {
   open.pending++;
-  const run = () => new Promise<T>((resolve, reject) => op((err, value) => {
-    if (--open.pending === 0) open.drained.splice(0).forEach(fn => fn());
-    if (err) reject(err);
-    else resolve(value as T);
-  }));
+  const run = () => new Promise<T>((resolve, reject) => {
+    const done = (err: NodeJS.ErrnoException | null, value?: T) => {
+      releasePending(open);
+      if (err) reject(err);
+      else resolve(value as T);
+    };
+    // fs calls throw at once for arguments they cannot take: still no longer in
+    // flight, or CLOSE would wait for it forever
+    try { op(done); } catch (err) { done(err as NodeJS.ErrnoException); }
+  });
   return after ? after.then(run) : run();
 }
 
@@ -172,6 +183,11 @@ function realpathOf(p: string): Promise<string> {
 
 /** Directory entries sent per READDIR reply (clients ask until EOF). */
 const READDIR_PAGE = 128;
+/** ... and names in it, in bytes: clients refuse packets over 256 KB, and object names can be 1 KB (each is sent twice). */
+const READDIR_PAGE_NAME_BYTES = 64 * 1024;
+
+/** A byte position the file system can take (SFTP offsets are 64-bit, JavaScript's exact integers 53). */
+const validRange = (offset: number, length: number): boolean => offset >= 0 && Number.isSafeInteger(offset + length);
 
 function withCloud<T>(db: DatabaseManager, localPath: string, fn: (t: CloudTarget) => Promise<T>): Promise<T> {
   return Promise.resolve().then(() => fn(cloudTarget(db, localPath)!));
@@ -183,7 +199,7 @@ function withCloud<T>(db: DatabaseManager, localPath: string, fn: (t: CloudTarge
  */
 async function openCloudFile(db: DatabaseManager, localPath: string, flags: number) {
   const target = cloudTarget(db, localPath)!;
-  const write = flags & (SFTP_OPEN_MODE.WRITE | SFTP_OPEN_MODE.APPEND | SFTP_OPEN_MODE.CREAT);
+  const write = flags & SFTP_WRITE_FLAGS;
   const existing = await target.backend.stat(target.key);
   if (existing?.isDir) throw Object.assign(new Error('Is a folder'), { code: 'EISDIR' });
   if ((flags & SFTP_OPEN_MODE.EXCL) && existing) throw Object.assign(new Error('Already exists'), { code: 'EEXIST' });
@@ -245,12 +261,14 @@ export class SFTPServer extends EventEmitter {
   private listener: Listener;
   private db: DatabaseManager;
   private hostKeys: Buffer[] = [];
-  /** files: names still to send (local folders); entries: the whole listing (cloud / virtual folders) */
+  /** files: names to send (local folders); entries: the whole listing (cloud / virtual folders); next: how far READDIR has got */
   private dirHandles: Map<string, { path: string; root?: string; files: string[]; next?: number; entries?: CloudEntry[]; sentAll: boolean; client: SshClient }> | null = null;
   private idleTimeoutMs: number = 300000; // 5 minutes default
   /** every SSH connection, signed in or not (stop() disconnects them) */
   private connections = new Set<SshClient>();
   private clientTimeouts: Map<SshClient, NodeJS.Timeout> = new Map();
+  /** requests each client is waiting for (a CLOSE may upload to cloud storage for minutes) */
+  private busy = new WeakMap<SshClient, number>();
   private activeSessions: Map<string, ClientSession> = new Map();
   private transfers = new TransferTracker();
 
@@ -325,12 +343,34 @@ export class SFTPServer extends EventEmitter {
         // "none" and key-probe attempts are normal parts of the SSH handshake;
         // only real password / signed public-key attempts count as failures
         let failedAttempts = 0;
+        const realAttempt = (ctx: ssh2.AuthContext) => ctx.method === 'password' || (ctx.method === 'publickey' && !!ctx.signature);
         const countFailure = (ctx: ssh2.AuthContext) => {
-          if (ctx.method === 'password' || (ctx.method === 'publickey' && ctx.signature)) {
+          if (realAttempt(ctx)) {
             failedAttempts++;
             guard.recordFailure(ipAddress, 'SFTP', ctx.username);
           }
         };
+        // The log follows the same rule: every client asks with "none" first, and offers
+        // its keys one by one. Offers are logged (once) only when the client leaves
+        // without signing in; "none" says nothing about the user.
+        let unloggedOffer: (() => void) | undefined;
+        let failureLogged = false;
+        const logFailure = (ctx: ssh2.AuthContext, reason: string) => {
+          const name = ctx.username;
+          const log = () => {
+            failureLogged = true;
+            this.emit('activity', {
+              listenerId: this.listener.id!,
+              username: name,
+              action: `LOGIN_FAILED (${reason}) [${ipAddress}:${remotePort}]`,
+              path: '/',
+              success: false
+            });
+          };
+          if (realAttempt(ctx)) log();
+          else if (ctx.method !== 'none') unloggedOffer ??= log;
+        };
+        client.once('close', () => { if (!authenticatedUser && !failureLogged) unloggedOffer?.(); });
         // One connection may not keep guessing: after MAX_AUTH_ATTEMPTS failures, or
         // once the address is banned (by this connection or another), hang up
         const hangUpIfDone = () => {
@@ -363,36 +403,18 @@ export class SFTPServer extends EventEmitter {
           const user = this.db.getUser(username);
 
           if (!user) {
-            this.emit('activity', {
-              listenerId: this.listener.id!,
-              username: username,
-              action: `LOGIN_FAILED (User not found) [${ipAddress}:${remotePort}]`,
-              path: '/',
-              success: false
-            });
+            logFailure(ctx, 'User not found');
             return refuse(ctx);
           }
 
           const userListeners = this.db.getEffectiveUserListeners(user.id!);
           if (!userListeners.includes(this.listener.id!)) {
-            this.emit('activity', {
-              listenerId: this.listener.id!,
-              username: username,
-              action: `LOGIN_FAILED (Not authorized for this listener) [${ipAddress}:${remotePort}]`,
-              path: '/',
-              success: false
-            });
+            logFailure(ctx, 'Not authorized for this listener');
             return refuse(ctx);
           }
 
           if (!userIpAllowed(user, ipAddress)) {
-            this.emit('activity', {
-              listenerId: this.listener.id!,
-              username: username,
-              action: `LOGIN_FAILED (IP not allowed) [${ipAddress}:${remotePort}]`,
-              path: '/',
-              success: false
-            });
+            logFailure(ctx, 'IP not allowed');
             return refuse(ctx);
           }
 
@@ -419,13 +441,7 @@ export class SFTPServer extends EventEmitter {
                 guard.recordSuccess(ipAddress);
                 return ctx.accept();
               }
-              this.emit('activity', {
-                listenerId: this.listener.id!,
-                username: username,
-                action: `LOGIN_FAILED (Invalid password) [${ipAddress}:${remotePort}]`,
-                path: '/',
-                success: false
-              });
+              logFailure(ctx, 'Invalid password');
               countFailure(ctx);
               ctx.reject();
               return hangUpIfDone();
@@ -466,16 +482,8 @@ export class SFTPServer extends EventEmitter {
             }
           }
 
-          this.emit('activity', {
-            listenerId: this.listener.id!,
-            username: username,
-            action: `LOGIN_FAILED (Invalid public key or auth method) [${ipAddress}:${remotePort}]`,
-            path: '/',
-            success: false
-          });
-          countFailure(ctx);
-          ctx.reject();
-          hangUpIfDone();
+          logFailure(ctx, 'Invalid public key or auth method');
+          refuse(ctx); // a password for an account without one takes as long as a wrong one
         });
 
         client.on('ready', () => {
@@ -630,10 +638,16 @@ export class SFTPServer extends EventEmitter {
                 };
                 return registerRequest(event, (reqId: unknown, ...args: unknown[]) => {
                   const id = reqId as number;
+                  // every request is activity, and a client waiting for an answer is not idle
+                  if (!channelClosed) this.resetIdleTimeout(client, username!);
                   try {
                     const result = handler(reqId, ...args) as PromiseLike<unknown> | undefined;
                     // async handlers: the same answer for a path that escapes, later
-                    if (result && typeof result.then === 'function') result.then(undefined, (err: unknown) => refuse(id, args, err));
+                    if (result && typeof result.then === 'function') {
+                      this.busy.set(client, (this.busy.get(client) ?? 0) + 1);
+                      const answered = () => { this.busy.set(client, (this.busy.get(client) ?? 1) - 1); };
+                      result.then(answered, (err: unknown) => { answered(); refuse(id, args, err); });
+                    }
                   } catch (err) {
                     if (!(err instanceof PathEscapeError)) throw err;
                     refuse(id, args, err);
@@ -643,7 +657,7 @@ export class SFTPServer extends EventEmitter {
 
               // SFTP command handlers
               sftp.on('OPEN', (reqId, filename, flags, attrs) => {
-                const writeFlag = flags & (SFTP_OPEN_MODE.WRITE | SFTP_OPEN_MODE.APPEND | SFTP_OPEN_MODE.CREAT);
+                const writeFlag = flags & SFTP_WRITE_FLAGS;
                 const readFlag = flags & SFTP_OPEN_MODE.READ;
                 const truncate = !!(flags & SFTP_OPEN_MODE.TRUNC);
                 const appendFlag = !!(flags & SFTP_OPEN_MODE.APPEND);
@@ -780,8 +794,6 @@ export class SFTPServer extends EventEmitter {
               });
 
               sftp.on('READ', (reqId, handle, offset, length) => {
-                this.resetIdleTimeout(client, username!);
-
                 const handleNum = handle.readUInt32BE(0);
                 // only a handle this session opened: never another fd of the server process
                 const open = openFiles.get(handleNum);
@@ -792,6 +804,7 @@ export class SFTPServer extends EventEmitter {
                   logActivity('READ_DENIED (not opened for reading)', open.path, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
+                if (!validRange(offset, length)) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid offset');
                 const staged = open.cloud?.download;
                 if (staged && !staged.done && staged.written < offset + length) {
                   // a cloud file still downloading: answer once these bytes are here
@@ -820,8 +833,6 @@ export class SFTPServer extends EventEmitter {
               });
 
               sftp.on('WRITE', (reqId, handle, offset, data) => {
-                this.resetIdleTimeout(client, username!);
-
                 // We don't have the filename in WRITE: write permission (listener AND
                 // virtual path) was checked in OPEN, which records writable handles
                 const handleNum = handle.readUInt32BE(0);
@@ -848,6 +859,7 @@ export class SFTPServer extends EventEmitter {
 
               const writeChunk = (reqId: number, handleNum: number, open: OpenFile, offset: number, data: Buffer) => {
                 if (channelClosed) return;
+                if (!validRange(offset, data.length)) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid offset');
 
                 // Append permission only: add to the end, never change existing bytes
                 if (open.appendOnly && offset < open.end) {
@@ -912,9 +924,9 @@ export class SFTPServer extends EventEmitter {
                 transfer.live.end();
                 // the client may have gone while the fd was closing: log, but do not answer
                 const reply = (code: number, message?: string) => { if (!channelClosed) sftp.status(reqId, code, message); };
-                const finish = (closeErr: NodeJS.ErrnoException | null) => {
+                const finish = (closeErr: NodeJS.ErrnoException | null): void | Promise<void> => {
                   if (transfer.cloud) {
-                    finishCloudFile(this.db, transfer.cloud, transfer.write, transfer.hasher).then(sum => {
+                    return finishCloudFile(this.db, transfer.cloud, transfer.write, transfer.hasher).then(sum => {
                       if (transfer.write) logActivity('UPLOAD', transfer.path, true, transfer.bytes, sum);
                       else logActivity('DOWNLOAD', transfer.path, true, transfer.bytes);
                       reply(SFTP_STATUS_CODE.OK);
@@ -923,7 +935,6 @@ export class SFTPServer extends EventEmitter {
                       logActivity('UPLOAD_FAILED', transfer.path, false, transfer.bytes);
                       reply(SFTP_STATUS_CODE.FAILURE, 'Upload to cloud storage failed');
                     });
-                    return;
                   }
                   if (closeErr) {
                     logger.warn('SFTP CLOSE error:', closeErr);
@@ -938,14 +949,13 @@ export class SFTPServer extends EventEmitter {
                   }
                   reply(SFTP_STATUS_CODE.OK);
                 };
-                whenIdle(transfer).then(() => fs.close(handleNum, finish));
+                return whenIdle(transfer)
+                  .then(() => new Promise<NodeJS.ErrnoException | null>(resolve => fs.close(handleNum, err => resolve(err ?? null))))
+                  .then(finish);
               });
 
               sftp.on('OPENDIR', (reqId, dirPath) => {
                 logger.debug(`[OPENDIR] Request ${reqId} for path: ${dirPath}`);
-                
-                // Reset idle timeout on activity
-                this.resetIdleTimeout(client, username!);
                 
                 const children = virtualFolder(dirPath);
                 if (children) {
@@ -1004,17 +1014,25 @@ export class SFTPServer extends EventEmitter {
               });
 
               sftp.on('READDIR', (reqId, handle) => {
-                this.resetIdleTimeout(client, username!);
                 const handleData = this.dirHandles?.get(handle.toString());
                 if (!handleData || handleData.client !== client) {
                   return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
                 }
                 if (handleData.sentAll) return sftp.status(reqId, SFTP_STATUS_CODE.EOF);
 
-                // Cloud and virtual folders: the listing is already in memory, send it whole
+                // Cloud and virtual folders: the listing is already in memory, send the next page
                 if (handleData.entries) {
-                  handleData.sentAll = true;
-                  return sftp.name(reqId, handleData.entries.map(e => {
+                  const { entries } = handleData;
+                  const start = handleData.next ?? 0;
+                  let end = start;
+                  let nameBytes = 0;
+                  while (end < entries.length && end - start < READDIR_PAGE && nameBytes < READDIR_PAGE_NAME_BYTES) nameBytes += Buffer.byteLength(entries[end++].name);
+                  if (end === start) {
+                    handleData.sentAll = true;
+                    return sftp.status(reqId, SFTP_STATUS_CODE.EOF);
+                  }
+                  handleData.next = end;
+                  return sftp.name(reqId, entries.slice(start, end).map(e => {
                     const attrs = cloudAttrs(e);
                     return { filename: e.name, longname: this.formatLongname(e.name, { mode: attrs.mode, size: e.size, mtime: e.mtime }), attrs };
                   }));
@@ -1059,7 +1077,6 @@ export class SFTPServer extends EventEmitter {
 
               // Attributes of an open file (clients ask after OPEN, e.g. for the size)
               sftp.on('FSTAT', (reqId, handle) => {
-                this.resetIdleTimeout(client, username!);
                 const handleNum = handle.readUInt32BE(0);
                 const open = openFiles.get(handleNum);
                 if (!open) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid handle');
@@ -1082,19 +1099,98 @@ export class SFTPServer extends EventEmitter {
                 }, () => sftp.status(reqId, SFTP_STATUS_CODE.FAILURE));
               });
 
-              // Setting attributes: only timestamps are applied (clients preserve the
-              // original modification time after an upload). Ownership and mode are
-              // accepted and ignored: they belong to the server account, not the user.
+              // Setting attributes: the size (truncate / extend) and timestamps (clients
+              // preserve the original modification time after an upload) are applied.
+              // Ownership and mode are accepted and ignored: they belong to the server
+              // account, not the user.
               const hasTimes = (attrs: ssh2.InputAttributes | undefined) => !!attrs && typeof attrs.mtime === 'number' && typeof attrs.atime === 'number';
 
+              const sizeOf = (attrs: ssh2.InputAttributes | undefined): number | undefined => {
+                const size = (attrs as { size?: unknown } | undefined)?.size;
+                return typeof size === 'number' ? size : undefined;
+              };
+              const quotaExceeded = (filePath: string) => {
+                logActivity('WRITE_DENIED (quota exceeded)', filePath, false);
+                return Object.assign(new Error('Storage quota exceeded'), { code: 'EQUOTA' });
+              };
+
+              /** Change the size of a file open for writing, after the READs / WRITEs before it. */
+              const resizeOpen = async (fd: number, open: OpenFile, size: number): Promise<void> => {
+                const before = open.end;
+                const change = size - before;
+                if (change > 0 && authenticatedUser?.quotaBytes && quota.wouldExceed(authenticatedUser, change)) throw quotaExceeded(open.path);
+                // claimed at once, as WRITE does: later requests count from the new size
+                open.end = size;
+                if (change) quota.adjust(username!, change);
+                open.hasher?.giveUp(); // no longer the bytes it saw
+                const turn = rangeTurn(open, 0, Infinity, true);
+                try {
+                  await onFd<void>(open, done => fs.ftruncate(fd, size, done), turn.after);
+                } catch (err) {
+                  if (change) quota.adjust(username!, -change);
+                  if (open.end === size) open.end = before;
+                  throw err;
+                } finally {
+                  turn.finish();
+                }
+              };
+
+              /** Change the size of a file by its path (a cloud object only while this session has it open). */
+              const resizePath = async (filePath: string, realPath: string, size: number): Promise<void> => {
+                for (const [fd, open] of openFiles) {
+                  if (!open.write || open.localPath !== realPath) continue;
+                  await open.quotaReady;
+                  return resizeOpen(fd, open, size);
+                }
+                if (isCloudPath(realPath)) {
+                  const entry = await withCloud(this.db, realPath, t => t.backend.stat(t.key));
+                  if (!entry) throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+                  if (entry.isDir || entry.size !== size) throw Object.assign(new Error('Objects in cloud storage cannot be resized'), { code: 'ENOTSUP' });
+                  return;
+                }
+                const st = await fs.promises.stat(realPath);
+                if (!st.isFile()) throw Object.assign(new Error('Not a file'), { code: 'EISDIR' });
+                const change = size - st.size;
+                if (!change) return;
+                if (authenticatedUser?.quotaBytes && change > 0) {
+                  await quota.usage(authenticatedUser).catch(() => undefined);
+                  if (quota.wouldExceed(authenticatedUser, change)) throw quotaExceeded(filePath);
+                }
+                await fs.promises.truncate(realPath, size);
+                quota.adjust(username!, change);
+              };
+              const resizeStatus = (reqId: number, err: unknown) => {
+                if (channelClosed) return;
+                const code = errorCode(err);
+                if (code === 'ENOENT') sftp.status(reqId, SFTP_STATUS_CODE.NO_SUCH_FILE);
+                else if (code === 'EACCES' || code === 'EPERM') sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
+                else if (code === 'ENOTSUP') sftp.status(reqId, SFTP_STATUS_CODE.OP_UNSUPPORTED, errorMessage(err));
+                else sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, code === 'EQUOTA' ? 'Storage quota exceeded' : undefined);
+              };
+
               sftp.on('SETSTAT', (reqId, filePath, attrs) => {
-                this.resetIdleTimeout(client, username!);
                 if (!checkPermission('canEdit', filePath) && !checkPermission('canCreate', filePath)) {
                   logActivity('SETSTAT_DENIED', filePath, false);
                   return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
                 }
+                const size = sizeOf(attrs);
+                if (size !== undefined) {
+                  // cutting or extending an existing file is editing it
+                  if (writeAccess(filePath, true, true) !== 'full') {
+                    logActivity('SETSTAT_DENIED', filePath, false);
+                    return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
+                  }
+                  if (!validRange(size, 0)) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid size');
+                }
                 return ordered('change', async () => {
                   const realPath = await pathMapper(filePath, true);
+                  if (size !== undefined) {
+                    try {
+                      await resizePath(filePath, realPath, size);
+                    } catch (err) {
+                      return resizeStatus(reqId, err);
+                    }
+                  }
                   if (isCloudPath(realPath)) return sftp.status(reqId, SFTP_STATUS_CODE.OK); // object stores keep their own times
                   try {
                     await fs.promises.stat(realPath);
@@ -1107,20 +1203,36 @@ export class SFTPServer extends EventEmitter {
               });
 
               sftp.on('FSETSTAT', (reqId, handle, attrs) => {
-                this.resetIdleTimeout(client, username!);
                 const handleNum = handle.readUInt32BE(0);
                 const open = openFiles.get(handleNum);
                 if (!open) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid handle');
-                if (open.cloud || !open.write || !hasTimes(attrs)) return sftp.status(reqId, SFTP_STATUS_CODE.OK);
-                onFd<void>(open, done => fs.futimes(handleNum, attrs.atime, attrs.mtime, done)).then(
-                  () => sftp.status(reqId, SFTP_STATUS_CODE.OK),
-                  () => sftp.status(reqId, SFTP_STATUS_CODE.FAILURE)
+                const size = sizeOf(attrs);
+                if (size !== undefined) {
+                  // with Append permission only, the bytes already there stay as they are
+                  if (!open.write || (open.appendOnly && size !== open.end)) {
+                    logActivity('SETSTAT_DENIED', open.path, false);
+                    return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
+                  }
+                  if (!validRange(size, 0)) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid size');
+                }
+                // (files open for reading, and objects in cloud storage, keep their times)
+                const setTimes = () => open.cloud || !open.write || !hasTimes(attrs) ? undefined
+                  : onFd<void>(open, done => fs.futimes(handleNum, attrs.atime, attrs.mtime, done));
+                const apply = async () => {
+                  if (size !== undefined) await resizeOpen(handleNum, open, size);
+                  await setTimes();
+                };
+                // the quota figure may still be measured (see WRITE); counted as pending, so a CLOSE behind it waits
+                open.pending++;
+                const applied = open.quotaReady ? open.quotaReady.then(apply) : apply();
+                return applied.finally(() => releasePending(open)).then(
+                  () => { if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.OK); },
+                  err => resizeStatus(reqId, err)
                 );
               });
 
               // STAT follows symlinks, LSTAT does not
               const statRequest = (kind: 'STAT' | 'LSTAT') => (reqId: number, filePath: string) => {
-                this.resetIdleTimeout(client, username!);
                 if (virtualFolder(filePath)) return sftp.attrs(reqId, virtualFolderAttrs());
                 return ordered('read', async () => {
                   const realPath = await pathMapper(filePath);
@@ -1175,7 +1287,8 @@ export class SFTPServer extends EventEmitter {
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
                   } catch (err) {
                     logActivity('REMOVE_FAILED', filePath, false);
-                    sftp.status(reqId, SFTP_STATUS_CODE.FAILURE);
+                    if (errorCode(err) === 'EISDIR') sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'This is a folder');
+                    else sftp.status(reqId, errorCode(err) === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
                   }
                 });
               });
@@ -1187,6 +1300,10 @@ export class SFTPServer extends EventEmitter {
                 }
                 return ordered('change', async () => {
                   const realPath = await pathMapper(dirPath, true);
+                  if (isMappedFolder(virtualPaths, realPath)) {
+                    logActivity('RMDIR_DENIED (shared folder)', dirPath, false);
+                    return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED, 'Cannot remove a shared folder');
+                  }
                   try {
                     if (isCloudPath(realPath)) await withCloud(this.db, realPath, t => t.backend.rmdir(t.key));
                     else await fs.promises.rmdir(realPath);
@@ -1235,6 +1352,10 @@ export class SFTPServer extends EventEmitter {
                 return ordered('change', async () => {
                   const realOldPath = await pathMapper(oldPath, true);
                   const realNewPath = await pathMapper(newPath, true);
+                  if (holdsMappedFolder(virtualPaths, realOldPath)) {
+                    logActivity('RENAME_DENIED (shared folder)', label, false);
+                    return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED, 'Cannot rename a shared folder');
+                  }
                   if (isCloudPath(realOldPath) || isCloudPath(realNewPath)) {
                     const from = isCloudPath(realOldPath) ? cloudTarget(this.db, realOldPath) : null;
                     const to = isCloudPath(realNewPath) ? cloudTarget(this.db, realNewPath) : null;
@@ -1244,14 +1365,17 @@ export class SFTPServer extends EventEmitter {
                       return sftp.status(reqId, SFTP_STATUS_CODE.OP_UNSUPPORTED, 'Cannot move between different storage locations');
                     }
                     try {
+                      const source = await from.backend.stat(from.key);
+                      if (!source) throw Object.assign(new Error('not found'), { code: 'ENOENT' });
                       const existing = from.key === to.key ? null : await to.backend.stat(to.key);
                       if (existing) {
-                        if (existing.isDir || !checkPermission('canDelete', newPath)) return refuseReplace();
-                        await to.backend.remove(to.key);
+                        if (existing.isDir || source.isDir || !checkPermission('canDelete', newPath)) return refuseReplace();
+                        await renameCloudReplacing(from, to);
                         logActivity('REMOVE (replaced by rename)', newPath, true);
                         quota.invalidate(username!);
+                      } else {
+                        await from.backend.rename(from.key, to.key);
                       }
-                      await from.backend.rename(from.key, to.key);
                       logActivity('RENAME', label, true);
                       sftp.status(reqId, SFTP_STATUS_CODE.OK);
                     } catch (err) {
@@ -1270,11 +1394,12 @@ export class SFTPServer extends EventEmitter {
                       && await realpathOf(realOldPath) === await realpathOf(realNewPath);
                     if (target && !sameFile) {
                       if (target.isDirectory() || !checkPermission('canDelete', newPath)) return refuseReplace();
-                      const outcome = await deleteFileAsync(this.db, username!, normalizeClientPath(newPath), realNewPath);
+                      const outcome = await renameReplacing(this.db, username!, normalizeClientPath(newPath), realOldPath, realNewPath);
                       logActivity(outcome === 'trashed' ? 'REMOVE (replaced by rename, to recycle bin)' : 'REMOVE (replaced by rename)', newPath, true);
                       quota.invalidate(username!);
+                    } else {
+                      await fs.promises.rename(realOldPath, realNewPath);
                     }
-                    await fs.promises.rename(realOldPath, realNewPath);
                     logActivity('RENAME', label, true);
                     sftp.status(reqId, SFTP_STATUS_CODE.OK);
                   } catch (err) {
@@ -1442,6 +1567,7 @@ export class SFTPServer extends EventEmitter {
     
     // Set new timeout
     const timeout = setTimeout(() => {
+      if ((this.busy.get(client) ?? 0) > 0) return this.resetIdleTimeout(client, username);
       logger.debug(`[IDLE TIMEOUT] Force disconnecting idle client: ${username}`);
       client.end();
       this.clientTimeouts.delete(client);
@@ -1465,7 +1591,7 @@ export class SFTPServer extends EventEmitter {
   convertSFTPFlags(flags: number): number {
     const C = fs.constants;
     const read = !!(flags & SFTP_OPEN_MODE.READ);
-    const write = !!(flags & (SFTP_OPEN_MODE.WRITE | SFTP_OPEN_MODE.APPEND | SFTP_OPEN_MODE.CREAT | SFTP_OPEN_MODE.TRUNC));
+    const write = !!(flags & SFTP_WRITE_FLAGS);
     let out = read && write ? C.O_RDWR : write ? C.O_WRONLY : C.O_RDONLY;
     if (flags & SFTP_OPEN_MODE.CREAT) out |= C.O_CREAT;
     if (flags & SFTP_OPEN_MODE.TRUNC) out |= C.O_TRUNC;

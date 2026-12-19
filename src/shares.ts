@@ -219,6 +219,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
       await fn(req, res);
     } catch (err) {
       if (err instanceof ShareError) res.status(err.status).json({ error: errorMessage(err) });
+      else if (errorCode(err) === 'ENAMETOOLONG') res.status(400).json({ error: 'The name is too long' });
       else if (errorCode(err) === 'ENOENT') res.status(404).json({ error: 'Not found' });
       else {
         logger.error('Share error:', err);
@@ -309,11 +310,20 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
       if (!db.claimShareDownload(ctx.share.id!)) throw new ShareError(410, 'This link has reached its download limit');
       rememberDownload(ctx.share.id!, req.ip, target.virtual);
     };
+    // HEAD (link previews, scanners, download managers) sends no file: not a download
+    const headOnly = (name: string, size: number): boolean => {
+      if (req.method !== 'HEAD') return false;
+      res.attachment(name);
+      res.setHeader('Content-Length', String(size));
+      res.end();
+      return true;
+    };
     const cloud = cloudTarget(db, target.localPath);
     if (cloud) {
       const entry = await cloud.backend.stat(cloud.key);
       if (!entry) throw new ShareError(404, 'Not found');
       if (entry.isDir) throw new ShareError(400, 'Cannot download a folder');
+      if (headOnly(entry.name || 'download', entry.size)) return;
       claim();
       options.logActivity(ctx.share.owner, 'SHARE_DOWNLOAD', target.virtual, true);
       await sendCloudFile(res, cloud.backend, cloud.key, entry, getLimiter(db, ctx.owner, 'download'));
@@ -321,6 +331,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     }
     const stat = await fs.promises.stat(target.localPath);
     if (stat.isDirectory()) throw new ShareError(400, 'Cannot download a folder');
+    if (headOnly(path.basename(target.localPath), stat.size)) return;
     claim();
     options.logActivity(ctx.share.owner, 'SHARE_DOWNLOAD', target.virtual, true);
     await sendFileThrottled(res, target.localPath, path.basename(target.localPath), getLimiter(db, ctx.owner, 'download'));
@@ -349,7 +360,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     const finalPath = path.join(ctx.resolved.localPath, finalName);
     reserved.add(finalPath);
     try {
-      const temp = path.join(ctx.resolved.localPath, `.${finalName}.${crypto.randomBytes(6).toString('hex')}.part`);
+      const temp = path.join(ctx.resolved.localPath, `.${crypto.randomBytes(12).toString('hex')}.part`);
       // Uploads count against the link owner's storage quota
       const quota = getQuotaManager(db);
       if (ctx.owner.quotaBytes) {

@@ -77,6 +77,9 @@ export class SyslogForwarder {
   private udp: dgram.Socket | null = null;
   private tcp: net.Socket | null = null;
   private tcpReady: Promise<net.Socket> | null = null;
+  /** what the sockets above were opened for: changed settings need new ones */
+  private udpFamily: 'udp4' | 'udp6' | null = null;
+  private tcpAddress = '';
   private pending = new Set<Promise<void>>();
 
   constructor(private db: DatabaseManager) {
@@ -115,8 +118,11 @@ export class SyslogForwarder {
     if (!settings.host) return Promise.reject(new Error('No syslog host configured'));
     const data = Buffer.from(message, 'utf8');
     if (settings.protocol === 'udp') {
-      if (!this.udp) {
-        this.udp = dgram.createSocket(net.isIPv6(settings.host) ? 'udp6' : 'udp4');
+      const family = net.isIPv6(settings.host) ? 'udp6' : 'udp4';
+      if (!this.udp || this.udpFamily !== family) {
+        this.udp?.close();
+        this.udpFamily = family;
+        this.udp = dgram.createSocket(family);
         this.udp.on('error', err => logger.warn(`Syslog UDP error: ${err.message}`));
         this.udp.unref();
       }
@@ -128,13 +134,17 @@ export class SyslogForwarder {
   }
 
   private tcpSocket(settings: SyslogSettings): Promise<net.Socket> {
-    if (this.tcp && !this.tcp.destroyed && this.tcpReady) return this.tcpReady;
+    const address = `${settings.host}\0${settings.port}`;
+    if (this.tcp && !this.tcp.destroyed && this.tcpReady && this.tcpAddress === address) return this.tcpReady;
+    this.tcp?.end(); // after what was already written to it
+    this.tcpAddress = address;
     this.tcpReady = new Promise((resolve, reject) => {
       const sock = net.connect({ host: settings.host, port: settings.port });
       sock.setTimeout(5000, () => sock.destroy(new Error('Syslog TCP connect timed out')));
       sock.once('connect', () => { sock.setTimeout(0); resolve(sock); });
-      sock.once('error', err => { this.tcp = null; this.tcpReady = null; reject(err); });
-      sock.once('close', () => { this.tcp = null; this.tcpReady = null; });
+      const forget = () => { if (this.tcp === sock) { this.tcp = null; this.tcpReady = null; } };
+      sock.on('error', err => { forget(); reject(err); });
+      sock.once('close', forget);
       sock.unref();
       this.tcp = sock;
     });

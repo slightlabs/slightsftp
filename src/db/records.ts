@@ -149,10 +149,12 @@ export abstract class RecordStore extends SchemaStore {
     });
   }
 
-  /** Every cloud:// local path used by a virtual path. */
+  /** Every cloud:// local path used by a virtual path, of a user or of a group. */
   getCloudVirtualPathTargets(): string[] {
     if (!this.db) throw new Error('Database not initialized');
-    const result = this.db.exec("SELECT DISTINCT localPath FROM virtual_paths WHERE localPath LIKE 'cloud://%'");
+    const result = this.db.exec(`
+      SELECT localPath FROM virtual_paths WHERE localPath LIKE 'cloud://%'
+      UNION SELECT localPath FROM group_virtual_paths WHERE localPath LIKE 'cloud://%'`);
     return result.length ? result[0].values.map(r => String(r[0])) : [];
   }
 

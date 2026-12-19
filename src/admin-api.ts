@@ -172,7 +172,7 @@ export function registerAdminApi(api: express.Application, admin: AdminService, 
     return { success: true };
   }));
   api.post('/api/2fa/disable', run((req, actor) => {
-    if (!admin.disableTotp(actor, req.body?.code)) throw new BadRequestError('Invalid two-factor code');
+    if (!admin.disableTotp(actor, req.body?.code, req.ip)) throw new BadRequestError('Invalid two-factor code');
     return { success: true };
   }));
 

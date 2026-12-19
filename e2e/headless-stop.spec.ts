@@ -7,7 +7,8 @@ import { test, expect } from '@playwright/test';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { DIST, getFreePort, httpStatus, makeTempDir, startWebOnlyServer, stopProcess } from './helpers';
+import * as net from 'net';
+import { DIST, getFreePort, httpStatus, makeTempDir, seedAndStart, startWebOnlyServer, stopProcess } from './helpers';
 
 test('web-only.js --stop shuts the server down gracefully over the control pipe', async () => {
   const workDir = makeTempDir('stop');
@@ -52,4 +53,24 @@ test('web-only.js --stop without a control pipe refuses', () => {
   const r = spawnSync(process.execPath, [path.join(DIST, 'web-only.js'), '--stop'], { env, encoding: 'utf8', timeout: 15_000 });
   expect(r.status).toBe(2);
   expect(r.stderr).toContain('--stop needs SLIGHTSFTP_CONTROL_PIPE');
+});
+
+test('a listener that cannot start is reported, although it fails while the server starts', async () => {
+  let received = '';
+  const collector = net.createServer(c => c.on('data', d => { received += d; }));
+  const occupied = net.createServer();
+  for (const s of [collector, occupied]) await new Promise<void>(r => s.listen(0, '127.0.0.1', () => r()));
+  const portOf = (s: net.Server) => (s.address() as net.AddressInfo).port;
+  const srv = await seedAndStart('start-alert', db => {
+    const { saveSyslogSettings } = require(path.join(DIST, 'syslog.js'));
+    saveSyslogSettings(db, { enabled: true, host: '127.0.0.1', port: portOf(collector), protocol: 'tcp' });
+    db.createListener({ name: 'Taken port', protocol: 'SFTP', bindingIp: '127.0.0.1', port: portOf(occupied), enabled: true });
+  });
+  try {
+    await expect.poll(() => received).toMatch(/LISTENER_START_FAILED.*Taken port/);
+  } finally {
+    await srv.stop();
+    collector.close();
+    occupied.close();
+  }
 });

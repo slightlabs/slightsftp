@@ -12,6 +12,7 @@ export abstract class UserStore extends RecordStore {
     if (!this.db) throw new Error('Database not initialized');
     
     const hashedPassword = user.password ? this.hashPassword(user.password) : null;
+    this.detachTrash(user.username); // left by an account deleted before deleteUser did this
     this.db.run(`
       INSERT INTO users (username, password, passwordEnabled, publicKey, guiEnabled, mustChangePassword, portalEnabled, allowedIps, quotaBytes, uploadLimitKBps, downloadLimitKBps, authSource, guiRole)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -33,6 +34,14 @@ export abstract class UserStore extends RecordStore {
     
     const result = this.db.exec('SELECT last_insert_rowid() as id');
     return result[0].values[0][0] as number;
+  }
+
+  /**
+   * Deleted files of an account that is gone: administrators can still restore
+   * them, but a later account with the same name must not get at them.
+   */
+  private detachTrash(username: string): void {
+    this.db!.run('UPDATE trash_items SET username = ? WHERE username = ?', [`${username} (deleted account)`, username]);
   }
 
   getUser(username: string): User | undefined {
@@ -150,6 +159,7 @@ export abstract class UserStore extends RecordStore {
       db.run('DELETE FROM api_tokens WHERE username = ?', [username]);
       db.run('DELETE FROM shares WHERE owner = ?', [username]);
       db.run('DELETE FROM web_sessions WHERE username = ?', [username]);
+      this.detachTrash(username);
       db.run('DELETE FROM users WHERE username = ?', [username]);
     });
   }

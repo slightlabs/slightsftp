@@ -163,12 +163,24 @@ test.describe('FTP and FTPS listeners', () => {
     await expect(listenerCard('Main SFTP')).toContainText(/Host key:\s*SHA256:/);
   });
 
-  test('Edit on the web GUI server opens the port dialog, and Cancel leaves it alone', async () => {
+  test('Edit on the web GUI server: Cancel leaves it alone; Save keeps the settings for the next start', async () => {
     await listenerCard('Web GUI Server').getByRole('button', { name: 'Edit' }).click();
     await expect(page.locator('#editWebPortModal')).toHaveClass(/active/);
-    await expect(page.locator('#webServerPort')).toHaveValue(String(srv.port));
+    // a browser cannot move the server it is served by: no port field, and the note says so
+    await expect(page.locator('#webServerPort')).toBeHidden();
+    await expect(page.locator('#editWebPortModal')).toContainText('after you restart the server');
     await page.locator('#editWebPortModal').getByRole('button', { name: 'Cancel' }).click();
     await expect(page.locator('#editWebPortModal')).not.toHaveClass(/active/);
+
+    await listenerCard('Web GUI Server').getByRole('button', { name: 'Edit' }).click();
+    await page.fill('#webServerBind', '127.0.0.1');
+    const since = dialogs.mark();
+    await page.locator('#editWebPortForm button[type="submit"]').click();
+    await dialogs.waitFor(/Restart the server to apply/, { since });
+    await expect(page.locator('#editWebPortModal')).not.toHaveClass(/active/);
+    await listenerCard('Web GUI Server').getByRole('button', { name: 'Edit' }).click();
+    await expect(page.locator('#webServerBind')).toHaveValue('127.0.0.1');
+    await page.locator('#editWebPortModal').getByRole('button', { name: 'Cancel' }).click();
   });
 
   test('Delete removes a listener after confirming', async () => {

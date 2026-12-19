@@ -11,7 +11,7 @@ import { pipelineStages } from './stream-pipeline';
 import express, { Request, Response, NextFunction } from 'express';
 import { DatabaseManager } from './database';
 import { Session, SessionStore, endSignIns, newSessionToken } from './sessions';
-import { resolveUserPath, ResolvedUserPath } from './path-utils';
+import { holdsMappedFolder, resolveUserPath, ResolvedUserPath } from './path-utils';
 import './express-types';
 import { vpAllows } from './access-policy';
 import { requiresPasswordChange, validateNewPassword, timingDummyHash, verifyPasswordHashAsync } from './password';
@@ -128,6 +128,8 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
         res.status(404).json({ error: 'Not found' });
       } else if (errorCode(err) === 'ENOTDIR' || errorCode(err) === 'EISDIR') {
         res.status(400).json({ error: errorCode(err) === 'ENOTDIR' ? 'Not a folder' : 'This is a folder' });
+      } else if (errorCode(err) === 'ENAMETOOLONG') {
+        res.status(400).json({ error: 'The name is too long' });
       } else if (errorCode(err) === 'EEXIST' || errorCode(err) === 'ENOTEMPTY') {
         res.status(409).json({ error: errorCode(err) === 'EEXIST' ? 'Already exists' : 'Folder is not empty' });
       } else {
@@ -144,9 +146,10 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     const ip = req.ip;
     if (guard.isBanned(ip)) throw new HttpError(429, TOO_MANY_ATTEMPTS);
     const user = typeof username === 'string' ? db.getUser(username) : undefined;
-    // unknown accounts take as long to reject as a wrong password
-    if (!user) await verifyPasswordHashAsync(timingDummyHash(), String(password || 'x'));
-    if (!user || !user.portalEnabled || !user.passwordEnabled || !userIpAllowed(user, ip) || typeof password !== 'string' || !(await verifyUserPassword(db, user, password))) {
+    const mayTry = !!user && !!user.portalEnabled && !!user.passwordEnabled && userIpAllowed(user, ip) && typeof password === 'string';
+    // unknown accounts, and those without portal access, take as long to reject as a wrong password
+    if (!mayTry) await verifyPasswordHashAsync(timingDummyHash(), String(password || 'x'));
+    if (!mayTry || !(await verifyUserPassword(db, user, password))) {
       options.logActivity(String(username || 'unknown'), 'PORTAL_LOGIN_FAILED', '/', false);
       guard.recordFailure(ip, 'file portal', String(username || ''));
       throw new HttpError(401, 'Invalid username or password');
@@ -242,7 +245,13 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
 
   router.post('/2fa/disable', handle((req, res) => {
     const user: User = req.portalUser!;
-    if (!disableTotp(db, user.username, req.body?.code)) throw new HttpError(400, 'Invalid two-factor code');
+    // guessing codes with a stolen session counts like a failed sign-in
+    const guard = getLoginGuard(db);
+    if (guard.isBanned(req.ip)) throw new HttpError(429, TOO_MANY_ATTEMPTS);
+    if (!disableTotp(db, user.username, req.body?.code)) {
+      guard.recordFailure(req.ip, 'two-factor sign-in', user.username);
+      throw new HttpError(400, 'Invalid two-factor code');
+    }
     options.logActivity(user.username, 'PORTAL_2FA_DISABLED', '/', true);
     res.json({ success: true });
   }));
@@ -381,7 +390,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     }
 
     // Write to a temp file first so an aborted upload never leaves a truncated file
-    const temp = path.join(parent, `.${path.basename(target.localPath)}.${crypto.randomBytes(6).toString('hex')}.part`);
+    const temp = path.join(parent, `.${crypto.randomBytes(12).toString('hex')}.part`);
     const hasher = uploadHasher(db); // checksum computed on the way in
     try {
       const stages: NodeJS.ReadWriteStream[] = [];
@@ -429,13 +438,13 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
       const b = cloudTarget(db, to.localPath);
       if (!a || !b || a.connectionId !== b.connectionId) throw new HttpError(400, 'Cannot move between different storage locations');
       const root = parseCloudPath(from.virtualPath.localPath);
-      if (!a.key || (root && cloudPath(root.connectionId, root.prefix) === from.localPath)) throw new HttpError(403, 'Cannot rename a shared root folder');
+      if (!a.key || (root && cloudPath(root.connectionId, root.prefix) === from.localPath) || holdsMappedFolder(db.getEffectiveVirtualPaths(user.id!), from.localPath)) throw new HttpError(403, 'Cannot rename a shared root folder');
       await a.backend.rename(a.key, b.key);
       options.logActivity(user.username, 'PORTAL_RENAME', `${from.virtual} -> ${to.virtual}`, true);
       res.json({ success: true });
       return;
     }
-    if (from.localPath === path.resolve(from.virtualPath.localPath)) throw new HttpError(403, 'Cannot rename a shared root folder');
+    if (holdsMappedFolder(db.getEffectiveVirtualPaths(user.id!), from.localPath)) throw new HttpError(403, 'Cannot rename a shared root folder');
     if (await fs.promises.stat(to.localPath).catch(() => null)) {
       // "a" -> "A" on a case-insensitive disk is the same file, not a clash
       const same = await Promise.all([fs.promises.realpath(from.localPath), fs.promises.realpath(to.localPath)])
@@ -491,6 +500,10 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
 
   router.post('/trash/:id/restore', handle((req, res) => {
     const item = ownTrash(req);
+    // the folder may have been taken away, or made read-only, since: restoring adds
+    // a file to it, so that must be allowed now
+    const target = resolveFor(req.portalUser!, item.virtualPath, 'canWrite');
+    if (path.resolve(target.localPath) !== item.originalPath) throw new HttpError(403, 'No access to this path');
     restoreItem(db, item);
     getQuotaManager(db).invalidate(item.username);
     options.logActivity(item.username, 'PORTAL_RESTORE', item.virtualPath, true);

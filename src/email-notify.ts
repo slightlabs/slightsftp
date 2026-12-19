@@ -207,9 +207,20 @@ export interface EmailNotifierOptions {
   serverName?: string;
 }
 
+const MAX_QUEUE = 5000;
+/** After a failed send: the first retry, the longest wait between retries, and when to give an event up. */
+const RETRY_MS = 60_000;
+const RETRY_MAX_MS = 15 * 60_000;
+const GIVE_UP_AFTER_MS = 24 * 3600_000;
+
 export class EmailNotifier {
   private queue: Array<{ event: EmailEvent; activity: ServerActivity }> = [];
   private timer: NodeJS.Timeout | null = null;
+  /** when the timer fires */
+  private dueAt = 0;
+  /** failed attempts in a row: the next try waits longer each time */
+  private failures = 0;
+  private stopped = false;
   private sending: Promise<void> | null = null;
   private unsubscribe: () => void;
 
@@ -228,13 +239,20 @@ export class EmailNotifier {
     const event = emailEventOf(activity);
     if (!event || !matches(settings, event, activity)) return;
     this.queue.push({ event, activity: { ...activity, timestamp: activity.timestamp || new Date().toISOString() } });
-    if (this.queue.length > 5000) this.queue.splice(0, this.queue.length - 5000); // bound memory if the server is unreachable
-    if (!this.timer) {
-      // alerts go out within seconds; file events wait for the batch window
-      const delay = event === 'alert' ? Math.min(settings.batchSeconds, 10) : settings.batchSeconds;
-      this.timer = setTimeout(() => { this.timer = null; void this.flush(); }, delay * 1000);
-      this.timer.unref?.();
-    }
+    if (this.queue.length > MAX_QUEUE) this.queue.splice(0, this.queue.length - MAX_QUEUE); // bound memory if the server is unreachable
+    if (this.failures) return; // waiting to try the mail server again: goes out then
+    // alerts go out within seconds (with everything waiting); file events wait for the batch window
+    this.schedule((event === 'alert' ? Math.min(settings.batchSeconds, 10) : settings.batchSeconds) * 1000);
+  }
+
+  /** Send what is queued in `ms`, or sooner when that was already planned. */
+  private schedule(ms: number): void {
+    const dueAt = Date.now() + ms;
+    if (this.stopped || (this.timer && this.dueAt <= dueAt)) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.dueAt = dueAt;
+    this.timer = setTimeout(() => { this.timer = null; void this.flush(); }, ms);
+    this.timer.unref?.();
   }
 
   /** Send what is queued now (shutdown, tests). */
@@ -243,16 +261,28 @@ export class EmailNotifier {
     if (!this.queue.length) return;
     const items = this.queue.splice(0);
     const settings = readSmtpSettings(this.db);
+    if (!settings.enabled) { this.failures = 0; return; } // turned off meanwhile
     this.sending = (async () => {
       try {
         const { subject, text } = composeMessage(items, this.options.serverName);
         await this.transport(settings).sendMail({ from: settings.from, to: settings.to.join(', '), subject, text });
+        this.failures = 0;
         this.db.setSetting('smtpLastResult', `ok ${new Date().toISOString()}: ${items.length} event${items.length === 1 ? '' : 's'}`);
       } catch (err) {
         const message = errorMessage(err);
         logger.warn(`Email notification failed: ${message}`);
+        // keep the events and try again, after 1, 2, 4, ... at most 15 minutes; for a day
+        const tooOld = Date.now() - GIVE_UP_AFTER_MS;
+        this.queue.unshift(...items.filter(i => !(Date.parse(i.activity.timestamp || '') < tooOld)));
+        if (this.queue.length > MAX_QUEUE) this.queue.splice(0, this.queue.length - MAX_QUEUE);
+        const firstFailure = this.failures++ === 0;
+        if (this.queue.length) this.schedule(Math.min(RETRY_MS * 2 ** (this.failures - 1), RETRY_MAX_MS));
+        else this.failures = 0;
         this.db.setSetting('smtpLastResult', `failed ${new Date().toISOString()}: ${message}`);
-        try { this.db.logActivity({ listenerId: null, username: 'system', action: 'EMAIL_FAILED', path: message.slice(0, 500), success: false }); } catch { /* closing */ }
+        // logged once, not for every retry
+        if (firstFailure) {
+          try { this.db.logActivity({ listenerId: null, username: 'system', action: 'EMAIL_FAILED', path: message.slice(0, 500), success: false }); } catch { /* closing */ }
+        }
       } finally {
         this.sending = null;
       }
@@ -273,6 +303,7 @@ export class EmailNotifier {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     this.unsubscribe();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;

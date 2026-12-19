@@ -5,6 +5,18 @@ import { isSealed } from '../secret-box';
 import { SECRET_SETTINGS } from '../settings-policy';
 import { GroupStore } from './groups';
 
+/**
+ * A point in time the way the log stores it ("2026-12-10 20:00:00", UTC). The
+ * two are compared as text, so an ISO string ("2026-12-10T08:00...") would
+ * count as later than every entry of that day.
+ */
+function storedTime(time: string | Date): string {
+  if (typeof time === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time)) return time;
+  const date = new Date(time);
+  if (Number.isNaN(date.getTime())) throw new Error('Enter a valid date');
+  return date.toISOString().slice(0, 19).replace('T', ' ');
+}
+
 export abstract class ActivityStore extends GroupStore {
   // Activity logging
   logActivity(activity: ServerActivity): void {
@@ -74,10 +86,11 @@ export abstract class ActivityStore extends GroupStore {
   clearActivitiesByDate(beforeDate: string): number {
     if (!this.db) throw new Error('Database not initialized');
     
-    const result = this.db.exec('SELECT COUNT(*) FROM server_activities WHERE timestamp < ?', [beforeDate]);
+    const before = storedTime(beforeDate);
+    const result = this.db.exec('SELECT COUNT(*) FROM server_activities WHERE timestamp < ?', [before]);
     const count = result[0].values[0][0] as number;
     
-    this.db.run('DELETE FROM server_activities WHERE timestamp < ?', [beforeDate]);
+    this.db.run('DELETE FROM server_activities WHERE timestamp < ?', [before]);
     
     return count;
   }
@@ -156,7 +169,7 @@ export abstract class ActivityStore extends GroupStore {
     
     const result = this.db.exec(
       'SELECT COUNT(*) FROM server_activities WHERE timestamp < ?',
-      [beforeDate.toISOString()]
+      [storedTime(beforeDate)]
     );
     
     return result[0]?.values[0]?.[0] as number || 0;

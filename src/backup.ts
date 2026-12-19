@@ -133,17 +133,31 @@ export async function restoreBackup(db: DatabaseManager, input: unknown, passphr
   if (!bundle || bundle.format !== BACKUP_FORMAT || typeof bundle.database !== 'string') {
     throw new Error('This is not a SLightSFTP configuration backup');
   }
-  // the backup's master key first: restoring re-seals any plaintext secrets with it
+  const database = Buffer.from(bundle.database, 'base64');
   const restoredFiles: string[] = [];
   const key = bundle.files?.[SECRET_KEY_FILE];
   const box = db.secretBox;
   if (typeof key === 'string' && box.source === 'file' && box.keyFile) {
+    // The backup's master key belongs to the backup's database: it replaces the current
+    // one only once that database has been checked and is in place. (Before it is opened:
+    // restoring re-seals any plaintext secrets with it.) Written first, so that only
+    // a rename is left to do then.
+    const keyFile = box.keyFile;
     const restored = SecretBox.fromKey(Buffer.from(Buffer.from(key, 'base64').toString('utf8').trim(), 'base64'));
-    fs.writeFileSync(box.keyFile, restored.exportKey(), { mode: 0o600 });
-    db.useSecretBox(SecretBox.forDatabase(path.join(path.dirname(box.keyFile), 'config.db')));
+    const staged = `${keyFile}.new`;
+    try {
+      fs.writeFileSync(staged, restored.exportKey(), { mode: 0o600 });
+      await db.restoreFrom(database, () => {
+        fs.renameSync(staged, keyFile);
+        db.useSecretBox(SecretBox.forDatabase(path.join(path.dirname(keyFile), 'config.db')));
+      });
+    } finally {
+      fs.rmSync(staged, { force: true });
+    }
     restoredFiles.push(SECRET_KEY_FILE);
+  } else {
+    await db.restoreFrom(database);
   }
-  await db.restoreFrom(Buffer.from(bundle.database, 'base64'));
 
   const dir = getCertificateDir();
   for (const name of KEY_FILES) {
