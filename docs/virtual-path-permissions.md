@@ -67,7 +67,7 @@ Added comprehensive virtual path permissions system to SLightSFTP, allowing fine
   - "Permission will apply to its sub-directories" checkbox
   - OK/Cancel buttons
 
-#### Renderer (`src/renderer.js`)
+#### Renderer (`src/gui/users.js`)
 - `renderVirtualPaths()` - Shows paths with permissions summary
 - `addVirtualPath()` - Opens modal for new path
 - `editVirtualPath()` - Opens modal to edit existing path
@@ -293,7 +293,7 @@ Existing databases will be automatically migrated when the application starts:
 
 ### GUI Files
 - `src/index.html` - Added virtual path permissions modal
-- `src/renderer.js` - Added virtual path UI logic
+- `src/gui/users.js` - Added virtual path UI logic
 
 ### Test Files
 - `src/__tests__/virtual-path-permissions.test.ts` - storage of the permission flags

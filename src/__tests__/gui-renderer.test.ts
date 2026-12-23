@@ -7,6 +7,7 @@
  * is verified by the exact IPC call it produces and the DOM it renders.
  */
 import * as fs from 'fs';
+import { DASHBOARD_SCRIPTS, readGuiFile } from './helpers/gui-sources';
 import * as path from 'path';
 
 type Handler = (...args: any[]) => any;
@@ -268,11 +269,13 @@ beforeAll(async () => {
   };
 
   const html = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
-  document.documentElement.innerHTML = html.replace(/<script src="renderer\.js"><\/script>/, '');
+  document.documentElement.innerHTML = html.replace(/<script src="[^"]+"><\/script>/g, '');
 
-  const script = document.createElement('script');
-  script.textContent = fs.readFileSync(path.join(SRC, 'renderer.js'), 'utf8');
-  document.body.appendChild(script);
+  for (const file of DASHBOARD_SCRIPTS) {
+    const script = document.createElement('script');
+    script.textContent = readGuiFile(file);
+    document.body.appendChild(script);
+  }
   document.dispatchEvent(new Event('DOMContentLoaded'));
   window.dispatchEvent(new Event('DOMContentLoaded'));
   await flush();

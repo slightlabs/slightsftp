@@ -19,6 +19,8 @@ const FILES = [
   ['src/portal.html', 'portal.html'],
   ['src/share.html', 'share.html'],
   ['src/renderer.js', 'renderer.js'],
+  // the panels of the dashboard (src/gui/*.js)
+  ...fs.readdirSync(path.join(root, 'src/gui')).filter(f => f.endsWith('.js')).map(f => [`src/gui/${f}`, `gui/${f}`]),
   ['src/web-shim.js', 'web-shim.js'],
 ];
 

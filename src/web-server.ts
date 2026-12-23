@@ -472,17 +472,21 @@ export class WebServer {
       res.send(await this.metrics.registry.metrics());
     });
 
+    // The dashboard's panels (src/gui): plain scripts, served as they are
+    this.app.get('/gui/:script', (req: Request, res: Response, next) => {
+      const name = String(req.params.script);
+      if (!/^[a-z]+\.js$/.test(name)) return next();
+      res.type('application/javascript').sendFile(name, { root: path.join(__dirname, 'gui') }, err => { if (err && !res.headersSent) next(); });
+    });
+
     // Serve renderer.js
     this.app.get('/renderer.js', (req: Request, res: Response) => {
       const rendererPath = path.join(__dirname, 'renderer.js');
       let rendererJs = fs.readFileSync(rendererPath, 'utf-8');
       
-      // Remove require('electron') statements for browser compatibility
-      rendererJs = rendererJs.replace(/const\s*{\s*ipcRenderer\s*}\s*=\s*require\('electron'\);?\s*/g, '');
       // the browser always uses the REST shim (window.ipcRenderer)
-      rendererJs = rendererJs.replace(/const ipcRenderer = \(window\.api && window\.api\.desktop\) \? window\.api : \(window\.ipcRenderer \|\| require\('electron'\)\.ipcRenderer\);/, 'const ipcRenderer = window.ipcRenderer;');
-      rendererJs = rendererJs.replace(/const\s+\w+\s*=\s*require\('electron'\);?\s*/g, '');
-      
+      rendererJs = rendererJs.replace(/^const ipcRenderer = .*$/m, 'const ipcRenderer = window.ipcRenderer;');
+
       res.type('application/javascript');
       res.send(rendererJs);
     });

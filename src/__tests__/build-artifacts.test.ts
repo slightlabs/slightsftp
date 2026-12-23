@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { DASHBOARD_SCRIPTS } from './helpers/gui-sources';
 import * as path from 'path';
 
 describe('Build Artifact Contracts', () => {
@@ -26,6 +27,13 @@ describe('Build Artifact Contracts', () => {
     expect(files).toContain('src/login.html');
     expect(files).toContain('src/admin.html');
     expect(files).toContain('src/renderer.js');
+    expect(files).toContain('src/gui/*.js');
+  });
+
+  test('the dashboard page loads every panel script, before renderer.js', () => {
+    const panels = fs.readdirSync(path.join(process.cwd(), 'src', 'gui')).map(f => `gui/${f}`);
+    expect(DASHBOARD_SCRIPTS.at(-1)).toBe('renderer.js');
+    expect(DASHBOARD_SCRIPTS.slice(0, -1).sort()).toEqual(panels.sort());
   });
 });
 

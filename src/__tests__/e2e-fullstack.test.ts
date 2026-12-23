@@ -91,6 +91,11 @@ describe('Full-stack E2E: web admin API → live SFTP/FTP listeners → real cli
       expect(login.text).toContain('window.ipcRenderer');
 
       const renderer = await request(baseUrl).get('/renderer.js').expect(200);
+      const panel = await request(baseUrl).get('/gui/users.js').expect(200);
+      expect(panel.headers['content-type']).toMatch(/javascript/);
+      for (const other of ['missing.js', '..%2fmain.js', 'users.js.map', '%2e%2e%2frenderer.js']) {
+        expect((await request(baseUrl).get(`/gui/${other}`)).status).toBe(404);
+      }
       expect(renderer.headers['content-type']).toMatch(/javascript/);
       expect(renderer.text).not.toMatch(/const\s*{\s*ipcRenderer\s*}\s*=\s*require\('electron'\)/);
     });

@@ -9,5 +9,6 @@
     "skipLibCheck": true,
     "types": []
   },
-  "files": ["gui-types/globals.d.ts", "src/renderer.js"]
+  "files": ["gui-types/globals.d.ts", "src/renderer.js"],
+  "include": ["src/gui/*.js"]
 }

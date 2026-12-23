@@ -12,16 +12,13 @@ import * as path from 'path';
 
 jest.mock('../logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 
+import { GUI_FILES, channelsUsedBy } from './helpers/gui-sources';
+
 const SRC = path.join(__dirname, '..');
 const fetchMock = jest.fn();
 
 function guiChannels(): string[] {
-  const used = new Set<string>();
-  for (const file of ['renderer.js', 'login.html']) {
-    const src = fs.readFileSync(path.join(SRC, file), 'utf8');
-    for (const m of src.matchAll(/ipcRenderer\.invoke\(\s*'([a-z-]+)'/g)) used.add(m[1]);
-  }
-  return [...used].sort();
+  return [...new Set(GUI_FILES.flatMap(channelsUsedBy))].sort();
 }
 
 beforeAll(() => {

@@ -3,6 +3,7 @@
  * `electron` module and tests the API it exposes through contextBridge.
  */
 import * as fs from 'fs';
+import { GUI_FILES, channelsUsedBy } from './helpers/gui-sources';
 import * as path from 'path';
 
 const exposed: Record<string, any> = {};
@@ -47,11 +48,7 @@ describe('preload.ts (real module)', () => {
     });
 
     test('whitelists every channel the GUI actually invokes', async () => {
-      const used = new Set<string>();
-      for (const file of ['renderer.js', 'login.html']) {
-        const src = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
-        for (const m of src.matchAll(/ipcRenderer\.invoke\(\s*'([a-z-]+)'/g)) used.add(m[1]);
-      }
+      const used = new Set<string>(GUI_FILES.flatMap(channelsUsedBy));
       expect(used.size).toBeGreaterThan(30);
       const blocked: string[] = [];
       for (const ch of used) {

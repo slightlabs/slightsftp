@@ -6,6 +6,7 @@
  * registered by main.ts is invoked exactly the way the renderer would call it.
  */
 import * as fs from 'fs';
+import { GUI_FILES, channelsUsedBy } from './helpers/gui-sources';
 import * as path from 'path';
 import * as http from 'http';
 import * as net from 'net';
@@ -163,12 +164,7 @@ describe('Electron main process (main.ts) with real backend', () => {
   });
 
   describe('IPC contract with the GUI', () => {
-    const channelsUsedBy = (file: string) => {
-      const src = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
-      return [...new Set([...src.matchAll(/ipcRenderer\.invoke\(\s*'([a-z-]+)'/g)].map(m => m[1]))];
-    };
-
-    test.each(['renderer.js', 'login.html'])('every channel invoked by %s has a main-process handler', file => {
+    test.each(GUI_FILES)('every channel invoked by %s has a main-process handler', file => {
       const missing = channelsUsedBy(file).filter(c => !handlers.has(c));
       expect(missing).toEqual([]);
     });

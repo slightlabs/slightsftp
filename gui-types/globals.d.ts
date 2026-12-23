@@ -1,5 +1,5 @@
 /**
- * Types for type-checking the GUI scripts (src/renderer.js, src/web-shim.js)
+ * Types for type-checking the GUI scripts (src/renderer.js, src/gui/*.js, src/web-shim.js)
  * with `npm run typecheck:gui`. They are plain browser JavaScript, so this
  * file only describes what they share with the page and with each other.
  */
@@ -10,6 +10,8 @@ interface Window {
   /** browser GUI: the REST shim (web-shim.js) */
   ipcRenderer?: { invoke(channel: string, ...args: unknown[]): Promise<any>; on(channel: string, listener: (...args: any[]) => void): void };
   electron?: any;
+  /** Electron's require, present only in the old non-isolated renderer */
+  require?: (module: string) => any;
   wsConnection?: WebSocket | null;
   wsHandlers?: Record<string, Array<(...args: any[]) => void>>;
 }
