@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.20.0 — 2026-12-23
 
 ### Added
 - Accounts can expire on a date or be turned off, without losing their files or settings. Every way of signing in,
