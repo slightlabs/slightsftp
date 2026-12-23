@@ -4,6 +4,7 @@ import { DatabaseManager } from './database';
 import { SFTPServer } from './sftp-server';
 import { FTPServer } from './ftp-server';
 import { Listener, ServerActivity } from './types';
+import { accountActive, signInRefusal } from './account-status';
 import logger from './logger';
 import { errorCode, errorMessage } from './service-errors';
 
@@ -42,11 +43,15 @@ export interface ActiveSession {
   transfers?: LiveTransfer[];
 }
 
+/** How often sessions of accounts that reached their expiry are looked for. */
+const EXPIRY_CHECK_MS = 30_000;
+
 export class ServerManager extends EventEmitter {
   private db: DatabaseManager;
   private servers: Map<number, SFTPServer | FTPServer> = new Map();
   /** Why this process must not run listeners (another process runs them), or null. */
   private managedElsewhere: string | null = null;
+  private expiryTimer?: NodeJS.Timeout;
 
   constructor(db: DatabaseManager) {
     super();
@@ -88,6 +93,13 @@ export class ServerManager extends EventEmitter {
 
     if (this.servers.has(listenerId)) {
       throw new Error(`Listener ${listenerId} is already running`);
+    }
+
+    if (!this.expiryTimer) {
+      this.expiryTimer = setInterval(() => {
+        try { this.disconnectInactiveUsers(); } catch (err) { logger.error('Checking for expired accounts failed:', err); }
+      }, EXPIRY_CHECK_MS);
+      this.expiryTimer.unref?.();
     }
 
     let server: SFTPServer | FTPServer;
@@ -193,6 +205,8 @@ export class ServerManager extends EventEmitter {
 
   /** Stop every listener at once; graceMs lets transfers in progress finish first. */
   async stopAllListeners(graceMs = 0): Promise<void> {
+    clearInterval(this.expiryTimer);
+    this.expiryTimer = undefined;
     const listenerIds = Array.from(this.servers.keys());
     await Promise.all(listenerIds.map(async listenerId => {
       try {
@@ -256,6 +270,16 @@ export class ServerManager extends EventEmitter {
     return ended;
   }
 
+  /** End the sessions of accounts that expired (or were turned off elsewhere) since they signed in. */
+  disconnectInactiveUsers(): void {
+    const names = new Set<string>();
+    for (const server of this.servers.values()) for (const s of server.getActiveSessions()) names.add(s.username);
+    for (const name of names) {
+      const user = this.db.getUser(name);
+      if (user && !accountActive(user)) this.disconnectUser(name, signInRefusal(user).toLowerCase());
+    }
+  }
+
   /**
    * Run a change to users' sign-in or access, then disconnect the SFTP / FTP
    * sessions of every user it actually changed for. Sessions keep what they
@@ -297,6 +321,7 @@ export function protocolAccessFingerprint(db: DatabaseManager, username: string)
     passwordEnabled: !!user.passwordEnabled,
     publicKey: user.publicKey ?? null,
     allowedIps: user.allowedIps ?? null,
+    active: accountActive(user),
     authSource: user.authSource ?? 'local',
     listeners,
     folders: db.getEffectiveVirtualPaths(user.id).map(({ id: _id, ...vp }) => vp),

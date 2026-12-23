@@ -329,3 +329,47 @@ test('non-GUI users are refused at the login window; admin can sign back in', as
   await expect(dashboard.locator('#currentUser')).toHaveText('admin');
   await expect(dashboard.locator('#totalUsersCount')).toHaveText('2');
 });
+
+test('two-factor sign-in can be required: the login window sets it up, then opens the dashboard', async () => {
+  const { totp } = require(path.join(DIST, 'totp.js'));
+  await dashboard.click('#twoFactorBtn');
+  await dashboard.locator('#twoFactorModal').getByRole('button', { name: 'Set up' }).click();
+  await expect(dashboard.locator('#twoFactorQr svg')).toBeVisible();
+  await dashboard.fill('#twoFactorCode', totp((await dashboard.locator('#twoFactorSecret').textContent())!.trim(), Date.now()));
+  await dashboard.locator('#twoFactorModal').getByRole('button', { name: 'Turn on' }).click();
+  await dashboard.locator('#twoFactorModal').getByRole('button', { name: 'I have saved them' }).click();
+  await nav('security');
+  await dashboard.selectOption('#requireTwoFactor', 'gui');
+  await dashboard.locator('#twoFactorPolicyForm').getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => dialogs.some(m => /requirement saved/.test(m))).toBe(true);
+  await expect(dashboard.locator('#sshHostKeyList')).toContainText('Ed25519: SHA256:'); // a new install has both keys
+
+  await nav('users');
+  await dashboard.getByRole('button', { name: 'Add User' }).click();
+  const form = dashboard.locator('#addUserForm');
+  await form.locator('[name=username]').fill('second');
+  await form.locator('[name=password]').fill('Second-Pass-12');
+  await form.locator('[name=guiEnabled]').check();
+  await form.locator('details').evaluateAll(all => all.forEach(d => { (d as HTMLDetailsElement).open = true; }));
+  await form.locator('[name=mustChangePassword]').uncheck();
+  await form.getByRole('button', { name: 'Create User' }).click();
+  await expect(dashboard.locator('#users-table tbody')).toContainText('second');
+
+  const loginPromise = app.waitForEvent('window', { predicate: w => w.url().endsWith('login.html') });
+  await dashboard.getByRole('button', { name: 'Logout' }).click();
+  login = await loginPromise;
+  await expect.poll(() => app.windows().filter(w => w.url().endsWith('index.html')).length).toBe(0);
+  await login.fill('#username', 'second');
+  await login.fill('#password', 'Second-Pass-12');
+  await login.click('#loginBtn');
+  await expect(login.locator('#setupQr svg')).toBeVisible();
+  await expect(login.locator('.login-container')).toBeInViewport({ ratio: 1 }); // the fixed-size window shows all of it
+  expect(app.windows().filter(w => w.url().endsWith('index.html'))).toHaveLength(0);
+  await login.fill('#setupCode', totp((await login.locator('#setupSecret').textContent())!.trim(), Date.now()));
+  await login.click('#setupBtn');
+  await expect(login.locator('#recoveryCodes')).toHaveText(/^([A-Z2-9]{4}(-[A-Z2-9]{4}){2}\s*){10}$/);
+  await expect(login.locator('#recoveryDone')).toBeInViewport({ ratio: 1 });
+  await login.click('#recoveryDone');
+  dashboard = await windowFor('index.html');
+  await expect(dashboard.locator('#currentUser')).toHaveText('second');
+});

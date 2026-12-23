@@ -168,18 +168,25 @@ export function registerAdminApi(api: express.Application, admin: AdminService, 
   // Two-factor sign-in for the signed-in admin
   api.post('/api/2fa/setup', run((req, actor) => admin.beginTotpSetup(actor)));
   api.post('/api/2fa/enable', run((req, actor) => {
-    if (!admin.enableTotp(actor, req.body?.code)) throw new BadRequestError('That code is not valid. Check the time on your phone and try again.');
-    return { success: true };
+    const recoveryCodes = admin.enableTotp(actor, req.body?.code);
+    if (!recoveryCodes) throw new BadRequestError('That code is not valid. Check the time on your phone and try again.');
+    return { success: true, recoveryCodes };
   }));
   api.post('/api/2fa/disable', run((req, actor) => {
     if (!admin.disableTotp(actor, req.body?.code, req.ip)) throw new BadRequestError('Invalid two-factor code');
     return { success: true };
   }));
 
+  api.post('/api/2fa/recovery-codes', run((req, actor) => {
+    const recoveryCodes = admin.renewRecoveryCodes(actor, req.body?.code, req.ip);
+    if (!recoveryCodes) throw new BadRequestError('Invalid two-factor code');
+    return { recoveryCodes };
+  }));
+
   // The signed-in user
   api.get('/api/user', run((req, actor) => {
-    const { username, totpEnabled, guiRole } = admin.currentUser(actor);
-    return { username, totpEnabled, guiRole };
+    const { id: _id, ...user } = admin.currentUser(actor);
+    return user;
   }));
 
   // Listeners

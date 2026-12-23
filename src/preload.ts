@@ -18,7 +18,7 @@ const INVOKE_CHANNELS = [
   'start-web-server', 'stop-web-server', 'get-web-server-status',
   'get-service-status', 'install-service', 'uninstall-service', 'start-service', 'stop-service', 'restart-service',
   'set-first-login-password', 'get-server-identity', 'get-shares', 'revoke-share',
-  'totp-setup', 'totp-enable', 'totp-disable',
+  'totp-setup', 'totp-enable', 'totp-disable', 'totp-recovery-codes', 'finish-login',
   'get-ip-bans', 'unban-ip', 'get-security-settings', 'set-security-settings',
   'get-ldap-settings', 'set-ldap-settings', 'test-ldap',
   'get-app-info', 'check-for-update', 'open-external',

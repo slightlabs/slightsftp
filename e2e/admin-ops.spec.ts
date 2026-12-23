@@ -158,9 +158,9 @@ test.describe('FTP and FTPS listeners', () => {
     }
   });
 
-  test('the SFTP listener card shows the host key fingerprint', async () => {
+  test('the SFTP listener card shows the host key fingerprints', async () => {
     await openPanel(page, 'listeners');
-    await expect(listenerCard('Main SFTP')).toContainText(/Host key:\s*SHA256:/);
+    await expect(listenerCard('Main SFTP')).toContainText(/Host key \(Ed25519\):\s*SHA256:.*Host key \(RSA\):\s*SHA256:/s);
   });
 
   test('Edit on the web GUI server: Cancel leaves it alone; Save keeps the settings for the next start', async () => {

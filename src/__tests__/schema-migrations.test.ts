@@ -73,6 +73,29 @@ describe('schema migrations', () => {
     expect(backups()).toHaveLength(1);
   });
 
+  test('v1.19 (version 3): accounts stay on, without expiry, recovery codes or a two-factor requirement', async () => {
+    const db = new DatabaseManager(file);
+    await db.init();
+    const id = db.createUser({ username: 'kept', password: 'Keep-Pass-1', passwordEnabled: true, guiEnabled: true });
+    db.setGroupMembers(db.createGroup({ name: 'Team' }), [id]);
+    db.close();
+    const raw = new SqliteDatabase(file);
+    for (const [table, columns] of Object.entries({ users: ['disabled', 'expiresAt', 'recoveryCodes'], user_groups: ['requireTwoFactor'], web_sessions: ['sso'] })) {
+      for (const column of columns) raw.run(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    }
+    raw.run(`INSERT INTO web_sessions (tokenHash, kind, username, createdAt, mustChangePassword) VALUES ('h', 'gui', 'kept', ${Date.now()}, 0)`);
+    raw.run('PRAGMA user_version = 3');
+    raw.close();
+
+    const upgraded = new DatabaseManager(file);
+    await upgraded.init();
+    expect(upgraded.getUser('kept')).toMatchObject({ disabled: false, expiresAt: null, recoveryCodes: [], guiEnabled: true });
+    expect(upgraded.getUserGroups(id)[0].requireTwoFactor).toBe(false);
+    upgraded.close();
+    expect(version(file)).toBe(SCHEMA_VERSION);
+    expect(backups()[0]).toMatch(/^config\.db\.v3-/);
+  });
+
   test('only the newest upgrade copies are kept', async () => {
     for (let i = 0; i < 5; i++) {
       const name = path.join(dir, `config.db.v0-2026010${i}T000000.bak`);

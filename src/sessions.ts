@@ -16,6 +16,8 @@ export interface Session {
   createdAt: number;
   /** set until the user replaces the default / admin-reset password */
   mustChangePassword: boolean;
+  /** signed in through single sign-on */
+  sso?: boolean;
 }
 
 export function newSessionToken(): string {
@@ -42,7 +44,7 @@ export class SessionStore {
       this.db.deleteSession(this.kind, stored.tokenHash);
       return undefined;
     }
-    return { username: stored.username, createdAt: stored.createdAt, mustChangePassword: stored.mustChangePassword };
+    return { username: stored.username, createdAt: stored.createdAt, mustChangePassword: stored.mustChangePassword, sso: !!stored.sso };
   }
 
   has(token: string | undefined): boolean {

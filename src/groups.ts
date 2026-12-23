@@ -49,6 +49,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 interface GroupInput {
   name?: string;
   description?: string | null;
+  requireTwoFactor?: boolean;
   members?: string[];
   listeners?: Array<{ listenerId: number; permissions?: Partial<GroupListenerAccess['permissions']> }>;
   folders?: Array<Partial<Omit<GroupVirtualPath, 'groupId'>> & { virtualPath: string; localPath: string }>;
@@ -65,6 +66,10 @@ function validateInput(db: DatabaseManager, raw: unknown, creating: boolean): Gr
     if (raw.description !== null && typeof raw.description !== 'string') throw new Error('Description must be text');
     if (typeof raw.description === 'string' && raw.description.length > 500) throw new Error('Description is too long (500 characters at most)');
     out.description = raw.description as string | null;
+  }
+  if (raw.requireTwoFactor !== undefined) {
+    if (typeof raw.requireTwoFactor !== 'boolean') throw new Error('requireTwoFactor must be true or false');
+    out.requireTwoFactor = raw.requireTwoFactor;
   }
   if (raw.members !== undefined) {
     if (!Array.isArray(raw.members) || raw.members.some(m => typeof m !== 'string')) throw new Error('Members must be a list of usernames');
@@ -142,7 +147,7 @@ export function createGroup(db: DatabaseManager, raw: unknown): GroupDetail {
   const input = validateInput(db, raw, true);
   let id = 0;
   db.transactionally(() => {
-    id = db.createGroup({ name: input.name!, description: input.description });
+    id = db.createGroup({ name: input.name!, description: input.description, requireTwoFactor: input.requireTwoFactor });
     apply(db, id, input);
   });
   return describeGroup(db, id)!;
@@ -152,7 +157,7 @@ export function updateGroup(db: DatabaseManager, id: number, raw: unknown): Grou
   if (!db.getGroup(id)) throw new Error('Group not found');
   const input = validateInput(db, raw, false);
   db.transactionally(() => {
-    db.updateGroup(id, { name: input.name, description: input.description });
+    db.updateGroup(id, { name: input.name, description: input.description, requireTwoFactor: input.requireTwoFactor });
     apply(db, id, input);
   });
   return describeGroup(db, id)!;

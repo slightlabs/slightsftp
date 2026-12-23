@@ -78,11 +78,11 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>GET /api/user</code></h3>
-                    <p>The signed-in user: <code>{ username }</code>.</p>
+                    <p>The signed-in user: <code>{ username, totpEnabled, guiRole }</code>; with two-factor sign-in on, also <code>recoveryCodesLeft</code> and <code>twoFactorRequired</code>.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>GET /api/server-identity</code></h3>
-                    <p><code>{ sshHostKeyFingerprint }</code> — give this to users so their SFTP client can verify the server.</p>
+                    <p><code>{ sshHostKeyFingerprint, sshHostKeys: [{ type, fingerprint }] }</code> — give these to users so their SFTP client can verify the server. <code>sshHostKeys</code> lists every key the SFTP listeners show; <code>sshHostKeyFingerprint</code> is the RSA one.</p>
                 </div>
             </div>
             <div class="api-section">
@@ -138,11 +138,11 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>POST /api/users</code></h3>
-                    <p>Body <code>{ username, password, passwordEnabled, publicKey?, guiEnabled, guiRole?, mustChangePassword?, portalEnabled?, allowedIps? }</code>. <code>publicKey</code> holds OpenSSH public key lines (one per line); <code>allowedIps</code> a list of addresses / CIDR ranges. <code>guiRole</code> is <code>admin</code> (default) or <code>viewer</code>: read-only users (and their API tokens) can use every <code>GET</code> endpoint except <code>/api/backup</code> and <code>/api/files/download</code>, see share links without their tokens and webhooks without their URLs, and may only change their own password, two-factor sign-in and API tokens; anything else returns <code>403</code>. The last administrator cannot be deleted, demoted or have GUI access removed (<code>400</code>).</p>
+                    <p>Body <code>{ username, password, passwordEnabled, publicKey?, guiEnabled, guiRole?, mustChangePassword?, portalEnabled?, allowedIps?, disabled?, expiresAt? }</code>. <code>publicKey</code> holds OpenSSH public key lines (one per line); <code>allowedIps</code> a list of addresses / CIDR ranges. <code>disabled: true</code> turns the account off. <code>expiresAt</code> is when it stops working: a time (<code>2027-01-31T17:00:00Z</code>), or a date, which is its last day in the server's time zone; empty means never. <code>guiRole</code> is <code>admin</code> (default) or <code>viewer</code>: read-only users (and their API tokens) can use every <code>GET</code> endpoint except <code>/api/backup</code> and <code>/api/files/download</code>, see share links without their tokens and webhooks without their URLs, and may only change their own password, two-factor sign-in and API tokens; anything else returns <code>403</code>. The last administrator cannot be deleted, demoted, turned off, given an expiry or have GUI access removed (<code>400</code>).</p>
                 </div>
                 <div class="api-item">
                     <h3><code>PUT /api/users/:username</code></h3>
-                    <p>Body <code>{ password?, passwordEnabled, publicKey?, guiEnabled, mustChangePassword?, portalEnabled?, allowedIps? }</code>. Optionally also <code>listeners</code> (ids), <code>virtualPaths</code> and <code>permissions</code> arrays to replace the user's access in one call. Setting a password ends all of the user's GUI and portal sign-ins; removing GUI access ends their GUI sign-ins.</p>
+                    <p>Body <code>{ password?, passwordEnabled, publicKey?, guiEnabled, mustChangePassword?, portalEnabled?, allowedIps?, disabled?, expiresAt? }</code>. Optionally also <code>listeners</code> (ids), <code>virtualPaths</code> and <code>permissions</code> arrays to replace the user's access in one call. Setting a password ends all of the user's GUI and portal sign-ins; removing GUI access ends their GUI sign-ins.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>GET /api/users/:username/usage</code></h3>
@@ -244,23 +244,27 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>PUT /api/settings/:key</code></h3>
-                    <p>Body <code>{ value }</code>. Only <code>logRetentionDays</code>, <code>webHttps</code>, <code>tlsCertPath</code>, <code>tlsKeyPath</code>, <code>setupComplete</code>, <code>trustProxy</code> (trusted reverse proxies: addresses, CIDR ranges, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code>), <code>maxConnectionsPerListener</code>, <code>sshAlgorithms</code> (<code>modern</code> or <code>compatible</code>), <code>tlsMinVersion</code> (<code>TLSv1.2</code> or <code>TLSv1.3</code>) and <code>webdavEnabled</code> (<code>true</code> or <code>false</code>) can be changed here; security, directory, audit and recycle-bin settings use their own endpoints. Other keys get <code>400</code>.</p>
+                    <p>Body <code>{ value }</code>. Only <code>logRetentionDays</code>, <code>webHttps</code>, <code>tlsCertPath</code>, <code>tlsKeyPath</code>, <code>setupComplete</code>, <code>trustProxy</code> (trusted reverse proxies: addresses, CIDR ranges, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code>), <code>maxConnectionsPerListener</code>, <code>sshAlgorithms</code> (<code>modern</code> or <code>compatible</code>), <code>tlsMinVersion</code> (<code>TLSv1.2</code> or <code>TLSv1.3</code>), <code>requireTwoFactor</code> (<code>off</code>, <code>gui</code> or <code>all</code>), <code>sshHostKeys</code> (<code>rsa</code> or <code>both</code>) and <code>webdavEnabled</code> (<code>true</code> or <code>false</code>) can be changed here; security, directory, audit and recycle-bin settings use their own endpoints. Other keys get <code>400</code>.</p>
                 </div>
             </div>
             <div class="api-section">
                 <h2>Two-factor sign-in</h2>
-                <p>For the signed-in admin. <code>POST /api/login</code> answers <code>401</code> with <code>requireTotp: true</code> when a code is needed; send it as <code>totp</code>.</p>
+                <p>For the signed-in admin. <code>POST /api/login</code> answers <code>401</code> with <code>requireTotp: true</code> when a code is needed; send it, or a recovery code, as <code>totp</code>. When an administrator requires two-factor sign-in and the user has not set it up, the login answers <code>requireTwoFactorSetup: true</code>; until setup is done, every other endpoint returns <code>403</code> with the same field. API tokens and single sign-on are not affected.</p>
                 <div class="api-item">
                     <h3><code>POST /api/2fa/setup</code></h3>
                     <p>Start setup: <code>{ secret, otpauthUrl, qrSvg }</code>.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>POST /api/2fa/enable</code></h3>
-                    <p>Body <code>{ code }</code> — confirm with a code from the authenticator app.</p>
+                    <p>Body <code>{ code }</code> — confirm with a code from the authenticator app. Returns <code>{ success, recoveryCodes }</code>: ten codes, shown only here, that each work once in place of a code.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>POST /api/2fa/recovery-codes</code></h3>
+                    <p>Body <code>{ code }</code> — a current code or a recovery code. Returns new <code>recoveryCodes</code>; the old ones stop working.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>POST /api/2fa/disable</code></h3>
-                    <p>Body <code>{ code }</code> — a current code is required.</p>
+                    <p>Body <code>{ code }</code> — a current code or a recovery code is required. <code>409</code> when an administrator requires two-factor sign-in.</p>
                 </div>
             </div>
             <div class="api-section">
@@ -351,7 +355,7 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
                 <div class="api-item">
                     <h3><code>POST /api/groups</code></h3>
-                    <p>Body <code>{ name, description?, members?, listeners?, folders? }</code> in the shape above; omitted permissions are granted. Returns the group (201).</p>
+                    <p>Body <code>{ name, description?, requireTwoFactor?, members?, listeners?, folders? }</code> in the shape above; omitted permissions are granted. Returns the group (201).</p>
                 </div>
                 <div class="api-item">
                     <h3><code>PUT /api/groups/:id</code></h3>
@@ -558,7 +562,7 @@ curl -k -b jar -H 'Content-Type: application/json' \
                     <p>The user's recycle bin: list deleted files, restore one, or delete it for good.</p>
                 </div>
                 <div class="api-item">
-                    <h3><code>POST /portal/api/change-password · /portal/api/2fa/setup · /portal/api/2fa/enable · /portal/api/2fa/disable · /portal/api/logout · GET /portal/api/me</code></h3>
+                    <h3><code>POST /portal/api/change-password · /portal/api/2fa/setup · /portal/api/2fa/enable · /portal/api/2fa/recovery-codes · /portal/api/2fa/disable · /portal/api/logout · GET /portal/api/me</code></h3>
                     <p>Account self-service for the signed-in portal user. Changing the password ends the user's other sign-ins. The account's IP restriction is re-checked on every request.</p>
                 </div>
             </div>

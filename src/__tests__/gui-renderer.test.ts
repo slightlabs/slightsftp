@@ -81,7 +81,8 @@ const model = {
 const backend: Record<string, Handler> = {
   'get-authenticated-user': () => ({ username: 'admin', id: 1, totpEnabled: model.adminTotp }),
   'totp-setup': () => ({ secret: 'JBSWY3DPEHPK3PXP', otpauthUrl: 'otpauth://totp/x', qrSvg: '<svg id="qr-svg"></svg>' }),
-  'totp-enable': (code: string) => { if (code !== '123456') throw new Error("Error invoking remote method 'totp-enable': Error: That code is not valid."); model.adminTotp = true; return { success: true }; },
+  'totp-enable': (code: string) => { if (code !== '123456') throw new Error("Error invoking remote method 'totp-enable': Error: That code is not valid."); model.adminTotp = true; return { success: true, recoveryCodes: ['AAAA-BBBB-CCCC', 'DDDD-EEEE-FFFF'] }; },
+  'totp-recovery-codes': (code: string) => { if (code !== '123456') throw new Error("Error invoking remote method 'totp-recovery-codes': Error: Invalid two-factor code"); return { recoveryCodes: ['GGGG-HHHH-JJJJ'] }; },
   'totp-disable': () => { model.adminTotp = false; return { success: true }; },
   'get-server-identity': () => ({ sshHostKeyFingerprint: 'SHA256:abcDEF123' }),
   'get-shares': () => model.shares,
@@ -731,7 +732,7 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       setField(form, 'guiEnabled', true);
       setField(form, 'mustChangePassword', true);
       await submit(form);
-      expect(lastCall('create-user')).toEqual([{ username: 'dave', password: 'p@ss', passwordEnabled: true, publicKey: undefined, guiEnabled: true, guiRole: 'admin', mustChangePassword: true, portalEnabled: false, allowedIps: '', authSource: 'local', quotaMb: '', uploadLimitKBps: '', downloadLimitKBps: '' }]);
+      expect(lastCall('create-user')).toEqual([{ username: 'dave', password: 'p@ss', passwordEnabled: true, publicKey: undefined, guiEnabled: true, guiRole: 'admin', mustChangePassword: true, portalEnabled: false, allowedIps: '', authSource: 'local', quotaMb: '', uploadLimitKBps: '', downloadLimitKBps: '', disabled: false, expiresAt: '' }]);
       expect(row('dave')).toBeTruthy();
     });
 
@@ -806,7 +807,7 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
 
         const [username, updates, listeners, vps, perms] = lastCall('update-user')!;
         expect(username).toBe('carol');
-        expect(updates).toEqual({ password: 'n3w', passwordEnabled: true, publicKey: 'AAAAB3Nza', guiEnabled: false, guiRole: 'admin', mustChangePassword: false, portalEnabled: false, allowedIps: '', authSource: 'local', quotaMb: '', uploadLimitKBps: '', downloadLimitKBps: '' });
+        expect(updates).toEqual({ password: 'n3w', passwordEnabled: true, publicKey: 'AAAAB3Nza', guiEnabled: false, guiRole: 'admin', mustChangePassword: false, portalEnabled: false, allowedIps: '', authSource: 'local', quotaMb: '', uploadLimitKBps: '', downloadLimitKBps: '', disabled: false }); // the expiry was not touched
         expect(listeners).toEqual([1, 2]);
 
         const p1 = perms.find((p: any) => p.listenerId === 1);
@@ -859,13 +860,13 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       expect($('#ldapTestResult').textContent).toBe('✅ Found uid=dora,dc=example,dc=com');
     });
 
-    test('protocol security: defaults to the modern SSH profile and TLS 1.2, and saves both settings', async () => {
+    test('protocol security: defaults to the modern SSH profile and TLS 1.2, and saves the settings', async () => {
       expect($<HTMLSelectElement>('#sshAlgorithms').value).toBe('modern');
       expect($<HTMLSelectElement>('#tlsMinVersion').value).toBe('TLSv1.2');
       $<HTMLSelectElement>('#sshAlgorithms').value = 'compatible';
       $<HTMLSelectElement>('#tlsMinVersion').value = 'TLSv1.3';
       await submit($<HTMLFormElement>('#cryptoPolicyForm'));
-      expect(calls('set-setting').slice(-2)).toEqual([['sshAlgorithms', 'compatible'], ['tlsMinVersion', 'TLSv1.3']]);
+      expect(calls('set-setting').slice(-3)).toEqual([['sshAlgorithms', 'compatible'], ['sshHostKeys', 'rsa'], ['tlsMinVersion', 'TLSv1.3']]);
       expect((window.alert as jest.Mock).mock.calls.at(-1)[0]).toMatch(/Restart the listeners/);
       expect($<HTMLSelectElement>('#sshAlgorithms').value).toBe('compatible');
     });
@@ -1184,7 +1185,24 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       buttonByText($('#twoFactorSetup'), 'Turn on').click();
       await flush();
       expect(lastCall('totp-enable')).toEqual(['123456']);
+      expect($('#twoFactorCodeList').textContent).toBe('AAAA-BBBB-CCCC\nDDDD-EEEE-FFFF');
+      buttonByText($('#twoFactorCodes'), 'I have saved them').click();
       expect($('#twoFactorModal').classList.contains('active')).toBe(false);
+    });
+
+    test('new recovery codes need a valid code', async () => {
+      buttonByText(document.body, 'Two-factor').click();
+      await flush();
+      expect($('#twoFactorCodesLeft').textContent).toMatch(/no recovery codes/);
+      $<HTMLInputElement>('#twoFactorDisableCode').value = '999999';
+      buttonByText($('#twoFactorOn'), 'New recovery codes').click();
+      await flush();
+      expect((window.alert as jest.Mock).mock.calls.at(-1)[0]).toBe('Invalid two-factor code');
+      $<HTMLInputElement>('#twoFactorDisableCode').value = '123456';
+      buttonByText($('#twoFactorOn'), 'New recovery codes').click();
+      await flush();
+      expect($('#twoFactorCodeList').textContent).toBe('GGGG-HHHH-JJJJ');
+      buttonByText($('#twoFactorCodes'), 'I have saved them').click();
     });
 
     test('when on, the dialog offers to turn it off with a code', async () => {

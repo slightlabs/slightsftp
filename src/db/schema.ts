@@ -182,7 +182,25 @@ export abstract class SchemaStore extends DbCore {
     { name: 'columns added up to v1.7', up: () => this.addLegacyColumns() },
     { name: 'audit log keeps entries of deleted listeners; remove orphan rows', up: () => { this.keepActivityHistory(); this.removeOrphanRows(); } },
     { name: 'user groups', up: () => this.createGroupTables() },
+    { name: 'account expiry and off switch, recovery codes, required two-factor sign-in', up: () => this.addAccountSecurityColumns() },
   ];
+
+  /** Add a column unless the table has it. */
+  private addColumn(table: string, column: string, definition: string): void {
+    const info = this.db!.exec(`PRAGMA table_info(${table})`);
+    const columns = info.length ? info[0].values.map(row => row[1]) : [];
+    if (!columns.includes(column)) {
+      this.db!.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  protected addAccountSecurityColumns(): void {
+    this.addColumn('users', 'disabled', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('users', 'expiresAt', 'TEXT');
+    this.addColumn('users', 'recoveryCodes', 'TEXT');
+    this.addColumn('user_groups', 'requireTwoFactor', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('web_sessions', 'sso', 'INTEGER NOT NULL DEFAULT 0');
+  }
 
   /** Groups: members share the group's listeners, listener permissions and folders. */
   protected createGroupTables(): void {
@@ -249,28 +267,21 @@ export abstract class SchemaStore extends DbCore {
 
   /** Columns introduced before schema versions were tracked (idempotent: v1.7 databases have some of them). */
   protected addLegacyColumns(): void {
-    const addColumn = (table: string, column: string, definition: string) => {
-      const info = this.db!.exec(`PRAGMA table_info(${table})`);
-      const columns = info.length ? info[0].values.map(row => row[1]) : [];
-      if (!columns.includes(column)) {
-        this.db!.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-      }
-    };
-    addColumn('users', 'mustChangePassword', 'INTEGER NOT NULL DEFAULT 0');
-    addColumn('listeners', 'tlsMode', "TEXT NOT NULL DEFAULT 'none'");
-    addColumn('users', 'portalEnabled', 'INTEGER NOT NULL DEFAULT 0');
-    addColumn('server_activities', 'bytes', 'INTEGER');
-    addColumn('users', 'allowedIps', 'TEXT');
-    addColumn('users', 'totpEnabled', 'INTEGER NOT NULL DEFAULT 0');
-    addColumn('users', 'totpSecret', 'TEXT');
-    addColumn('users', 'totpPendingSecret', 'TEXT');
-    addColumn('server_activities', 'checksum', 'TEXT');
-    addColumn('users', 'quotaBytes', 'INTEGER');
-    addColumn('users', 'uploadLimitKBps', 'INTEGER');
-    addColumn('users', 'downloadLimitKBps', 'INTEGER');
-    addColumn('users', 'authSource', "TEXT NOT NULL DEFAULT 'local'");
+    this.addColumn('users', 'mustChangePassword', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('listeners', 'tlsMode', "TEXT NOT NULL DEFAULT 'none'");
+    this.addColumn('users', 'portalEnabled', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('server_activities', 'bytes', 'INTEGER');
+    this.addColumn('users', 'allowedIps', 'TEXT');
+    this.addColumn('users', 'totpEnabled', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('users', 'totpSecret', 'TEXT');
+    this.addColumn('users', 'totpPendingSecret', 'TEXT');
+    this.addColumn('server_activities', 'checksum', 'TEXT');
+    this.addColumn('users', 'quotaBytes', 'INTEGER');
+    this.addColumn('users', 'uploadLimitKBps', 'INTEGER');
+    this.addColumn('users', 'downloadLimitKBps', 'INTEGER');
+    this.addColumn('users', 'authSource', "TEXT NOT NULL DEFAULT 'local'");
     // existing GUI users keep full access
-    addColumn('users', 'guiRole', "TEXT NOT NULL DEFAULT 'admin'");
+    this.addColumn('users', 'guiRole', "TEXT NOT NULL DEFAULT 'admin'");
   }
 
   /**

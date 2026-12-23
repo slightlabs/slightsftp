@@ -6,6 +6,17 @@ import { normalizeTlsMode } from './core';
 import { Columns, SqlValue, rowObject } from '../sqlite';
 import { RecordStore } from './records';
 
+/** The stored list of recovery code hashes (JSON). */
+function parseCodes(stored: unknown): string[] {
+  if (typeof stored !== 'string' || !stored) return [];
+  try {
+    const list: unknown = JSON.parse(stored);
+    return Array.isArray(list) ? list.filter((c): c is string => typeof c === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 export abstract class UserStore extends RecordStore {
   // User operations
   createUser(user: User): number {
@@ -14,8 +25,8 @@ export abstract class UserStore extends RecordStore {
     const hashedPassword = user.password ? this.hashPassword(user.password) : null;
     this.detachTrash(user.username); // left by an account deleted before deleteUser did this
     this.db.run(`
-      INSERT INTO users (username, password, passwordEnabled, publicKey, guiEnabled, mustChangePassword, portalEnabled, allowedIps, quotaBytes, uploadLimitKBps, downloadLimitKBps, authSource, guiRole)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO users (username, password, passwordEnabled, publicKey, guiEnabled, mustChangePassword, portalEnabled, allowedIps, quotaBytes, uploadLimitKBps, downloadLimitKBps, authSource, guiRole, disabled, expiresAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       user.username,
       hashedPassword,
@@ -29,7 +40,9 @@ export abstract class UserStore extends RecordStore {
       user.uploadLimitKBps || null,
       user.downloadLimitKBps || null,
       user.authSource === 'ldap' ? 'ldap' : 'local',
-      user.guiRole === 'viewer' ? 'viewer' : 'admin'
+      user.guiRole === 'viewer' ? 'viewer' : 'admin',
+      user.disabled ? 1 : 0,
+      user.expiresAt || null
     ]);
     
     const result = this.db.exec('SELECT last_insert_rowid() as id');
@@ -116,6 +129,18 @@ export abstract class UserStore extends RecordStore {
       updates.push('authSource = ?');
       values.push(user.authSource === 'ldap' ? 'ldap' : 'local');
     }
+    if (user.disabled !== undefined) {
+      updates.push('disabled = ?');
+      values.push(user.disabled ? 1 : 0);
+    }
+    if (user.expiresAt !== undefined) {
+      updates.push('expiresAt = ?');
+      values.push(user.expiresAt || null);
+    }
+    if (user.recoveryCodes !== undefined) {
+      updates.push('recoveryCodes = ?');
+      values.push(user.recoveryCodes.length ? JSON.stringify(user.recoveryCodes) : null);
+    }
     if (user.totpPendingSecret !== undefined) {
       updates.push('totpPendingSecret = ?');
       values.push(this.seal(user.totpPendingSecret) || null);
@@ -128,8 +153,8 @@ export abstract class UserStore extends RecordStore {
       updates.push('totpEnabled = ?');
       values.push(user.totpEnabled ? 1 : 0);
       if (!user.totpEnabled) {
-        // turning 2FA off always forgets the secret
-        updates.push('totpSecret = NULL', 'totpPendingSecret = NULL');
+        // turning 2FA off always forgets the secret and the recovery codes
+        updates.push('totpSecret = NULL', 'totpPendingSecret = NULL', 'recoveryCodes = NULL');
       }
     }
 
@@ -543,6 +568,9 @@ export abstract class UserStore extends RecordStore {
       downloadLimitKBps: obj.downloadLimitKBps || null,
       authSource: obj.authSource === 'ldap' ? 'ldap' : 'local',
       guiRole: obj.guiRole === 'viewer' ? 'viewer' : 'admin',
+      disabled: obj.disabled === 1,
+      expiresAt: obj.expiresAt || null,
+      recoveryCodes: parseCodes(obj.recoveryCodes),
       createdAt: obj.createdAt
     };
   }

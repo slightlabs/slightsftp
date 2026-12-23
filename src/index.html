@@ -459,6 +459,22 @@
             </form>
           </div>
           <div class="card">
+            <h2>Required Two-factor Sign-in</h2>
+            <p class="muted">Who must use a code from an authenticator app for the web GUI, the desktop app and the file portal. Anyone without it sets it up at their next sign-in.
+              SFTP, FTP, API tokens and single sign-on are not affected. Accounts with two-factor sign-in cannot use WebDAV. A group can require it for its members too.</p>
+            <form id="twoFactorPolicyForm">
+              <div class="form-group">
+                <label for="requireTwoFactor">Required for</label>
+                <select id="requireTwoFactor" name="requireTwoFactor">
+                  <option value="off">Nobody (everyone may turn it on)</option>
+                  <option value="gui">Everyone who can sign in to the admin GUI</option>
+                  <option value="all">Every user</option>
+                </select>
+              </div>
+              <button type="submit" class="btn btn-primary">Save</button>
+            </form>
+          </div>
+          <div class="card">
             <h2>Directory Sign-in (LDAP / Active Directory)</h2>
             <p class="muted">Users whose password is checked by the directory sign in with their directory password over SFTP, FTP, the web GUI and the portal. Their folders and permissions are still set here.</p>
             <form id="ldapForm">
@@ -488,6 +504,15 @@
                   <option value="modern">Modern (recommended): no SHA-1; OpenSSH 7.2+, PuTTY 0.75+, WinSCP 5.18+, FileZilla 3.53+</option>
                   <option value="compatible">Compatible: also SHA-1 signatures and MACs, for old clients and devices</option>
                 </select>
+              </div>
+              <div class="form-group">
+                <label for="sshHostKeys">SFTP host keys</label>
+                <select id="sshHostKeys" name="sshHostKeys">
+                  <option value="both">Ed25519 and RSA</option>
+                  <option value="rsa">RSA only</option>
+                </select>
+                <small class="muted">Most clients choose Ed25519 when it is offered. A script that checks the RSA fingerprint then needs the new one.</small>
+                <div id="sshHostKeyList" class="muted" style="font-size: 12px; margin-top: 6px; word-break: break-all;"></div>
               </div>
               <div class="form-group">
                 <label for="tlsMinVersion">Minimum TLS version (HTTPS and FTPS)</label>
@@ -1004,6 +1029,15 @@
           <input type="text" name="allowedIps" placeholder="anywhere — or e.g. 203.0.113.7, 10.0.0.0/8">
         </div>
         <div class="form-group">
+          <label>Account expires after (optional)</label>
+          <input type="date" name="expiresOn">
+          <small class="muted">The last day the account works. Its files and settings are kept.</small>
+        </div>
+        <div class="form-group checkbox-group">
+          <input type="checkbox" name="disabled">
+          <label>Turn this account off (no sign-in, and its share links stop working)</label>
+        </div>
+        <div class="form-group">
           <label>Storage quota in MB (optional)</label>
           <input type="number" name="quotaMb" min="1" step="any" placeholder="unlimited">
           <small class="quota-usage muted"></small>
@@ -1059,6 +1093,15 @@
         <div class="form-group">
           <label>Allowed IP addresses (optional)</label>
           <input type="text" name="allowedIps" placeholder="anywhere — or e.g. 203.0.113.7, 10.0.0.0/8">
+        </div>
+        <div class="form-group">
+          <label>Account expires after (optional)</label>
+          <input type="date" name="expiresOn">
+          <small class="muted">The last day the account works. Its files and settings are kept.</small>
+        </div>
+        <div class="form-group checkbox-group">
+          <input type="checkbox" name="disabled">
+          <label>Turn this account off (no sign-in, and its share links stop working)</label>
         </div>
         <div class="form-group checkbox-group">
           <input type="checkbox" name="mustChangePassword">
@@ -1270,6 +1313,10 @@
           <label for="groupDescription">Description (optional)</label>
           <input type="text" id="groupDescription" name="description" maxlength="500">
         </div>
+        <div class="form-group checkbox-group">
+          <input type="checkbox" name="requireTwoFactor" id="groupRequireTwoFactor">
+          <label for="groupRequireTwoFactor">Members must use two-factor sign-in for the web GUI and the file portal (they cannot use WebDAV)</label>
+        </div>
         <div class="form-group">
           <label>Members</label>
           <div id="groupMembers" class="permissions-grid"></div>
@@ -1394,10 +1441,18 @@
         <div class="form-group"><label>Code</label><input type="text" id="twoFactorCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></div>
         <button type="button" class="btn btn-primary" onclick="confirmTwoFactorSetup()">Turn on</button>
       </div>
+      <div id="twoFactorCodes" style="display: none;">
+        <p><strong>Save your recovery codes.</strong> Each one signs you in once if you lose your phone. They are not shown again.</p>
+        <pre class="recovery-codes" id="twoFactorCodeList" style="columns: 2; text-align: center; font-size: 15px; line-height: 1.8; margin: 0 0 14px;"></pre>
+        <button type="button" class="btn btn-primary" onclick="closeModal('twoFactorModal')">I have saved them</button>
+        <button type="button" class="btn" onclick="copyRecoveryCodes()">Copy</button>
+      </div>
       <div id="twoFactorOn" style="display: none;">
         <p>Two-factor sign-in is <strong>on</strong> for your account.</p>
-        <div class="form-group"><label>Current code (to turn it off)</label><input type="text" id="twoFactorDisableCode" inputmode="numeric" maxlength="7"></div>
-        <button type="button" class="btn btn-danger" onclick="disableTwoFactor()">Turn off</button>
+        <p class="muted" id="twoFactorCodesLeft"></p>
+        <div class="form-group"><label>Current code, or a recovery code</label><input type="text" id="twoFactorDisableCode" autocomplete="one-time-code" maxlength="14"></div>
+        <button type="button" class="btn" onclick="renewRecoveryCodes()">New recovery codes</button>
+        <button type="button" class="btn btn-danger" id="twoFactorOffBtn" onclick="disableTwoFactor()">Turn off</button>
       </div>
     </div>
   </div>

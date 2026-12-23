@@ -23,6 +23,8 @@ export interface StoredSession {
   username: string;
   createdAt: number;
   mustChangePassword: boolean;
+  /** signed in through single sign-on, whose provider handles multi-factor sign-in */
+  sso?: boolean;
 }
 
 /**
@@ -30,7 +32,7 @@ export interface StoredSession {
  * entries in DatabaseManager.migrations. Add a migration (never edit a
  * released one) for every schema change.
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** How many automatic pre-upgrade copies of config.db to keep. */
 export const UPGRADE_BACKUPS_KEPT = 3;

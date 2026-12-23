@@ -18,15 +18,15 @@ export abstract class GroupStore extends UserStore {
     return !!rows.length && rows[0].values.some(r => r[0] !== exceptId);
   }
 
-  createGroup(group: { name: string; description?: string | null }): number {
+  createGroup(group: { name: string; description?: string | null; requireTwoFactor?: boolean }): number {
     const db = this.requireDb();
     const name = GroupStore.cleanGroupName(group.name);
     if (this.groupNameTaken(name)) throw new Error(`A group named "${name}" already exists`);
-    db.run('INSERT INTO user_groups (name, description) VALUES (?, ?)', [name, group.description?.trim() || null]);
+    db.run('INSERT INTO user_groups (name, description, requireTwoFactor) VALUES (?, ?, ?)', [name, group.description?.trim() || null, group.requireTwoFactor ? 1 : 0]);
     return db.exec('SELECT last_insert_rowid()')[0].values[0][0] as number;
   }
 
-  updateGroup(id: number, changes: { name?: string; description?: string | null }): void {
+  updateGroup(id: number, changes: { name?: string; description?: string | null; requireTwoFactor?: boolean }): void {
     const db = this.requireDb();
     if (!this.getGroup(id)) throw new Error('Group not found');
     if (changes.name !== undefined) {
@@ -36,6 +36,9 @@ export abstract class GroupStore extends UserStore {
     }
     if (changes.description !== undefined) {
       db.run('UPDATE user_groups SET description = ? WHERE id = ?', [changes.description?.trim() || null, id]);
+    }
+    if (changes.requireTwoFactor !== undefined) {
+      db.run('UPDATE user_groups SET requireTwoFactor = ? WHERE id = ?', [changes.requireTwoFactor ? 1 : 0, id]);
     }
   }
 
@@ -52,7 +55,7 @@ export abstract class GroupStore extends UserStore {
 
   protected mapGroup(columns: string[], row: unknown[]): UserGroup {
     const get = (c: string) => row[columns.indexOf(c)];
-    const group: UserGroup = { id: get('id') as number, name: get('name') as string, description: (get('description') as string) ?? null, createdAt: get('createdAt') as string };
+    const group: UserGroup = { id: get('id') as number, name: get('name') as string, description: (get('description') as string) ?? null, requireTwoFactor: get('requireTwoFactor') === 1, createdAt: get('createdAt') as string };
     if (columns.includes('memberCount')) group.memberCount = Number(get('memberCount'));
     return group;
   }

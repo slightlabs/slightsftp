@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { pipelineStages } from './stream-pipeline';
 import express, { Request, Response } from 'express';
+import { accountActive } from './account-status';
 import { DatabaseManager } from './database';
 import { resolveUserPath, statListedEntry } from './path-utils';
 import { vpAllows } from './access-policy';
@@ -180,7 +181,7 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     const resolved = owner ? resolveUserPath(db.getEffectiveVirtualPaths(owner.id!), share.virtualPath) : null;
     const found = owner && resolved ? await statPath(db, resolved.localPath).catch(() => null) : null;
     // links belong to the web file portal: an owner who lost web file access loses them too
-    if (!owner || !owner.portalEnabled || !resolved || !found || !shareAllowed(resolved.virtualPath, share.type, found.isDir, share.virtualPath)) {
+    if (!owner || !owner.portalEnabled || !accountActive(owner) || !resolved || !found || !shareAllowed(resolved.virtualPath, share.type, found.isDir, share.virtualPath)) {
       throw new ShareError(404, 'This link is no longer available');
     }
 

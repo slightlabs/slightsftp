@@ -60,6 +60,8 @@
                     <ul>
                         <li><strong>Subscribed Listeners:</strong> Choose which FTP/SFTP listeners the user can access</li>
                         <li><strong>GUI Access:</strong> Grant or deny access to the management GUI</li>
+                        <li><strong>Expiry:</strong> <em>Account expires after</em> is the last day the account works. Files and settings stay</li>
+                        <li><strong>Turn an account off:</strong> every way of signing in, open sessions, API tokens and the user's share links stop at once, and work again when it is turned back on. The last administrator cannot be turned off or given an expiry</li>
                     </ul>
                 </div>
 
@@ -107,8 +109,19 @@
                     <ul>
                         <li><strong>FTPS:</strong> per FTP listener choose <em>None</em>, <em>FTPS optional</em> (clients may use AUTH TLS) or <em>FTPS required</em> (unencrypted logins are refused)</li>
                         <li><strong>HTTPS:</strong> enable <em>Use HTTPS</em> for the web GUI in <em>Listeners → Web GUI Server → Edit</em>. In the browser the change applies after the server restarts (the desktop app restarts it for you). A self-signed certificate is created automatically; set the <code>tlsCertPath</code> and <code>tlsKeyPath</code> settings to use your own</li>
-                        <li><strong>SFTP host key:</strong> generated once and kept in the config directory (<code>ssh_host_rsa_key</code>); its SHA256 fingerprint is shown on each SFTP listener so users can verify the server</li>
+                        <li><strong>SFTP host keys:</strong> generated once and kept in the config directory (<code>ssh_host_rsa_key</code>, <code>ssh_host_ed25519_key</code>); their SHA256 fingerprints are shown on each SFTP listener so users can verify the server.
+                            Servers installed before 1.20 have only the RSA key. Add an Ed25519 key in <em>Security → Protocol Security → SFTP host keys</em> (setting <code>sshHostKeys</code>: <code>rsa</code> or <code>both</code>) and restart the listeners. Tell users first: most clients then choose the Ed25519 key, and a script that checks the RSA fingerprint needs the new one</li>
                         <li><strong>Passwords:</strong> stored as salted scrypt hashes; users authenticate with a password and/or an SSH public key</li>
+                    </ul>
+                </div>
+
+                <div class="config-item">
+                    <h3>Two-factor sign-in</h3>
+                    <ul>
+                        <li><strong>Recovery codes:</strong> turning two-factor sign-in on shows ten codes, once. Each signs the user in one time without their phone. New ones can be made in the same dialog; the old ones then stop working</li>
+                        <li><strong>Require it:</strong> <em>Security → Required Two-factor Sign-in</em> (setting <code>requireTwoFactor</code>: <code>off</code>, <code>gui</code> or <code>all</code>), or <em>Members must use two-factor sign-in</em> in a group. Users without it set it up at their next sign-in to the web GUI, desktop app or file portal, and cannot turn it off. The administrator who requires it needs it on their own account first</li>
+                        <li>SFTP, FTP and API tokens are not affected. Single sign-on users are not asked: their provider handles it. Users it applies to cannot use WebDAV, which has no way to ask for a code</li>
+                        <li>A user who lost both phone and codes: <em>Users → Edit → Sign-in</em> resets their two-factor sign-in</li>
                     </ul>
                 </div>
 

@@ -88,12 +88,31 @@ function errorText(err) {
   return String(err && err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
+/** The SFTP host keys to show: named by kind when there are several. */
+function hostKeyList(identity) {
+  const keys = identity?.sshHostKeys || [];
+  if (keys.length > 1) return keys.map(k => ({ name: k.type === 'ssh-ed25519' ? 'Ed25519' : k.type === 'ssh-rsa' ? 'RSA' : k.type, fingerprint: k.fingerprint }));
+  const only = keys[0]?.fingerprint || identity?.sshHostKeyFingerprint;
+  return only ? [{ name: '', fingerprint: only }] : [];
+}
+
 // Two-factor sign-in for the signed-in user
 async function showTwoFactorModal() {
   const me = await ipcRenderer.invoke('get-authenticated-user');
   document.getElementById('twoFactorOff').style.display = me && me.totpEnabled ? 'none' : 'block';
   document.getElementById('twoFactorOn').style.display = me && me.totpEnabled ? 'block' : 'none';
   document.getElementById('twoFactorSetup').style.display = 'none';
+  document.getElementById('twoFactorCodes').style.display = 'none';
+  document.getElementById('twoFactorDisableCode').value = '';
+  if (me && me.totpEnabled) {
+    const left = Number(me.recoveryCodesLeft) || 0;
+    document.getElementById('twoFactorCodesLeft').textContent = left
+      ? `${left} recovery code${left === 1 ? '' : 's'} left.`
+      : 'You have no recovery codes. Create some, so that losing your phone does not lock you out.';
+    const off = document.getElementById('twoFactorOffBtn');
+    off.disabled = !!me.twoFactorRequired;
+    off.title = me.twoFactorRequired ? 'Your administrator requires two-factor sign-in' : '';
+  }
   showModal('twoFactorModal');
 }
 
@@ -111,11 +130,35 @@ async function beginTwoFactorSetup() {
   }
 }
 
+function showRecoveryCodes(codes) {
+  for (const id of ['twoFactorOff', 'twoFactorSetup', 'twoFactorOn']) document.getElementById(id).style.display = 'none';
+  document.getElementById('twoFactorCodeList').textContent = codes.join('\n');
+  document.getElementById('twoFactorCodes').style.display = 'block';
+}
+
+async function copyRecoveryCodes() {
+  try {
+    await navigator.clipboard.writeText(document.getElementById('twoFactorCodeList').textContent);
+    alert('Copied.');
+  } catch {
+    alert('Could not copy: select the codes and copy them by hand.');
+  }
+}
+
+async function renewRecoveryCodes() {
+  try {
+    const { recoveryCodes } = await ipcRenderer.invoke('totp-recovery-codes', document.getElementById('twoFactorDisableCode').value.trim());
+    showRecoveryCodes(recoveryCodes);
+  } catch (err) {
+    alert(errorText(err));
+  }
+}
+
 async function confirmTwoFactorSetup() {
   try {
-    await ipcRenderer.invoke('totp-enable', document.getElementById('twoFactorCode').value.trim());
+    const { recoveryCodes } = await ipcRenderer.invoke('totp-enable', document.getElementById('twoFactorCode').value.trim());
     alert('Two-factor sign-in is now on. You will need a code from your app next time you sign in.');
-    closeModal('twoFactorModal');
+    showRecoveryCodes(recoveryCodes || []);
   } catch (err) {
     alert(errorText(err));
   }
@@ -243,7 +286,7 @@ async function runSetup() {
     document.getElementById('setupDoneUser').textContent = username;
     document.getElementById('setupConnect').textContent =
       `sftp -P ${sftp.listener.port} ${username}@${host}\n\nor in FileZilla / WinSCP:\n  Host: ${host}   Port: ${sftp.listener.port}   Protocol: SFTP`;
-    document.getElementById('setupFingerprint').textContent = identity.sshHostKeyFingerprint || '';
+    document.getElementById('setupFingerprint').textContent = hostKeyList(identity).map(k => k.fingerprint + (k.name ? ` (${k.name})` : '')).join(', ');
     // the file portal, when it was switched on and the address is known (web GUI)
     const portalLine = document.getElementById('setupPortalLine');
     if (portalLine) {
@@ -740,7 +783,7 @@ async function loadListeners() {
           <div><strong>Protocol:</strong> ${escapeHtml(protocolLabel(s.listener))}</div>
           <div><strong>Address:</strong> ${escapeHtml(s.listener.bindingIp)}:${escapeHtml(s.listener.port)}</div>
           ${!isWebGUI ? `<div><strong>Enabled:</strong> ${s.listener.enabled ? 'Yes' : 'No'}</div>` : ''}
-          ${s.listener.protocol === 'SFTP' && serverIdentity?.sshHostKeyFingerprint ? `<div title="Give this to users so their SFTP client can verify the server"><strong>Host key:</strong> <code style="font-size: 11px;">${escapeHtml(serverIdentity.sshHostKeyFingerprint)}</code></div>` : ''}
+          ${s.listener.protocol === 'SFTP' ? hostKeyList(serverIdentity).map(k => `<div title="Give this to users so their SFTP client can verify the server"><strong>Host key${k.name ? ` (${escapeHtml(k.name)})` : ''}:</strong> <code style="font-size: 11px;">${escapeHtml(k.fingerprint)}</code></div>`).join('') : ''}
           <div>
             <span class="status-indicator ${s.running ? 'status-running' : 'status-stopped'}"></span>
             ${s.running ? 'Running' : 'Stopped'}
@@ -908,14 +951,30 @@ async function loadCryptoPolicy() {
   const settings = await ipcRenderer.invoke('get-all-settings');
   document.getElementById('sshAlgorithms').value = settings.sshAlgorithms === 'compatible' ? 'compatible' : 'modern';
   document.getElementById('tlsMinVersion').value = settings.tlsMinVersion === 'TLSv1.3' ? 'TLSv1.3' : 'TLSv1.2';
+  document.getElementById('requireTwoFactor').value = settings.requireTwoFactor || 'off';
+  const keys = hostKeyList(await ipcRenderer.invoke('get-server-identity').catch(() => null));
+  document.getElementById('sshHostKeys').value = settings.sshHostKeys || (keys.length > 1 ? 'both' : 'rsa');
+  document.getElementById('sshHostKeyList').textContent = keys.map(k => (k.name ? `${k.name}: ` : '') + k.fingerprint).join('  ·  ');
 }
 
 document.getElementById('cryptoPolicyForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
     await ipcRenderer.invoke('set-setting', 'sshAlgorithms', document.getElementById('sshAlgorithms').value);
+    await ipcRenderer.invoke('set-setting', 'sshHostKeys', document.getElementById('sshHostKeys').value);
     await ipcRenderer.invoke('set-setting', 'tlsMinVersion', document.getElementById('tlsMinVersion').value);
     alert('Saved. Restart the listeners (and the web GUI) to apply.');
+  } catch (err) {
+    alert(`Failed to save: ${errorText(err)}`);
+  }
+  loadCryptoPolicy();
+});
+
+document.getElementById('twoFactorPolicyForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await ipcRenderer.invoke('set-setting', 'requireTwoFactor', document.getElementById('requireTwoFactor').value);
+    alert('Two-factor requirement saved.');
   } catch (err) {
     alert(`Failed to save: ${errorText(err)}`);
   }
@@ -1744,6 +1803,22 @@ function formatDuration(ms) {
 
 
 // Users
+// The expiry is the end of a day where the administrator is
+const expiryFromDay = day => (day ? new Date(`${day}T23:59:59.999`).toISOString() : '');
+function dayFromExpiry(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function accountTag(user) {
+  if (user.disabled) return ' <span class="tag" title="Turned off by an administrator">Off</span>';
+  if (!user.expiresAt) return '';
+  const expired = Date.parse(user.expiresAt) <= Date.now();
+  const day = new Date(user.expiresAt).toLocaleDateString();
+  return ` <span class="tag" title="${escapeHtml(`${expired ? 'Expired' : 'Expires'} ${new Date(user.expiresAt).toLocaleString()}`)}">${expired ? 'Expired' : `Until ${escapeHtml(day)}`}</span>`;
+}
+
 async function loadUsers() {
   const users = await ipcRenderer.invoke('get-all-users');
   const memberships = await ipcRenderer.invoke('get-group-memberships').catch(() => ({}));
@@ -1752,7 +1827,7 @@ async function loadUsers() {
   const tbody = document.querySelector('#users-table tbody');
   tbody.innerHTML = users.map(user => `
     <tr>
-      <td>${escapeHtml(user.username)}${user.portalEnabled ? ' <span class="tag" title="Can use the web file portal">Web files</span>' : ''}${user.allowedIps ? ` <span class="tag" title="${escapeHtml('Only from: ' + user.allowedIps)}">IP limited</span>` : ''}</td>
+      <td>${escapeHtml(user.username)}${user.portalEnabled ? ' <span class="tag" title="Can use the web file portal">Web files</span>' : ''}${user.allowedIps ? ` <span class="tag" title="${escapeHtml('Only from: ' + user.allowedIps)}">IP limited</span>` : ''}${accountTag(user)}</td>
       <td>${user.passwordEnabled ? '✓' : '✗'}</td>
       <td>${user.publicKey ? '✓' : '✗'}</td>
       <td>${user.guiEnabled ? (user.guiRole === 'viewer' ? '✓ read-only' : '✓') : '✗'}</td>
@@ -1825,6 +1900,7 @@ async function showGroupModal(id) {
   form.elements.namedItem('id').value = group ? String(group.id) : '';
   form.elements.namedItem('name').value = group ? group.name : '';
   form.elements.namedItem('description').value = group?.description || '';
+  form.elements.namedItem('requireTwoFactor').checked = !!group?.requireTwoFactor;
   document.getElementById('groupModalTitle').textContent = group ? `Edit Group: ${group.name}` : 'Add Group';
 
   const members = new Set(group?.members || []);
@@ -1859,6 +1935,7 @@ function readGroupForm() {
   return {
     name: form.elements.namedItem('name').value.trim(),
     description: form.elements.namedItem('description').value.trim() || null,
+    requireTwoFactor: form.elements.namedItem('requireTwoFactor').checked,
     members: [...document.querySelectorAll('#groupMembers .group-member:checked')].map(c => c.value),
     listeners: [...document.querySelectorAll('#groupListeners .group-listener')]
       .filter(div => div.querySelector('.gl-enabled').checked)
@@ -1927,6 +2004,8 @@ async function editUser(username) {
   fields.namedItem('portalEnabled').checked = !!user.portalEnabled;
   fields.namedItem('allowedIps').value = user.allowedIps || '';
   fields.namedItem('authSource').value = user.authSource || 'local';
+  fields.namedItem('disabled').checked = !!user.disabled;
+  fields.namedItem('expiresOn').value = dayFromExpiry(user.expiresAt);
   fields.namedItem('quotaMb').value = user.quotaBytes ? Math.round(user.quotaBytes / 1048576 * 100) / 100 : '';
   fields.namedItem('uploadLimitKBps').value = user.uploadLimitKBps || '';
   fields.namedItem('downloadLimitKBps').value = user.downloadLimitKBps || '';
@@ -2708,6 +2787,8 @@ document.getElementById('addUserForm').addEventListener('submit', async (e) => {
     portalEnabled: formData.get('portalEnabled') === 'on',
     allowedIps: (formData.get('allowedIps') || '').trim(),
     authSource: formData.get('authSource') || 'local',
+    disabled: formData.get('disabled') === 'on',
+    expiresAt: expiryFromDay(formData.get('expiresOn')),
     quotaMb: (formData.get('quotaMb') || '').trim(),
     uploadLimitKBps: (formData.get('uploadLimitKBps') || '').trim(),
     downloadLimitKBps: (formData.get('downloadLimitKBps') || '').trim()
@@ -2774,11 +2855,16 @@ document.getElementById('editUserForm').addEventListener('submit', async (e) => 
     portalEnabled: formData.get('portalEnabled') === 'on',
     allowedIps: (formData.get('allowedIps') || '').trim(),
     authSource: formData.get('authSource') || 'local',
+    disabled: formData.get('disabled') === 'on',
+    expiresAt: expiryFromDay(formData.get('expiresOn')),
     quotaMb: (formData.get('quotaMb') || '').trim(),
     uploadLimitKBps: (formData.get('uploadLimitKBps') || '').trim(),
     downloadLimitKBps: (formData.get('downloadLimitKBps') || '').trim()
   };
   
+  // the day was not touched: keep the exact time (set through the API, or in another time zone)
+  if (currentEditingUser && formData.get('expiresOn') === dayFromExpiry(currentEditingUser.expiresAt)) delete data.expiresAt;
+
   if (currentEditingUser && currentEditingUser.totpEnabled && !e.target.elements.namedItem('totpEnabled').checked) {
     data.totpEnabled = false;
   }

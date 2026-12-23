@@ -176,7 +176,7 @@ location / {
                             doesn't send it, so browsers still offer to continue past their warning.</li>
                         <li><strong>Keep the admin GUI off the internet</strong> where you can: reach it over a VPN, behind a reverse proxy
                             with its own sign-in, or limit it to <code>127.0.0.1</code>. Publish only the SFTP / FTPS ports and the portal.</li>
-                        <li>Two-factor sign-in, or single sign-on with your provider's MFA, for every administrator. Give read-only
+                        <li>Two-factor sign-in, or single sign-on with your provider's MFA, for every administrator (<em>Security → Required Two-factor Sign-in</em> enforces it). Give read-only
                             roles to people who only need to look.</li>
                         <li>SFTP: keep <em>SSH algorithms</em> on <em>Modern</em>. Prefer SSH keys over passwords for partners.</li>
                         <li>Scheduled, passphrase-protected backups to another disk or machine. Test a restore once.</li>

@@ -12,6 +12,8 @@ export interface WebSession {
   /** set until the user replaces the default / admin-reset password */
   mustChangePassword?: boolean;
   viaToken?: boolean;
+  /** signed in through single sign-on */
+  sso?: boolean;
 }
 
 declare global {

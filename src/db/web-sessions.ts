@@ -6,16 +6,16 @@ export abstract class WebSessionStore extends ActivityStore {
   // Sign-in sessions (web GUI and portal)
   createSession(session: StoredSession): void {
     if (!this.db) throw new Error('Database not initialized');
-    this.db.run('INSERT OR REPLACE INTO web_sessions (tokenHash, kind, username, createdAt, mustChangePassword) VALUES (?, ?, ?, ?, ?)',
-      [session.tokenHash, session.kind, session.username, session.createdAt, session.mustChangePassword ? 1 : 0]);
+    this.db.run('INSERT OR REPLACE INTO web_sessions (tokenHash, kind, username, createdAt, mustChangePassword, sso) VALUES (?, ?, ?, ?, ?, ?)',
+      [session.tokenHash, session.kind, session.username, session.createdAt, session.mustChangePassword ? 1 : 0, session.sso ? 1 : 0]);
   }
 
   getSession(kind: StoredSession['kind'], tokenHash: string): StoredSession | undefined {
     if (!this.db) throw new Error('Database not initialized');
-    const result = this.db.exec('SELECT tokenHash, kind, username, createdAt, mustChangePassword FROM web_sessions WHERE tokenHash = ? AND kind = ?', [tokenHash, kind]);
+    const result = this.db.exec('SELECT tokenHash, kind, username, createdAt, mustChangePassword, sso FROM web_sessions WHERE tokenHash = ? AND kind = ?', [tokenHash, kind]);
     if (!result.length) return undefined;
-    const [hash, k, username, createdAt, mustChange] = result[0].values[0];
-    return { tokenHash: String(hash), kind: k as StoredSession['kind'], username: String(username), createdAt: Number(createdAt), mustChangePassword: mustChange === 1 };
+    const [hash, k, username, createdAt, mustChange, sso] = result[0].values[0];
+    return { tokenHash: String(hash), kind: k as StoredSession['kind'], username: String(username), createdAt: Number(createdAt), mustChangePassword: mustChange === 1, sso: sso === 1 };
   }
 
   updateSession(kind: StoredSession['kind'], tokenHash: string, fields: { mustChangePassword: boolean }): void {

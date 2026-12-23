@@ -7,7 +7,7 @@
 import { test, expect } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ADMIN_PASSWORD, DIST, RunningServer, getFreePort, openPanel, seedAndStart, sftpClient, signInAdmin } from './helpers';
+import { ADMIN_PASSWORD, DIST, RunningServer, getFreePort, openPanel, openUserTab, seedAndStart, sftpClient, signInAdmin } from './helpers';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -114,6 +114,10 @@ test.describe('two-factor sign-in for the admin', () => {
     await page.fill('#twoFactorCode', totp(secret, Date.now() - 30_000));
     await modal.getByRole('button', { name: 'Turn on' }).click();
     await dialogs.waitFor(/Two-factor sign-in is now on/);
+    await expect(page.locator('#twoFactorCodes')).toBeVisible();
+    const codes = (await page.locator('#twoFactorCodeList').textContent())!.trim().split('\n');
+    expect(codes).toHaveLength(10);
+    await modal.getByRole('button', { name: 'I have saved them' }).click();
     await expect(modal).not.toHaveClass(/active/);
 
     // sign out: signing back in now needs a code
@@ -133,6 +137,26 @@ test.describe('two-factor sign-in for the admin', () => {
     await expect(page).toHaveURL(`${srv.baseURL}/`);
     await expect(page.locator('#currentUser')).toHaveText('admin');
 
+    // a recovery code signs in too, once
+    await page.getByRole('button', { name: 'Logout' }).click();
+    await page.fill('#username', 'admin');
+    await page.fill('#password', ADMIN_PASSWORD);
+    await page.click('#loginBtn');
+    await expect(page.locator('#totpGroup')).toBeVisible();
+    await page.fill('#password', ADMIN_PASSWORD);
+    await page.fill('#totp', codes[0]);
+    await page.click('#loginBtn');
+    await expect(page).toHaveURL(`${srv.baseURL}/`);
+
+    // new ones replace the old
+    await page.click('#twoFactorBtn');
+    await expect(page.locator('#twoFactorCodesLeft')).toHaveText('9 recovery codes left.');
+    await page.fill('#twoFactorDisableCode', codes[1]);
+    await modal.getByRole('button', { name: 'New recovery codes' }).click();
+    await expect(page.locator('#twoFactorCodeList')).not.toContainText(codes[2]);
+    await expect(page.locator('#twoFactorCodeList')).toHaveText(/^([A-Z2-9]{4}(-[A-Z2-9]{4}){2}\s*){10}$/);
+    await modal.getByRole('button', { name: 'I have saved them' }).click();
+
     // the modal now offers to turn it off, with a current code
     await page.click('#twoFactorBtn');
     await expect(page.locator('#twoFactorOn')).toBeVisible();
@@ -146,6 +170,56 @@ test.describe('two-factor sign-in for the admin', () => {
     await page.fill('#password', ADMIN_PASSWORD);
     await page.click('#loginBtn');
     await expect(page).toHaveURL(`${srv.baseURL}/`);
+    expect(errors).toEqual([]);
+    await page.context().close();
+  });
+});
+
+test.describe('accounts that are off or expire', () => {
+  const userRow = (page: import('@playwright/test').Page) => page.locator('#users-table tbody tr', { hasText: 'terry' });
+  const edit = async (page: import('@playwright/test').Page, change: (form: import('@playwright/test').Locator) => Promise<unknown>) => {
+    await userRow(page).getByRole('button', { name: 'Edit' }).click();
+    const form = page.locator('#editUserForm');
+    await openUserTab(page, 'Sign-in');
+    await change(form);
+    await form.getByRole('button', { name: /Save|Update/ }).click();
+    await expect(page.locator('#editUserModal')).not.toHaveClass(/active/);
+  };
+  const portalStatus = async (page: import('@playwright/test').Page) =>
+    (await page.request.post(`${srv.baseURL}/portal/api/login`, { data: { username: 'terry', password: 'Terry-Pass-12' } })).status();
+
+  test('are created with an end date, turned off and on again', async ({ browser }) => {
+    const { page, errors } = await signInAdmin(browser, srv.baseURL);
+    await openPanel(page, 'users');
+    await page.getByRole('button', { name: 'Add User' }).click();
+    const form = page.locator('#addUserForm');
+    await form.locator('[name=username]').fill('terry');
+    await form.locator('[name=password]').fill('Terry-Pass-12');
+    await form.locator('details').evaluateAll(all => all.forEach(d => { (d as HTMLDetailsElement).open = true; }));
+    await form.locator('[name=portalEnabled]').check();
+    await form.locator('[name=mustChangePassword]').uncheck();
+    await form.locator('[name=expiresOn]').fill('2035-06-30');
+    await form.getByRole('button', { name: 'Create User' }).click();
+    await expect(userRow(page)).toContainText('Until');
+    expect(await portalStatus(page)).toBe(200);
+
+    await edit(page, async f => {
+      await expect(f.locator('[name=expiresOn]')).toHaveValue('2035-06-30');
+      await f.locator('[name=disabled]').check();
+    });
+    await expect(userRow(page).locator('.tag', { hasText: /^Off$/ })).toBeVisible();
+    expect(await portalStatus(page)).toBe(403);
+
+    await edit(page, async f => {
+      await f.locator('[name=disabled]').uncheck();
+      await f.locator('[name=expiresOn]').fill('2020-01-01');
+    });
+    await expect(userRow(page)).toContainText('Expired');
+    expect(await portalStatus(page)).toBe(403);
+
+    await edit(page, f => f.locator('[name=expiresOn]').fill(''));
+    await expect(userRow(page)).not.toContainText('Expired');
+    expect(await portalStatus(page)).toBe(200);
     expect(errors).toEqual([]);
     await page.context().close();
   });
@@ -227,5 +301,54 @@ test.describe('ended sign-ins', () => {
     await vera.page.click('#loginBtn');
     await expect(vera.page).toHaveURL(`${srv.baseURL}/`);
     await vera.page.context().close();
+  });
+});
+
+// last: from here on every sign-in of this server needs a code
+test.describe('required two-factor sign-in', () => {
+  test('an admin turns it on for GUI users; the next one to sign in sets it up on the way', async ({ browser }) => {
+    const { page, dialogs, errors } = await signInAdmin(browser, srv.baseURL);
+    const require2fa = async () => {
+      await openPanel(page, 'security');
+      await page.selectOption('#requireTwoFactor', 'gui');
+      await page.locator('#twoFactorPolicyForm').getByRole('button', { name: 'Save' }).click();
+    };
+    await require2fa();
+    await dialogs.waitFor(/your own account first/);
+    await expect(page.locator('#requireTwoFactor')).toHaveValue('off');
+
+    await page.click('#twoFactorBtn');
+    await page.locator('#twoFactorModal').getByRole('button', { name: 'Set up' }).click();
+    await expect(page.locator('#twoFactorQr svg')).toBeVisible();
+    await page.fill('#twoFactorCode', totp((await page.locator('#twoFactorSecret').textContent())!.trim(), Date.now()));
+    await page.locator('#twoFactorModal').getByRole('button', { name: 'Turn on' }).click();
+    await page.locator('#twoFactorModal').getByRole('button', { name: 'I have saved them' }).click();
+    await require2fa();
+    await dialogs.waitFor(/requirement saved/);
+    await page.click('#twoFactorBtn');
+    await expect(page.locator('#twoFactorOffBtn')).toBeDisabled();
+    await page.context().close();
+
+    const context = await browser.newContext();
+    const vera = await context.newPage();
+    await vera.goto(`${srv.baseURL}/login`);
+    await vera.fill('#username', 'vera');
+    await vera.fill('#password', 'Vera-Pass-456'); // as the test above left it
+    await vera.click('#loginBtn');
+    await expect(vera.locator('#twoFactorForm')).toBeVisible();
+    await expect(vera.locator('#setupQr svg')).toBeVisible();
+    // the dashboard is not reachable around it
+    expect((await vera.request.get(`${srv.baseURL}/api/users`)).status()).toBe(403);
+    await vera.fill('#setupCode', '000000');
+    await vera.click('#setupBtn');
+    await expect(vera.locator('#errorMessage')).toContainText('not valid');
+    await vera.fill('#setupCode', totp((await vera.locator('#setupSecret').textContent())!.trim(), Date.now()));
+    await vera.click('#setupBtn');
+    await expect(vera.locator('#recoveryCodes')).toHaveText(/^([A-Z2-9]{4}(-[A-Z2-9]{4}){2}\s*){10}$/);
+    await vera.click('#recoveryDone');
+    await expect(vera).toHaveURL(`${srv.baseURL}/`);
+    await expect(vera.locator('#currentUser')).toHaveText('vera');
+    await context.close();
+    expect(errors).toEqual([]);
   });
 });

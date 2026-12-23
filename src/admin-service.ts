@@ -20,7 +20,8 @@ import { Listener, Permission, User, VirtualPath, Webhook } from './types';
 import { describeShare } from './shares';
 import { TOO_MANY_ATTEMPTS, cleanAllowedIps, getLoginGuard, saveGuardSettings } from './login-guard';
 import { WebhookDispatcher, WebhookInput, describeWebhook, validateWebhookInput } from './webhooks';
-import { beginTotpSetup, confirmTotpSetup, disableTotp, publicUser } from './two-factor';
+import { beginTotpSetup, confirmTotpSetup, disableTotp, publicUser, renewRecoveryCodes, twoFactorRequired } from './two-factor';
+import { accountActive, cleanExpiry } from './account-status';
 import { cleanAuthorizedKeys } from './authorized-keys';
 import { SyslogForwarder, formatSyslog, readSyslogSettings, saveSyslogSettings } from './syslog';
 import { checksumsEnabled } from './checksum';
@@ -37,7 +38,7 @@ import { CloudBackend, CloudEntry, ConnectionInput, cloudTarget, deleteConnectio
 import { publicSettings, SECRET_SETTINGS, validateSetting } from './settings-policy';
 import { assertAdminRemains, guiRoleFrom, isReadOnly, READ_ONLY_ERROR } from './gui-roles';
 import { resolveUserPathAsync, statListedEntry } from './path-utils';
-import { hostKeyFingerprint } from './tls';
+import { hostKeyFingerprint, sshHostKeyInfo } from './tls';
 import * as groups from './groups';
 import { AcmeManager, describeAcme, saveAcmeSettings } from './acme';
 import { EmailNotifier, publicSmtpSettings, saveSmtpSettings } from './email-notify';
@@ -98,6 +99,10 @@ export interface UserInput {
   uploadLimitKBps?: unknown;
   downloadLimitKBps?: unknown;
   authSource?: unknown;
+  /** true turns the account off */
+  disabled?: boolean;
+  /** a time, or the last day the account works; empty = never expires */
+  expiresAt?: unknown;
   /** only `false` is honoured: an admin may turn off a user's two-factor sign-in, never turn it on */
   totpEnabled?: unknown;
 }
@@ -557,7 +562,8 @@ export class AdminService {
     return { success: true };
   }
 
-  serverIdentity() { return { sshHostKeyFingerprint: hostKeyFingerprint() }; }
+  /** sshHostKeyFingerprint is the RSA key's; sshHostKeys lists every key the SFTP listeners show. */
+  serverIdentity() { return { sshHostKeyFingerprint: hostKeyFingerprint(), sshHostKeys: sshHostKeyInfo(this.db) }; }
 
   // ── the signed-in user's own sign-in (allowed for read-only users too) ────
 
@@ -580,11 +586,12 @@ export class AdminService {
 
   beginTotpSetup(actor: Actor) { return beginTotpSetup(this.db, actor.username); }
 
-  /** false: the code is wrong. Throws TotpAlreadyEnabledError when it is on already. */
-  enableTotp(actor: Actor, code: unknown): boolean {
-    if (!confirmTotpSetup(this.db, actor.username, code)) return false;
+  /** The recovery codes, or null when the code is wrong. Throws TotpAlreadyEnabledError when it is on already. */
+  enableTotp(actor: Actor, code: unknown): string[] | null {
+    const codes = confirmTotpSetup(this.db, actor.username, code);
+    if (!codes) return null;
     this.audit(actor, actor.channel === 'web' ? '2FA_ENABLED' : 'GUI_2FA_ENABLED', 'Two-factor sign-in enabled');
-    return true;
+    return codes;
   }
 
   /** `ip`: where the request came from; guessing codes with a stolen session counts like a failed sign-in. */
@@ -599,10 +606,26 @@ export class AdminService {
     return true;
   }
 
+  /** New recovery codes (the old ones stop working), or null when the code is wrong. */
+  renewRecoveryCodes(actor: Actor, code: unknown, ip?: string): string[] | null {
+    const guard = getLoginGuard(this.db);
+    if (ip && guard.isBanned(ip)) throw new ServiceError(TOO_MANY_ATTEMPTS, 429);
+    const codes = renewRecoveryCodes(this.db, actor.username, code);
+    if (!codes) {
+      if (ip) guard.recordFailure(ip, 'two-factor sign-in', actor.username);
+      return null;
+    }
+    this.audit(actor, actor.channel === 'web' ? '2FA_RECOVERY_CODES' : 'GUI_2FA_RECOVERY_CODES', 'New two-factor recovery codes');
+    return codes;
+  }
+
   /** The signed-in user as the GUI shows them. */
   currentUser(actor: Actor) {
     const user = this.db.getUser(actor.username);
-    return { username: user?.username, id: user?.id, totpEnabled: !!user?.totpEnabled, guiRole: guiRoleFrom(user?.guiRole) };
+    return {
+      username: user?.username, id: user?.id, totpEnabled: !!user?.totpEnabled, guiRole: guiRoleFrom(user?.guiRole),
+      ...(user?.totpEnabled ? { recoveryCodesLeft: user.recoveryCodes?.length ?? 0, twoFactorRequired: twoFactorRequired(this.db, user) } : {}),
+    };
   }
 
   // ── listeners ─────────────────────────────────────────────────────────────
@@ -733,6 +756,8 @@ export class AdminService {
         downloadLimitKBps: limitFromForm(i.downloadLimitKBps),
         authSource: i.authSource === 'ldap' ? 'ldap' : 'local',
         guiRole: guiRoleFrom(i.guiRole),
+        disabled: i.disabled === true,
+        expiresAt: cleanExpiry(i.expiresAt),
       };
       const id = this.db.createUser(user);
       this.audit(actor, 'USER_CREATED', `Created user '${user.username}'`);
@@ -761,6 +786,8 @@ export class AdminService {
       if (i.publicKey !== undefined) updates.publicKey = cleanAuthorizedKeys(i.publicKey);
       if (i.allowedIps !== undefined) updates.allowedIps = cleanAllowedIps(i.allowedIps);
       if (i.authSource !== undefined) updates.authSource = i.authSource === 'ldap' ? 'ldap' : 'local';
+      if (i.disabled !== undefined) updates.disabled = i.disabled === true;
+      if (i.expiresAt !== undefined) updates.expiresAt = cleanExpiry(i.expiresAt);
       if (i.guiRole !== undefined) updates.guiRole = guiRoleFrom(i.guiRole);
       if (i.uploadLimitKBps !== undefined) updates.uploadLimitKBps = limitFromForm(i.uploadLimitKBps);
       if (i.downloadLimitKBps !== undefined) updates.downloadLimitKBps = limitFromForm(i.downloadLimitKBps);
@@ -781,7 +808,8 @@ export class AdminService {
           this.db.replaceUserAccess(user.id!, access.listeners, access.virtualPaths, Array.isArray(access.permissions) ? access.permissions : []);
         }
       });
-      if (defined.password) this.deps.endSignIns(username, actor.sessionId);
+      if (!accountActive({ ...user, ...defined })) this.deps.endSignIns(username);
+      else if (defined.password) this.deps.endSignIns(username, actor.sessionId);
       else if (defined.guiEnabled === false) this.deps.endGuiSessions(username, actor.sessionId);
       this.audit(actor, 'USER_UPDATED', `Updated user '${username}'`);
     });
@@ -887,6 +915,11 @@ export class AdminService {
     if (value === undefined || value === null) throw new BadRequestError('value is required');
     const problem = validateSetting(String(key), String(value));
     if (problem) throw new Error(problem);
+    // turning it on without having it would shut the administrator out of this very page
+    const me = this.db.getUser(actor.username);
+    if (key === 'requireTwoFactor' && value !== 'off' && me && !me.totpEnabled) {
+      throw new BadRequestError('Set up two-factor sign-in for your own account first (Two-factor, at the top)');
+    }
     this.db.setSetting(key, String(value));
     this.deps.settingChanged?.(key);
     this.audit(actor, 'SETTING_UPDATED', `${key}=${value}`);

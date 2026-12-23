@@ -127,6 +127,9 @@ sudo ufw allow 2121/tcp   # FTP (plus the passive port range, if you use FTP)
                         <li>Verify user is subscribed to the correct listener</li>
                         <li>For SFTP, check public key format</li>
                         <li>Ensure authentication method is enabled</li>
+                        <li>"This account is turned off" or "has expired": change it in <em>Users → Edit → Sign-in</em>. SFTP and FTP clients only see a failed sign-in; the activity log gives the reason</li>
+                        <li>Lost phone: sign in with a recovery code in place of the 6-digit code, or ask an administrator to reset two-factor sign-in</li>
+                        <li>"Host key verification failed" after adding the Ed25519 key: compare the new fingerprint with the one on the listener, then accept it in the client</li>
                     </ul>
                 </div>
             </div>
@@ -279,7 +282,7 @@ sqlite3 config.db "PRAGMA integrity_check;"</code></pre>
                     <ul>
                         <li>Use <code>https://</code>: the Windows WebClient sends passwords only over HTTPS with a certificate it trusts.</li>
                         <li>Check <em>Listeners → WebDAV</em> is ticked and the user has web file access.</li>
-                        <li>Two-factor accounts cannot use WebDAV; give a separate account to the device.</li>
+                        <li>Accounts that have two-factor sign-in, or must have it, cannot use WebDAV; give a separate account to the device.</li>
                         <li>Make sure the <em>WebClient</em> service is running (<code>sc query webclient</code>).</li>
                     </ul>
                 </div>

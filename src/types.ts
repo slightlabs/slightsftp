@@ -28,6 +28,12 @@ export interface User {
   downloadLimitKBps?: number | null;
   /** where the password is checked: "local" (default) or "ldap" */
   authSource?: 'local' | 'ldap';
+  /** turned off by an administrator: no way of signing in works (see account-status.ts) */
+  disabled?: boolean;
+  /** when the account stops working (ISO time, null = never) */
+  expiresAt?: string | null;
+  /** SHA-256 of the unused two-factor recovery codes */
+  recoveryCodes?: string[];
   createdAt?: string;
 }
 
@@ -54,6 +60,8 @@ export interface UserGroup {
   id?: number;
   name: string;
   description?: string | null;
+  /** members must use two-factor sign-in for the web GUI and the file portal */
+  requireTwoFactor?: boolean;
   createdAt?: string;
   /** filled in by listings */
   memberCount?: number;

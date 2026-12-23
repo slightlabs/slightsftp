@@ -18,7 +18,8 @@ import { timingDummyHash, verifyPasswordHashAsync } from './password';
 import { maxConnections, passiveAddressResolver, preAuthTimeoutMs } from './connection-limits';
 import { waitUntilIdle } from './drain';
 import { tlsServerOptions } from './crypto-policy';
-import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
+import { getLoginGuard, TOO_MANY_ATTEMPTS } from './login-guard';
+import { maySignIn, signInRefusal } from './account-status';
 import { SessionTransferStats, TransferDirection, TransferHandle, TransferTracker } from './transfers';
 import { Readable, Transform, Writable } from 'stream';
 import { holdsMappedFolder, isMappedFolder, matchVirtualPath, statListedEntry, resolveCloudUserPath, resolveUserPath, resolveUserPathAsync, virtualFolderChildren } from './path-utils';
@@ -212,9 +213,9 @@ export class FTPServer extends EventEmitter {
           return reject(new Error('Invalid credentials'));
         }
 
-        if (!userIpAllowed(user, ipAddress)) {
+        if (!maySignIn(user, ipAddress)) {
           await slowly();
-          this.logActivity(`LOGIN_FAILED (IP not allowed) [${ipAddress}:${remotePort}]`, username, '/', false);
+          this.logActivity(`LOGIN_FAILED (${signInRefusal(user)}) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);
           return reject(new Error('Invalid credentials'));
         }

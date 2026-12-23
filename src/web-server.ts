@@ -12,9 +12,10 @@ import logger, { requestContext } from './logger';
 import { requiresPasswordChange, validateNewPassword } from './password';
 import { PORTAL_COOKIE, PORTAL_SESSION_TTL_MS, registerPortalRoutes } from './portal';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
+import { accountActive, accountProblemMessage, maySignIn, signInRefusal } from './account-status';
 import { registerShareRoutes } from './shares';
 import { WebhookDispatcher } from './webhooks';
-import { checkSecondFactor } from './two-factor';
+import { TWO_FACTOR_SETUP_REQUIRED, checkSecondFactor, mustSetUpTwoFactor } from './two-factor';
 import { SyslogForwarder } from './syslog';
 import { authenticateToken, hashToken } from './api-tokens';
 import { SessionStore, endSignIns, newSessionToken } from './sessions';
@@ -48,6 +49,8 @@ declare const __dirname: string;
 
 // API paths a session may use while a password change is still required
 const PASSWORD_CHANGE_ALLOWED = new Set(['/change-password', '/user', '/logout']);
+/** ... and while two-factor sign-in has to be set up first. */
+const TWO_FACTOR_SETUP_ALLOWED = new Set(['/2fa/setup', '/2fa/enable', '/user', '/logout']);
 
 /** Admin sessions end this long after sign-in (matches the cookie lifetime). */
 export const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -279,7 +282,7 @@ export class WebServer {
     const session = this.sessions.get(sessionId); // undefined once expired
     if (!session) return null;
     const user = this.db.getUser(session.username);
-    if (!user || !user.guiEnabled) {
+    if (!user || !user.guiEnabled || !accountActive(user)) {
       this.sessions.delete(sessionId);
       return null;
     }
@@ -300,7 +303,7 @@ export class WebServer {
       if (guard.isBanned(ip)) return null;
       const username = authenticateToken(this.db, auth.replace(/^Bearer\s+/i, '').trim());
       const user = username ? this.db.getUser(username) : undefined;
-      if (!user || !user.guiEnabled || !userIpAllowed(user, ip)) {
+      if (!user || !user.guiEnabled || !maySignIn(user, ip)) {
         guard.recordFailure(ip, 'API token');
         return null;
       }
@@ -309,7 +312,7 @@ export class WebServer {
     }
     const id = cookieValue(req.headers.cookie, 'sessionId');
     const session = this.validSession(id, ip);
-    return session && !session.mustChangePassword ? id! : null;
+    return session && !session.mustChangePassword && !this.owesTwoFactorSetup(session) ? id! : null;
   }
 
   /**
@@ -339,16 +342,31 @@ export class WebServer {
   closeEndedConnections(): void {
     this.wss.clients.forEach(client => {
       const id = this.socketSessions.get(client) || '';
-      const alive = id.startsWith('token:') ? this.tokenStillValid(id.slice('token:'.length)) : !!id && this.sessions.has(id);
+      const alive = id.startsWith('token:') ? this.tokenStillValid(id.slice('token:'.length)) : this.sessionStillValid(id);
       if (!alive) client.close(4401, 'Session ended');
     });
+  }
+
+  /** A session that still exists, whose user still has GUI access. */
+  private sessionStillValid(id: string): boolean {
+    const session = id ? this.sessions.get(id) : undefined;
+    if (!session) return false;
+    const user = this.db.getUser(session.username);
+    return !!user?.guiEnabled && accountActive(user);
+  }
+
+  /** Signed in with a password only, where the administrator requires two-factor sign-in. */
+  private owesTwoFactorSetup(session: WebSession): boolean {
+    const user = this.db.getUser(session.username);
+    return !!user && !session.viaToken && mustSetUpTwoFactor(this.db, user, session);
   }
 
   /** An API token (by its hash) that still exists, has not expired, and whose user still has GUI access. */
   private tokenStillValid(tokenHash: string): boolean {
     const row = this.db.findApiToken(tokenHash);
     if (!row || (row.expiresAt && Date.parse(row.expiresAt) <= Date.now())) return false;
-    return !!this.db.getUser(row.username)?.guiEnabled;
+    const user = this.db.getUser(row.username);
+    return !!user?.guiEnabled && accountActive(user);
   }
 
   private requireAuth(req: Request, res: Response, next: NextFunction): void {
@@ -363,7 +381,7 @@ export class WebServer {
       }
       const username = authenticateToken(this.db, auth.replace(/^Bearer\s+/i, '').trim());
       const user = username ? this.db.getUser(username) : undefined;
-      if (!user || !user.guiEnabled || !userIpAllowed(user, ip)) {
+      if (!user || !user.guiEnabled || !maySignIn(user, ip)) {
         guard.recordFailure(ip, 'API token');
         res.status(401).json({ error: 'Invalid or expired token' });
         return;
@@ -384,6 +402,10 @@ export class WebServer {
     }
     if (session.mustChangePassword && !PASSWORD_CHANGE_ALLOWED.has(req.path)) {
       res.status(403).json({ error: 'Password change required', requirePasswordChange: true });
+      return;
+    }
+    if (!session.mustChangePassword && !TWO_FACTOR_SETUP_ALLOWED.has(req.path) && this.owesTwoFactorSetup(session)) {
+      res.status(403).json({ error: TWO_FACTOR_SETUP_REQUIRED, requireTwoFactorSetup: true });
       return;
     }
     if (isReadOnly(this.db.getUser(session.username)) && !viewerMayCallApi(req.method, req.path)) {
@@ -465,7 +487,7 @@ export class WebServer {
     // Main GUI page
     this.app.get('/', (req: Request, res: Response) => {
       const session = this.authenticateSession(req);
-      if (!session || session.mustChangePassword) {
+      if (!session || session.mustChangePassword || this.owesTwoFactorSetup(session)) {
         res.redirect('/login');
         return;
       }
@@ -488,10 +510,10 @@ export class WebServer {
       startSession: (target, user, res) => {
         const token = newSessionToken();
         if (target === 'portal') {
-          portalSessions.create(token, { username: user.username, createdAt: Date.now(), mustChangePassword: false });
+          portalSessions.create(token, { username: user.username, createdAt: Date.now(), mustChangePassword: false, sso: true });
           res.cookie(PORTAL_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: this.isHttps(), maxAge: PORTAL_SESSION_TTL_MS, path: '/' });
         } else {
-          this.sessions.create(token, { username: user.username, createdAt: Date.now(), mustChangePassword: false });
+          this.sessions.create(token, { username: user.username, createdAt: Date.now(), mustChangePassword: false, sso: true });
           res.cookie('sessionId', token, { httpOnly: true, secure: this.isHttps(), sameSite: 'lax', maxAge: SESSION_TTL_MS });
         }
       },
@@ -538,6 +560,14 @@ export class WebServer {
           this.logActivity(username, 'WEB_LOGIN_FAILED', 'Invalid credentials', false);
           guard.recordFailure(ip, 'Web GUI', username);
           res.status(401).json({ error: 'Invalid credentials' });
+          return;
+        }
+
+        const problem = accountProblemMessage(user);
+        if (problem) {
+          this.logActivity(username, 'WEB_LOGIN_FAILED', signInRefusal(user), false);
+          guard.recordFailure(ip, 'Web GUI', username);
+          res.status(403).json({ error: problem });
           return;
         }
 
@@ -588,9 +618,12 @@ export class WebServer {
 
         this.logActivity(username, 'WEB_LOGIN_SUCCESS', 'User logged in via web interface', true);
         logger.info('Login successful for user:', username);
-        res.json(mustChangePassword
-          ? { success: true, username: user.username, requirePasswordChange: true }
-          : { success: true, username: user.username });
+        res.json({
+          success: true,
+          username: user.username,
+          ...(mustChangePassword ? { requirePasswordChange: true } : {}),
+          ...(!mustChangePassword && mustSetUpTwoFactor(this.db, user) ? { requireTwoFactorSetup: true } : {}),
+        });
       } catch (error) {
         logger.error('Login error:', error);
         this.logActivity(username || 'unknown', 'WEB_LOGIN_ERROR', errorMessage(error), false);
@@ -656,7 +689,7 @@ export class WebServer {
         this.endSignIns(session.username);
       }
       this.logActivity(session.username, 'WEB_PASSWORD_CHANGED', 'Password changed via web interface', true);
-      res.json({ success: true });
+      res.json({ success: true, ...(this.owesTwoFactorSetup(session) ? { requireTwoFactorSetup: true } : {}) });
     });
 
     registerAdminApi(this.app, this.admin, { isHttps: () => this.isHttps(), port: () => this.port });

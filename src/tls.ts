@@ -112,6 +112,7 @@ export async function getServerCertificate(custom?: { certPath?: string; keyPath
 }
 
 export const SSH_HOST_KEY_FILE = 'ssh_host_rsa_key';
+export const SSH_ED25519_KEY_FILE = 'ssh_host_ed25519_key';
 const hostKeyCache = new Map<string, Buffer>();
 
 /**
@@ -139,6 +140,8 @@ export function loadOrCreateHostKey(dir: string = certificateDir): Buffer {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(file, pem, { mode: 0o600 });
     logger.info(`Generated SFTP host key ${file}`);
+    // a new server has no clients that know it yet: give it both kinds of key
+    loadOrCreateEd25519Key(dir);
   }
 
   const key = Buffer.from(pem);
@@ -146,10 +149,54 @@ export function loadOrCreateHostKey(dir: string = certificateDir): Buffer {
   return key;
 }
 
-/** SHA-256 fingerprint of the host key in OpenSSH notation ("SHA256:..."). */
-export function hostKeyFingerprint(dir: string = certificateDir): string {
-  const ssh2 = require('ssh2');
-  const parsed = ssh2.utils.parseKey(loadOrCreateHostKey(dir));
+/** The Ed25519 host key, created on first use. */
+function loadOrCreateEd25519Key(dir: string): Buffer {
+  const file = path.join(dir, SSH_ED25519_KEY_FILE);
+  const cachedKey = hostKeyCache.get(file);
+  if (cachedKey) return cachedKey;
+  let key: Buffer;
+  try {
+    key = fs.readFileSync(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    const { utils } = require('ssh2') as { utils: { generateKeyPairSync(type: 'ed25519'): { private: string } } };
+    key = Buffer.from(utils.generateKeyPairSync('ed25519').private);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, key, { mode: 0o600 });
+    logger.info(`Generated SFTP host key ${file}`);
+  }
+  hostKeyCache.set(file, key);
+  return key;
+}
+
+/**
+ * The host keys SFTP listeners show, by the setting `sshHostKeys`:
+ *   rsa   only the RSA key
+ *   both  an Ed25519 key too; the client picks
+ * Not set: both on a server installed with 1.20 or later. A server that only
+ * has its RSA key stays with that until an administrator changes the setting:
+ * most clients prefer Ed25519 when it is offered, and one that has the RSA
+ * fingerprint pinned (scripts, some libraries) would then refuse to connect.
+ */
+export function sshHostKeys(db: { getSetting?(key: string): string | undefined }, dir: string = certificateDir): Buffer[] {
+  const rsa = loadOrCreateHostKey(dir);
+  const setting = db.getSetting?.('sshHostKeys');
+  const both = setting === 'both' || (setting !== 'rsa' && fs.existsSync(path.join(dir, SSH_ED25519_KEY_FILE)));
+  return both ? [loadOrCreateEd25519Key(dir), rsa] : [rsa];
+}
+
+function fingerprintOf(privateKey: Buffer): { type: string; fingerprint: string } {
+  const parsed = require('ssh2').utils.parseKey(privateKey);
   const publicSsh: Buffer = parsed.getPublicSSH();
-  return 'SHA256:' + crypto.createHash('sha256').update(publicSsh).digest('base64').replace(/=+$/, '');
+  return { type: parsed.type, fingerprint: 'SHA256:' + crypto.createHash('sha256').update(publicSsh).digest('base64').replace(/=+$/, '') };
+}
+
+/** Type and fingerprint of every host key the SFTP listeners show. */
+export function sshHostKeyInfo(db: { getSetting?(key: string): string | undefined }, dir: string = certificateDir): Array<{ type: string; fingerprint: string }> {
+  return sshHostKeys(db, dir).map(fingerprintOf);
+}
+
+/** SHA-256 fingerprint of the RSA host key in OpenSSH notation ("SHA256:..."). */
+export function hostKeyFingerprint(dir: string = certificateDir): string {
+  return fingerprintOf(loadOrCreateHostKey(dir)).fingerprint;
 }

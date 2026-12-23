@@ -27,7 +27,7 @@ const VIEWER_DENIED_READS = [/^\/backup$/, /^\/files\/download$/];
 const SELF_SERVICE_WRITES: Array<[string, RegExp]> = [
   ['POST', /^\/change-password$/],
   ['POST', /^\/logout$/],
-  ['POST', /^\/2fa\/(setup|enable|disable)$/],
+  ['POST', /^\/2fa\/(setup|enable|disable|recovery-codes)$/],
   ['POST', /^\/tokens$/],
   ['DELETE', /^\/tokens\/[^/]+$/],
 ];
@@ -42,12 +42,14 @@ export function viewerMayCallApi(method: string, path: string): boolean {
 /** Desktop IPC channels usable before signing in. */
 export const PRE_LOGIN_CHANNELS: ReadonlySet<string> = new Set([
   'authenticate-user', 'get-initial-password', 'set-first-login-password', 'get-authenticated-user', 'logout',
+  // while two-factor sign-in has to be set up first (main.ts checks who is asking)
+  'totp-setup', 'totp-enable', 'finish-login',
 ]);
 
 /** Desktop IPC channels a read-only user may use (besides get-*). */
 const VIEWER_CHANNELS: ReadonlySet<string> = new Set([
   'browse-files', 'check-for-update', 'open-external', 'save-activity-log', 'logout',
-  'totp-setup', 'totp-enable', 'totp-disable',
+  'totp-setup', 'totp-enable', 'totp-disable', 'totp-recovery-codes',
   'create-api-token', 'revoke-api-token',
 ]);
 
@@ -55,11 +57,12 @@ export function viewerMayInvoke(channel: string): boolean {
   return (channel.startsWith('get-') || VIEWER_CHANNELS.has(channel));
 }
 
-const isGuiAdmin = (u: User) => u.guiEnabled && !isReadOnly(u);
+// an account that is off or will end one day is no administrator to rely on
+const isGuiAdmin = (u: User) => u.guiEnabled && !isReadOnly(u) && !u.disabled && !u.expiresAt;
 
 /**
  * Refuse a change that would leave nobody able to administer the server
- * (deleting, demoting or locking out the last GUI administrator).
+ * (deleting, demoting, turning off or locking out the last GUI administrator).
  */
 export function assertAdminRemains(db: DatabaseManager, username: string, change: Partial<User> | 'delete'): void {
   const target = db.getUser(username);
@@ -68,6 +71,6 @@ export function assertAdminRemains(db: DatabaseManager, username: string, change
   if (after && isGuiAdmin(after as User)) return;
   const others = db.getAllUsers().filter(u => u.username !== username && isGuiAdmin(u));
   if (others.length === 0) {
-    throw new Error('This is the last administrator: give another user GUI access as administrator first');
+    throw new Error('This is the last administrator: give another user GUI access as administrator (without an expiry date) first');
   }
 }

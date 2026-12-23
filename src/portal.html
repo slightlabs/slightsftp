@@ -132,7 +132,7 @@
     <div class="error" id="loginError" hidden></div>
     <div class="field"><label for="username">Username</label><input type="text" id="username" autocomplete="username" required autofocus></div>
     <div class="field"><label for="password">Password</label><input type="password" id="password" autocomplete="current-password" required></div>
-    <div class="field" id="totpField" hidden><label for="totp">Authentication code</label><input type="text" id="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="6-digit code from your app"></div>
+    <div class="field" id="totpField" hidden><label for="totp">Authentication code</label><input type="text" id="totp" autocomplete="one-time-code" maxlength="14" placeholder="6-digit code, or a recovery code"></div>
     <button class="primary" type="submit" id="loginBtn">Sign in</button>
     <a class="sso" id="ssoBtn" href="/auth/oidc/start?target=portal" hidden></a>
   </form>
@@ -148,6 +148,16 @@
     <div class="field"><label for="confirmPassword">Confirm new password</label><input type="password" id="confirmPassword" autocomplete="new-password" required></div>
     <button class="primary" type="submit">Save and continue</button>
   </form>
+</div>
+
+<!-- two-factor sign-in the administrator requires -->
+<div class="center" id="requireView" hidden>
+  <div class="card">
+    <h1>Set up two-factor sign-in</h1>
+    <p class="sub">Your administrator requires it. You need an authenticator app on your phone (Google Authenticator, Microsoft Authenticator, 1Password, …).</p>
+    <button class="primary" type="button" id="requireBegin">Set up</button>
+    <button type="button" id="requireLogout" style="margin-top:8px">Sign out</button>
+  </div>
 </div>
 
 <!-- file browser -->
@@ -228,11 +238,16 @@
     <div class="error" id="tfError" hidden></div>
     <div class="dialog-actions"><button type="button" id="tfClose2">Cancel</button><button type="button" class="primary" id="tfEnable">Turn on</button></div>
   </div>
+  <div id="tfCodes" hidden>
+    <p class="sub"><strong>Save your recovery codes.</strong> Each one signs you in once if you lose your phone. They are not shown again.</p>
+    <pre id="tfCodeList" style="columns:2;text-align:center;font-size:14px;line-height:1.8;margin:0 0 12px"></pre>
+    <div class="dialog-actions"><button type="button" class="primary" id="tfCodesDone">I have saved them</button></div>
+  </div>
   <div id="tfOn" hidden>
-    <p class="sub">✅ Two-factor sign-in is on.</p>
-    <div class="field"><label for="tfOffCode">Current code (to turn it off)</label><input type="text" id="tfOffCode" inputmode="numeric" maxlength="7"></div>
+    <p class="sub">✅ Two-factor sign-in is on. <span id="tfLeft"></span></p>
+    <div class="field"><label for="tfOffCode">Current code, or a recovery code</label><input type="text" id="tfOffCode" autocomplete="one-time-code" maxlength="14"></div>
     <div class="error" id="tfOffError" hidden></div>
-    <div class="dialog-actions"><button type="button" id="tfClose3">Close</button><button type="button" class="danger" id="tfDisable">Turn off</button></div>
+    <div class="dialog-actions"><button type="button" id="tfClose3">Close</button><button type="button" id="tfRenew">New recovery codes</button><button type="button" class="danger" id="tfDisable">Turn off</button></div>
   </div>
 </dialog>
 
@@ -291,7 +306,7 @@
   }
 
   function show(view) {
-    for (const id of ['loginView', 'changeView', 'filesView']) $(id).hidden = id !== view;
+    for (const id of ['loginView', 'changeView', 'requireView', 'filesView']) $(id).hidden = id !== view;
   }
 
   function showError(id, message) {
@@ -353,7 +368,7 @@
     }
   });
 
-  $('logoutBtn').addEventListener('click', async () => {
+  for (const id of ['logoutBtn', 'requireLogout']) $(id).addEventListener('click', async () => {
     await api('POST', '/portal/api/logout').catch(() => undefined);
     state.username = '';
     $('who').textContent = ''; // nothing of the previous user is left on the page
@@ -742,15 +757,39 @@
   $('sharesClose').addEventListener('click', () => $('sharesDialog').close());
 
   // ── two-factor sign-in ─────────────────────────────────────────────────
-  function tfView(view) { for (const id of ['tfOff', 'tfSetup', 'tfOn']) $(id).hidden = id !== view; }
+  function tfView(view) { for (const id of ['tfOff', 'tfSetup', 'tfCodes', 'tfOn']) $(id).hidden = id !== view; }
   $('twoFactorBtn').addEventListener('click', async () => {
     const me = await api('GET', '/portal/api/me').catch(() => ({}));
     tfView(me.totpEnabled ? 'tfOn' : 'tfOff');
     showError('tfError', ''); showError('tfOffError', '');
+    $('tfOffCode').value = '';
+    $('tfLeft').textContent = me.totpEnabled ? `Recovery codes left: ${me.recoveryCodesLeft || 0}.` : '';
+    $('tfDisable').hidden = !!me.twoFactorRequired;
     $('twoFactorDialog').showModal();
   });
   for (const id of ['tfClose1', 'tfClose2', 'tfClose3']) $(id).addEventListener('click', () => $('twoFactorDialog').close());
-  $('tfBegin').addEventListener('click', async () => {
+  function showCodes(codes) {
+    $('tfCodeList').textContent = codes.join('\n');
+    tfView('tfCodes');
+  }
+  $('tfCodesDone').addEventListener('click', () => $('twoFactorDialog').close());
+  // closed after a setup that was required (with the button or Escape): go on to the files
+  $('twoFactorDialog').addEventListener('close', () => {
+    $('tfCodeList').textContent = '';
+    if (!$('requireView').hidden) start().catch(() => show('loginView'));
+  });
+  $('tfRenew').addEventListener('click', async () => {
+    try {
+      showCodes((await api('POST', '/portal/api/2fa/recovery-codes', { code: $('tfOffCode').value.trim() })).recoveryCodes);
+    } catch (err) { showError('tfOffError', err.message); }
+  });
+  $('requireBegin').addEventListener('click', () => {
+    showError('tfError', '');
+    $('twoFactorDialog').showModal();
+    beginSetup();
+  });
+  $('tfBegin').addEventListener('click', beginSetup);
+  async function beginSetup() {
     try {
       const setup = await api('POST', '/portal/api/2fa/setup');
       $('tfQr').src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(setup.qrSvg);
@@ -759,11 +798,10 @@
       tfView('tfSetup');
       $('tfCode').focus();
     } catch (err) { toast(err.message); }
-  });
+  }
   $('tfEnable').addEventListener('click', async () => {
     try {
-      await api('POST', '/portal/api/2fa/enable', { code: $('tfCode').value.trim() });
-      $('twoFactorDialog').close();
+      showCodes((await api('POST', '/portal/api/2fa/enable', { code: $('tfCode').value.trim() })).recoveryCodes);
       toast('Two-factor sign-in is on');
     } catch (err) { showError('tfError', err.message); }
   });
@@ -799,6 +837,7 @@
   async function start() {
     const me = await api('GET', '/portal/api/me');
     if (me.requirePasswordChange) return show('changeView');
+    if (me.requireTwoFactorSetup) return show('requireView');
     state.username = me.username;
     $('who').textContent = me.username;
     $('usage').textContent = me.quotaBytes ? `${formatSize(me.usedBytes)} of ${formatSize(me.quotaBytes)} used` : '';

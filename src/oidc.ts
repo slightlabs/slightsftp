@@ -17,6 +17,7 @@ import express, { Request, Response } from 'express';
 import { DatabaseManager } from './database';
 import { User } from './types';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
+import { accountProblemMessage, signInRefusal } from './account-status';
 import logger from './logger';
 import { errorMessage, errorField } from './service-errors';
 
@@ -378,6 +379,11 @@ export function registerOidcRoutes(app: express.Application, db: DatabaseManager
       if (!allowed) {
         options.logActivity(user.username, failed, `single sign-on: ${target === 'portal' ? 'web file access' : 'GUI access'} not enabled`, false);
         throw Object.assign(new Error(target === 'portal' ? 'Web file access is not enabled for your account' : 'GUI access is not enabled for your account'), { quiet: true });
+      }
+      const problem = accountProblemMessage(user);
+      if (problem) {
+        options.logActivity(user.username, failed, `single sign-on: ${signInRefusal(user)}`, false);
+        throw Object.assign(new Error(problem), { quiet: true });
       }
       if (!userIpAllowed(user, ip)) {
         options.logActivity(user.username, failed, 'single sign-on: IP not allowed', false);

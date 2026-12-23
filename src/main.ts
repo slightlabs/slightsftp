@@ -11,7 +11,8 @@ import { WebhookDispatcher } from './webhooks';
 import { AcmeManager } from './acme';
 import { EmailNotifier } from './email-notify';
 import { OidcSettings, callbackUrl } from './oidc';
-import { checkSecondFactor } from './two-factor';
+import { checkSecondFactor, mustSetUpTwoFactor } from './two-factor';
+import { accountActive, accountProblemMessage, signInRefusal } from './account-status';
 import { SyslogForwarder } from './syslog';
 import { purgeExpired } from './recycle-bin';
 import { endSignIns } from './sessions';
@@ -48,7 +49,7 @@ function handle(channel: string, fn: (event: Electron.IpcMainInvokeEvent, ...arg
   ipcMain.handle(channel, async (event, ...args) => {
     if (!PRE_LOGIN_CHANNELS.has(channel)) {
       const current = authenticatedUser ? db.getUser(authenticatedUser.username) : undefined;
-      if (!current || !current.guiEnabled) throw new Error('Sign in first');
+      if (!current || !current.guiEnabled || !accountActive(current)) throw new Error('Sign in first');
       if (isReadOnly(current) && !viewerMayInvoke(channel)) throw new Error(READ_ONLY_ERROR);
     }
     return fn(event, ...args);
@@ -56,6 +57,8 @@ function handle(channel: string, fn: (event: Electron.IpcMainInvokeEvent, ...arg
 }
 
 let pendingPasswordChangeUser: User | null = null;
+/** signed in, but has to set up two-factor sign-in before the dashboard opens */
+let pendingTwoFactorUser: User | null = null;
 let webhooks: WebhookDispatcher;
 let syslog: SyslogForwarder;
 let backupScheduler: BackupScheduler | undefined;
@@ -576,6 +579,7 @@ async function createWebServer(port: number): Promise<WebServer> {
 function completeLogin(user: User): void {
   authenticatedUser = user;
   pendingPasswordChangeUser = null;
+  pendingTwoFactorUser = null;
   logger.info('Authentication successful! User:', { username: user.username });
 
   db.logActivity({
@@ -610,6 +614,7 @@ function completeLogin(user: User): void {
 function setupIpcHandlers(): void {
   // Authentication handler
   handle('authenticate-user', async (event, username, password, totpCode) => {
+    pendingTwoFactorUser = null;
     try {
       const user = db.getUser(username);
       
@@ -620,6 +625,12 @@ function setupIpcHandlers(): void {
 
       if (!(await verifyUserPassword(db, user, password))) {
         return { success: false, error: 'Invalid username or password' };
+      }
+
+      const problem = accountProblemMessage(user);
+      if (problem) {
+        db.logActivity({ listenerId: null, username: user.username, action: 'GUI_LOGIN_FAILED', path: signInRefusal(user), success: false });
+        return { success: false, error: problem };
       }
 
       // Second factor (TOTP) when the user has turned it on
@@ -646,6 +657,11 @@ function setupIpcHandlers(): void {
           success: true
         });
         return { success: true, requirePasswordChange: true };
+      }
+
+      if (mustSetUpTwoFactor(db, user)) {
+        pendingTwoFactorUser = user;
+        return { success: true, requireTwoFactorSetup: true };
       }
 
       completeLogin(user);
@@ -689,6 +705,21 @@ function setupIpcHandlers(): void {
       // deleted meanwhile
       pendingPasswordChangeUser = null;
       return { success: false, error: 'Invalid username or password' };
+    }
+    if (mustSetUpTwoFactor(db, current)) {
+      pendingPasswordChangeUser = null;
+      pendingTwoFactorUser = current;
+      return { success: true, requireTwoFactorSetup: true };
+    }
+    completeLogin(current);
+    return { success: true };
+  });
+
+  // The sign-in window has shown the recovery codes of a two-factor setup that was required
+  handle('finish-login', async () => {
+    const current = pendingTwoFactorUser ? db.getUser(pendingTwoFactorUser.username) : undefined;
+    if (!current || !current.guiEnabled || !accountActive(current) || mustSetUpTwoFactor(db, current)) {
+      return { success: false, error: 'Sign in first' };
     }
     completeLogin(current);
     return { success: true };
@@ -834,16 +865,24 @@ function setupIpcHandlers(): void {
   handle('get-server-identity', async () => admin.serverIdentity());
 
   // Two-factor sign-in for the signed-in user
+  // (or for one who has to set it up before the dashboard opens)
+  const totpActor = (): Actor | null => {
+    const user = authenticatedUser ?? pendingTwoFactorUser;
+    return user ? { username: user.username, channel: 'desktop' } : null;
+  };
   handle('totp-setup', async () => {
-    if (!authenticatedUser) throw new Error('Not signed in');
-    return admin.beginTotpSetup(actor());
+    const who = totpActor();
+    if (!who) throw new Error('Not signed in');
+    return admin.beginTotpSetup(who);
   });
 
   handle('totp-enable', async (event, code) => {
-    if (!authenticatedUser || !admin.enableTotp(actor(), code)) {
+    const who = totpActor();
+    const recoveryCodes = who && admin.enableTotp(who, code);
+    if (!recoveryCodes) {
       throw new Error('That code is not valid. Check the time on your phone and try again.');
     }
-    return { success: true };
+    return { success: true, recoveryCodes };
   });
 
   handle('totp-disable', async (event, code) => {
@@ -853,11 +892,17 @@ function setupIpcHandlers(): void {
     return { success: true };
   });
 
+  handle('totp-recovery-codes', async (event, code) => {
+    const recoveryCodes = authenticatedUser && admin.renewRecoveryCodes(actor(), code);
+    if (!recoveryCodes) throw new Error('Invalid two-factor code');
+    return { recoveryCodes };
+  });
+
   // Get authenticated user info
   handle('get-authenticated-user', async () => {
     if (!authenticatedUser) return null;
     const current = admin.currentUser(actor());
-    return { username: authenticatedUser.username, id: authenticatedUser.id, totpEnabled: current.totpEnabled, guiRole: current.guiRole };
+    return { ...current, username: authenticatedUser.username, id: authenticatedUser.id };
   });
 
   // Logout handler
@@ -875,6 +920,7 @@ function setupIpcHandlers(): void {
     
     authenticatedUser = null;
     pendingPasswordChangeUser = null;
+    pendingTwoFactorUser = null;
     isLoggingOut = true;
     
     // Update tray menu to disable dashboard option

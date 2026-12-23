@@ -21,7 +21,8 @@ import { hashStage, uploadChecksum, uploadHasher } from './checksum';
 import QRCode from 'qrcode';
 import { createShare, describeShare, shareUrl, ShareError } from './shares';
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
-import { TotpAlreadyEnabledError, beginTotpSetup, checkSecondFactor, confirmTotpSetup, disableTotp } from './two-factor';
+import { accountActive, accountProblemMessage, signInRefusal } from './account-status';
+import { TWO_FACTOR_SETUP_REQUIRED, TotpAlreadyEnabledError, TwoFactorRequiredError, beginTotpSetup, checkSecondFactor, confirmTotpSetup, disableTotp, mustSetUpTwoFactor, renewRecoveryCodes, twoFactorRequired } from './two-factor';
 import { QuotaExceededError, getQuotaManager, quotaLimiter } from './quota';
 import { getLimiter, sendFileThrottled, throttle } from './bandwidth';
 import { isDirectoryUser, verifyUserPassword } from './credentials';
@@ -60,6 +61,9 @@ function normalizeVirtual(p: unknown): string {
   return path.posix.normalize('/' + posix).replace(/(.)\/$/, '$1');
 }
 
+/** What a session may do while two-factor sign-in has to be set up first. */
+const TWO_FACTOR_SETUP_ALLOWED = new Set(['/2fa/setup', '/2fa/enable', '/me', '/logout']);
+
 export function registerPortalRoutes(app: express.Application, db: DatabaseManager, options: PortalOptions): void {
   // in the database, so a restart does not sign portal users out (sessions.ts)
   const sessions = new SessionStore(db, 'portal', SESSION_TTL_MS);
@@ -70,7 +74,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     const session = sessions.get(id); // undefined once expired
     if (!session) return null;
     const user = db.getUser(session.username);
-    if (!user || !user.portalEnabled) {
+    if (!user || !user.portalEnabled || !accountActive(user)) {
       sessions.delete(id);
       return null;
     }
@@ -87,6 +91,10 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     }
     if (current.session.mustChangePassword && req.path !== '/change-password' && req.path !== '/me' && req.path !== '/logout') {
       res.status(403).json({ error: 'Password change required', requirePasswordChange: true });
+      return;
+    }
+    if (!current.session.mustChangePassword && !TWO_FACTOR_SETUP_ALLOWED.has(req.path) && mustSetUpTwoFactor(db, current.user, current.session)) {
+      res.status(403).json({ error: TWO_FACTOR_SETUP_REQUIRED, requireTwoFactorSetup: true });
       return;
     }
     req.portalUser = current.user;
@@ -154,6 +162,12 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
       guard.recordFailure(ip, 'file portal', String(username || ''));
       throw new HttpError(401, 'Invalid username or password');
     }
+    const problem = accountProblemMessage(user);
+    if (problem) {
+      options.logActivity(user.username, 'PORTAL_LOGIN_FAILED', signInRefusal(user), false);
+      guard.recordFailure(ip, 'file portal', user.username);
+      throw new HttpError(403, problem);
+    }
     const second = checkSecondFactor(db, user, req.body?.totp);
     if (second !== 'ok') {
       if (second === 'invalid') {
@@ -169,7 +183,12 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     sessions.create(id, { username: user.username, createdAt: Date.now(), mustChangePassword });
     res.cookie(PORTAL_COOKIE, id, { httpOnly: true, sameSite: 'lax', secure: options.secureCookies(), maxAge: SESSION_TTL_MS, path: '/' });
     options.logActivity(user.username, 'PORTAL_LOGIN', '/', true);
-    res.json(mustChangePassword ? { success: true, username: user.username, requirePasswordChange: true } : { success: true, username: user.username });
+    res.json({
+      success: true,
+      username: user.username,
+      ...(mustChangePassword ? { requirePasswordChange: true } : {}),
+      ...(!mustChangePassword && mustSetUpTwoFactor(db, user) ? { requireTwoFactorSetup: true } : {}),
+    });
   }));
 
   router.post('/logout', (req, res) => {
@@ -188,6 +207,8 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
       username: user.username,
       requirePasswordChange: req.portalSession!.mustChangePassword,
       totpEnabled: !!user.totpEnabled,
+      ...(user.totpEnabled ? { recoveryCodesLeft: user.recoveryCodes?.length ?? 0, twoFactorRequired: twoFactorRequired(db, user) } : {}),
+      ...(mustSetUpTwoFactor(db, user, req.portalSession!) ? { requireTwoFactorSetup: true } : {}),
       roots: db.getEffectiveVirtualPaths(user.id!).map(vp => vp.virtualPath),
       ...(usage ? { usedBytes: usage.usedBytes, quotaBytes: usage.quotaBytes } : {}),
     });
@@ -231,7 +252,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
 
   router.post('/2fa/enable', handle((req, res) => {
     const user: User = req.portalUser!;
-    let confirmed: boolean;
+    let confirmed: string[] | null;
     try {
       confirmed = confirmTotpSetup(db, user.username, req.body?.code);
     } catch (err) {
@@ -240,7 +261,7 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     }
     if (!confirmed) throw new HttpError(400, 'That code is not valid. Check the time on your phone and try again.');
     options.logActivity(user.username, 'PORTAL_2FA_ENABLED', '/', true);
-    res.json({ success: true });
+    res.json({ success: true, recoveryCodes: confirmed });
   }));
 
   router.post('/2fa/disable', handle((req, res) => {
@@ -248,12 +269,33 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     // guessing codes with a stolen session counts like a failed sign-in
     const guard = getLoginGuard(db);
     if (guard.isBanned(req.ip)) throw new HttpError(429, TOO_MANY_ATTEMPTS);
-    if (!disableTotp(db, user.username, req.body?.code)) {
+    let off: boolean;
+    try {
+      off = disableTotp(db, user.username, req.body?.code);
+    } catch (err) {
+      if (err instanceof TwoFactorRequiredError) throw new HttpError(409, err.message);
+      throw err;
+    }
+    if (!off) {
       guard.recordFailure(req.ip, 'two-factor sign-in', user.username);
       throw new HttpError(400, 'Invalid two-factor code');
     }
     options.logActivity(user.username, 'PORTAL_2FA_DISABLED', '/', true);
     res.json({ success: true });
+  }));
+
+  // new recovery codes; the old ones stop working
+  router.post('/2fa/recovery-codes', handle((req, res) => {
+    const user: User = req.portalUser!;
+    const guard = getLoginGuard(db);
+    if (guard.isBanned(req.ip)) throw new HttpError(429, TOO_MANY_ATTEMPTS);
+    const recoveryCodes = renewRecoveryCodes(db, user.username, req.body?.code);
+    if (!recoveryCodes) {
+      guard.recordFailure(req.ip, 'two-factor sign-in', user.username);
+      throw new HttpError(400, 'Invalid two-factor code');
+    }
+    options.logActivity(user.username, 'PORTAL_2FA_RECOVERY_CODES', '/', true);
+    res.json({ recoveryCodes });
   }));
 
   // ── files ───────────────────────────────────────────────────────────────

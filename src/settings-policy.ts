@@ -26,6 +26,8 @@ export const WRITABLE_SETTINGS: ReadonlySet<string> = new Set([
   'tlsMinVersion',
   'webdavEnabled',
   'webBindAddress',
+  'requireTwoFactor',
+  'sshHostKeys',
 ]);
 
 export function isWritableSetting(key: string): boolean {
@@ -55,6 +57,10 @@ export function validateSetting(key: string, value: string): string | null {
     }
     case 'sshAlgorithms':
       return value === 'modern' || value === 'compatible' ? null : 'SSH algorithms must be "modern" or "compatible"';
+    case 'requireTwoFactor':
+      return value === 'off' || value === 'gui' || value === 'all' ? null : 'Required two-factor sign-in must be "off", "gui" or "all"';
+    case 'sshHostKeys':
+      return value === 'rsa' || value === 'both' ? null : 'SSH host keys must be "rsa" or "both"';
     case 'tlsMinVersion':
       return value === 'TLSv1.2' || value === 'TLSv1.3' ? null : 'The minimum TLS version must be "TLSv1.2" or "TLSv1.3"';
     case 'trustProxy':

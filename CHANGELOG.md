@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Accounts can expire on a date or be turned off, without losing their files or settings. Every way of signing in,
+  open sessions, API tokens and share links stop at once.
+- Two-factor sign-in: ten recovery codes for a lost phone, each good for one sign-in. If you already use two-factor
+  sign-in, create yours in *Two-factor*.
+- Two-factor sign-in can be required, for everyone who uses the admin GUI, for every user (*Security*), or for the
+  members of a group. Users set it up at their next sign-in. SFTP, FTP, API tokens and single sign-on are not affected.
+- SFTP: Ed25519 host key. New installations have it next to the RSA key. Existing ones keep showing only their RSA
+  key until you choose *Security → Protocol Security → SFTP host keys → Ed25519 and RSA*, because clients that
+  remember the old key may ask users to confirm the new one.
+
 ## v1.19.1 — 2026-12-23
 
 ### Fixed

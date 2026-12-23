@@ -263,7 +263,7 @@
 
             <div class="form-group" id="totpGroup" hidden>
                 <label for="totp">Authentication code</label>
-                <input type="text" id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" placeholder="6-digit code from your app">
+                <input type="text" id="totp" name="totp" autocomplete="one-time-code" maxlength="14" placeholder="6-digit code, or a recovery code">
             </div>
 
             <button type="submit" class="btn-login" id="loginBtn">
@@ -284,6 +284,23 @@
             </div>
             <button type="submit" class="btn-login" id="changePasswordBtn">Set Password &amp; Continue</button>
         </form>
+
+        <form id="twoFactorForm" hidden>
+            <p class="change-note">Your administrator requires two-factor sign-in. Scan this code with an authenticator app, then enter the 6-digit code it shows.</p>
+            <div id="setupQr" style="width: 150px; margin: 0 auto 8px; background: #fff; padding: 6px;"></div>
+            <p class="change-note" style="word-break: break-all;">Key: <code id="setupSecret"></code></p>
+            <div class="form-group">
+                <label for="setupCode">Code</label>
+                <input type="text" id="setupCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>
+            </div>
+            <button type="submit" class="btn-login" id="setupBtn">Turn On &amp; Continue</button>
+        </form>
+
+        <div id="recoveryView" hidden>
+            <p class="change-note"><strong>Save your recovery codes.</strong> Each one signs you in once if you lose your phone. They are not shown again.</p>
+            <pre id="recoveryCodes" style="columns: 2; text-align: center; font-size: 14px; line-height: 1.8; margin: 0 0 14px; user-select: text;"></pre>
+            <button type="button" class="btn-login" id="recoveryDone">I have saved them</button>
+        </div>
     </div>
 
     <script>
@@ -380,6 +397,8 @@
 
                 if (result.success && result.requirePasswordChange) {
                     showChangePassword();
+                } else if (result.success && result.requireTwoFactorSetup) {
+                    await showTwoFactorSetup();
                 } else if (result.success) {
                     // Login successful, main window will open
                     window.close();
@@ -434,6 +453,11 @@
             changeBtn.disabled = true;
             try {
                 const result = await ipcRenderer.invoke('set-first-login-password', newPassword);
+                if (result && result.success && result.requireTwoFactorSetup) {
+                    changeBtn.disabled = false;
+                    await showTwoFactorSetup();
+                    return;
+                }
                 if (result && result.success) {
                     window.close();
                     return;
@@ -444,6 +468,46 @@
                 console.error('Password change error:', error);
             }
             changeBtn.disabled = false;
+        });
+
+        // Two-factor sign-in that has to be set up before going on
+        const twoFactorForm = document.getElementById('twoFactorForm');
+        const setupCode = document.getElementById('setupCode');
+        const setupBtn = document.getElementById('setupBtn');
+        const messageOf = error => String(error && error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+
+        async function showTwoFactorSetup() {
+            const setup = await ipcRenderer.invoke('totp-setup');
+            // the SVG comes from the server's own QR encoder
+            document.getElementById('setupQr').innerHTML = setup.qrSvg;
+            document.getElementById('setupSecret').textContent = setup.secret;
+            document.querySelector('.logo img').hidden = true; // room for the QR code in the desktop window
+            loginForm.hidden = true;
+            changeForm.hidden = true;
+            twoFactorForm.hidden = false;
+            setupCode.focus();
+        }
+
+        twoFactorForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            setupBtn.disabled = true;
+            try {
+                const { recoveryCodes } = await ipcRenderer.invoke('totp-enable', setupCode.value.trim());
+                document.getElementById('recoveryCodes').textContent = recoveryCodes.join('\n');
+                twoFactorForm.hidden = true;
+                document.getElementById('recoveryView').hidden = false;
+            } catch (error) {
+                showError(messageOf(error));
+                setupCode.value = '';
+                setupCode.focus();
+            }
+            setupBtn.disabled = false;
+        });
+
+        document.getElementById('recoveryDone').addEventListener('click', async () => {
+            const result = await ipcRenderer.invoke('finish-login');
+            if (result && result.success) window.close();
+            else showError((result && result.error) || 'Sign in again');
         });
 
         // Handle Enter key

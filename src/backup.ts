@@ -9,7 +9,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { DatabaseManager } from './database';
-import { CERT_FILE, KEY_FILE, SSH_HOST_KEY_FILE, getCertificateDir, setCertificateDir } from './tls';
+import { CERT_FILE, KEY_FILE, SSH_ED25519_KEY_FILE, SSH_HOST_KEY_FILE, getCertificateDir, setCertificateDir } from './tls';
 import { SECRET_KEY_FILE, SecretBox } from './secret-box';
 import { ACCOUNT_KEY_FILE, ACME_CERT_FILE, ACME_KEY_FILE } from './acme';
 
@@ -106,7 +106,7 @@ export interface BackupBundle {
   files: Record<string, string>; // base64, keyed by file name
 }
 
-const KEY_FILES = [SSH_HOST_KEY_FILE, CERT_FILE, KEY_FILE, ACCOUNT_KEY_FILE, ACME_CERT_FILE, ACME_KEY_FILE];
+const KEY_FILES = [SSH_HOST_KEY_FILE, SSH_ED25519_KEY_FILE, CERT_FILE, KEY_FILE, ACCOUNT_KEY_FILE, ACME_CERT_FILE, ACME_KEY_FILE];
 
 export function createBackup(db: DatabaseManager, appVersion: string): BackupBundle {
   const dir = getCertificateDir();
@@ -167,6 +167,11 @@ export async function restoreBackup(db: DatabaseManager, input: unknown, passphr
     fs.writeFileSync(path.join(dir, name), Buffer.from(content, 'base64'), { mode: name === CERT_FILE || name === ACME_CERT_FILE ? 0o644 : 0o600 });
     restoredFiles.push(name);
   }
+  // the backup's server had no Ed25519 key: showing this one's would change the restored identity
+  if (restoredFiles.includes(SSH_HOST_KEY_FILE) && !restoredFiles.includes(SSH_ED25519_KEY_FILE)) {
+    fs.rmSync(path.join(dir, SSH_ED25519_KEY_FILE), { force: true });
+  }
+
   // a Let's Encrypt certificate restored on another machine: point the settings at this one's folder
   if (restoredFiles.includes(ACME_CERT_FILE) && restoredFiles.includes(ACME_KEY_FILE)
     && path.basename(db.getSetting('tlsCertPath') || '') === ACME_CERT_FILE) {

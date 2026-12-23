@@ -26,7 +26,9 @@ import { holdsMappedFolder, resolveUserPathAsync, statListedEntry, virtualFolder
 import './express-types';
 import { vpAllows } from './access-policy';
 import { CloudTarget, cloudPath, cloudTarget, parseCloudPath, receiveCloudFile } from './cloud-storage';
-import { getLoginGuard, userIpAllowed } from './login-guard';
+import { getLoginGuard } from './login-guard';
+import { maySignIn } from './account-status';
+import { twoFactorRequired } from './two-factor';
 import { verifyUserPassword, isDirectoryUser } from './credentials';
 import { timingDummyHash, verifyPasswordHashAsync } from './password';
 import { QuotaExceededError, getQuotaManager, quotaLimiter } from './quota';
@@ -239,11 +241,11 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
     }
     const key = crypto.createHash('sha256').update(`${username}\0${password}`).digest('hex');
     const user = username ? db.getUser(username) : undefined;
-    const usable = (u: User | undefined): u is User => !!u && !!u.portalEnabled && !!u.passwordEnabled && userIpAllowed(u, ip);
+    const usable = (u: User | undefined): u is User => !!u && !!u.portalEnabled && !!u.passwordEnabled && maySignIn(u, ip);
 
     const cached = signedIn.get(key);
     if (cached && cached.until > Date.now() && user && usable(user) && cached.username === user.username && cached.check === credentialCheck(user)) {
-      if (!user.totpEnabled && !user.mustChangePassword) return user;
+      if (!user.totpEnabled && !user.mustChangePassword && !twoFactorRequired(db, user)) return user;
     }
     signedIn.delete(key);
 
@@ -256,7 +258,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
       return challenge('Invalid username or password');
     }
     guard.recordSuccess(ip);
-    if (user.totpEnabled) {
+    if (user.totpEnabled || twoFactorRequired(db, user)) {
       options.logActivity(user.username, 'WEBDAV_LOGIN_FAILED', 'two-factor accounts cannot use WebDAV', false);
       res.status(403).type('text/plain').send('Accounts with two-factor sign-in cannot use WebDAV. Use the web file portal or SFTP.');
       return null;

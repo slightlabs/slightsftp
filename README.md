@@ -29,7 +29,7 @@ docker run -d --name slightsftp -p 3000:3000 -p 2222:2222 -v slightsftp-data:/da
 - **Point and click.** A desktop app and a browser admin GUI. There's no YAML and no command line
   unless you want one (Docker, headless, REST API).
 - **Secure by default.** Modern SSH algorithms, scrypt password hashing, a forced password change on
-  first sign-in, two-factor sign-in, brute-force bans, and users confined to their folders.
+  first sign-in, two-factor sign-in (optional or required), brute-force bans, and users confined to their folders.
 - **Free and open source (MIT)**, including the features others put in paid editions.
 - **Tested.** More than 1,500 unit and integration tests plus a browser and Electron end-to-end suite
   run on every change. Releases ship with SHA-256 checksums, build attestations and an SBOM.
@@ -66,7 +66,7 @@ The screenshots are generated from a seeded demo server with `npm run screenshot
   webhooks, syslog export, API tokens and configuration backup
 - Users can never leave their virtual paths (`..` is confined)
 - Salted scrypt password hashing; forced password change on first login
-- Stable SFTP host key with a fingerprint you can share with users
+- Stable SFTP host keys (Ed25519 and RSA) with fingerprints you can share with users
 - Live sessions, activity log and a REST API ([docs](https://slightlabs.github.io/slightsftp/api.html))
 - Prometheus metrics (`/metrics`) and health checks (`/healthz`, `/readyz`) for monitoring
 - User groups: give many users the same listeners, permissions and folders at once

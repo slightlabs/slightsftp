@@ -36,6 +36,8 @@ async function api(method, url, body) {
     credentials: 'same-origin'
   });
   const data = await response.json().catch(() => null);
+  // the administrator now requires two-factor sign-in: it is set up on the sign-in page
+  if (response.status === 403 && data && data.requireTwoFactorSetup && location.pathname !== '/login') location.href = '/login';
   if (!response.ok) throw new Error((data && data.error) || `Request failed: ${method} ${url}`);
   return data;
 }
@@ -89,7 +91,7 @@ const channelMap = {
       credentials: 'same-origin'
     });
     const result = await response.json().catch(() => ({}));
-    return response.ok ? { success: true } : { success: false, error: result.error || 'Password change failed' };
+    return response.ok ? { ...result, success: true } : { success: false, error: result.error || 'Password change failed' };
   },
   'get-authenticated-user': () => api('GET', '/api/user'),
 
@@ -206,6 +208,9 @@ const channelMap = {
   'set-security-settings': (settings) => api('PUT', '/api/security/settings', settings),
   'totp-setup': () => api('POST', '/api/2fa/setup'),
   'totp-enable': (code) => api('POST', '/api/2fa/enable', { code }),
+  'totp-recovery-codes': (code) => api('POST', '/api/2fa/recovery-codes', { code }),
+  // desktop only: here the session goes on as soon as two-factor sign-in is set up
+  'finish-login': async () => ({ success: true }),
   'totp-disable': (code) => api('POST', '/api/2fa/disable', { code }),
   'get-api-tokens': () => api('GET', '/api/tokens'),
   'create-api-token': (name, expiresInDays) => api('POST', '/api/tokens', { name, expiresInDays }),

@@ -48,7 +48,7 @@
                 <ul>
                     <li>FTP (File Transfer Protocol) for legacy clients</li>
                     <li>FTPS (explicit TLS) per listener, optional or required</li>
-                    <li>SFTP (SSH File Transfer Protocol) for secure transfers, with a stable host key</li>
+                    <li>SFTP (SSH File Transfer Protocol) for secure transfers, with stable Ed25519 and RSA host keys</li>
                     <li>Multiple listeners on different ports simultaneously</li>
                     <li>Custom binding addresses for network isolation</li>
                     <li>Individual enable/disable control per listener</li>
@@ -62,7 +62,8 @@
                     <li>Password authentication with salted scrypt hashing</li>
                     <li>OpenSSH public keys (Ed25519, RSA, ECDSA), several per user</li>
                     <li>LDAP / Active Directory sign-in with the user's directory password</li>
-                    <li>Two-factor sign-in (TOTP) for the GUIs and the file portal</li>
+                    <li>Two-factor sign-in (TOTP) for the GUIs and the file portal, with recovery codes; can be required for administrators, a group or everyone</li>
+                    <li>Accounts that expire on a date or are turned off, without deleting their files or settings</li>
                     <li>Per-user GUI access control</li>
                     <li>User-specific virtual path mappings</li>
                     <li>Forced password change on first login with default credentials</li>

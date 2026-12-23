@@ -6,8 +6,9 @@ import { DatabaseManager } from './database';
 import { Listener, User, Permission } from './types';
 import { EventEmitter } from 'events';
 import logger from './logger';
-import { loadOrCreateHostKey } from './tls';
-import { getLoginGuard, userIpAllowed } from './login-guard';
+import { sshHostKeys } from './tls';
+import { getLoginGuard } from './login-guard';
+import { maySignIn, signInRefusal } from './account-status';
 import { findAuthorizedKey, parseAuthorizedKeys } from './authorized-keys';
 import { UploadHasher, uploadChecksum, uploadHasher } from './checksum';
 import { getQuotaManager } from './quota';
@@ -285,7 +286,7 @@ export class SFTPServer extends EventEmitter {
   private generateHostKeys(): void {
     // A stable, persisted host key: regenerating it would make every client
     // warn that the server identity changed after each restart
-    this.hostKeys.push(loadOrCreateHostKey());
+    this.hostKeys.push(...sshHostKeys(this.db));
   }
 
   start(): Promise<void> {
@@ -413,8 +414,8 @@ export class SFTPServer extends EventEmitter {
             return refuse(ctx);
           }
 
-          if (!userIpAllowed(user, ipAddress)) {
-            logFailure(ctx, 'IP not allowed');
+          if (!maySignIn(user, ipAddress)) {
+            logFailure(ctx, signInRefusal(user));
             return refuse(ctx);
           }
 

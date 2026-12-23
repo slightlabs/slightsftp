@@ -37,6 +37,9 @@ test.beforeAll(async ({ browser }) => {
   fs.writeFileSync(path.join(workDir, 'p2024', 'beach.jpg'), 'jpg');
   const nina = db.createUser({ username: 'nina', password: 'Nina-Pass-12', passwordEnabled: true, guiEnabled: false, portalEnabled: true });
   db.addVirtualPath({ userId: nina, virtualPath: '/photos/2024', localPath: path.join(workDir, 'p2024'), canRead: true, canWrite: false, canAppend: false, canDelete: false, canList: true, canCreateDir: false, canRename: false, applyToSubdirs: true });
+  const gus = db.createUser({ username: 'gus', password: 'Gus-Pass-123', passwordEnabled: true, guiEnabled: false, portalEnabled: true });
+  db.addVirtualPath({ userId: gus, virtualPath: '/', localPath: path.join(workDir, 'p2024'), canRead: true, canWrite: false, canAppend: false, canDelete: false, canList: true, canCreateDir: false, canRename: false, applyToSubdirs: true });
+  db.setGroupMembers(db.createGroup({ name: 'Careful', requireTwoFactor: true }), [gus]);
   db.close();
 
   const port = await getFreePort();
@@ -353,6 +356,8 @@ test('turns on two-factor sign-in and then needs a code to sign in', async () =>
   await expect(page.locator('#tfError')).toContainText('not valid');
   await page.fill('#tfCode', totp(secret, Date.now()));
   await page.click('#tfEnable');
+  await expect(page.locator('#tfCodeList')).toHaveText(/^([A-Z2-9]{4}(-[A-Z2-9]{4}){2}\s*){10}$/);
+  await page.click('#tfCodesDone');
   await expect(page.locator('#twoFactorDialog')).toBeHidden();
 
   await page.getByRole('button', { name: 'Sign out' }).click();
@@ -368,6 +373,43 @@ test('turns on two-factor sign-in and then needs a code to sign in', async () =>
   // the files view, not only the name: the name check alone also passes on a hidden header
   await expect(page.locator('#filesView')).toBeVisible();
   await expect(page.locator('#who')).toHaveText('pam');
+});
+
+test('a member of a group that requires two-factor sign-in sets it up before seeing files', async ({ browser }) => {
+  const { totp } = require(path.join(DIST, 'totp.js'));
+  const context = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  const gus = await context.newPage();
+  const signIn = async (code?: string) => {
+    await gus.goto('/files');
+    await gus.fill('#username', 'gus');
+    await gus.fill('#password', 'Gus-Pass-123');
+    await gus.click('#loginBtn');
+    if (!code) return;
+    await expect(gus.locator('#totpField')).toBeVisible();
+    await gus.fill('#password', 'Gus-Pass-123');
+    await gus.fill('#totp', code);
+    await gus.click('#loginBtn');
+  };
+  await signIn();
+  await expect(gus.locator('#requireView')).toBeVisible();
+  await expect(gus.locator('#filesView')).toBeHidden();
+  await gus.click('#requireBegin');
+  await expect(gus.locator('#tfSecret')).toHaveText(/^[A-Z2-7]{32}$/);
+  await gus.fill('#tfCode', totp(await gus.locator('#tfSecret').textContent(), Date.now()));
+  await gus.click('#tfEnable');
+  const codes = (await gus.locator('#tfCodeList').textContent())!.trim().split('\n');
+  expect(codes).toHaveLength(10);
+  await gus.keyboard.press('Escape'); // closing the dialog this way goes on as well
+  await expect(gus.locator('#filesView')).toBeVisible();
+  await expect(gus.locator('#rows')).toContainText('beach.jpg');
+
+  await gus.getByRole('button', { name: 'Sign out' }).click();
+  await signIn(codes[3]);
+  await expect(gus.locator('#filesView')).toBeVisible();
+  await gus.click('#twoFactorBtn');
+  await expect(gus.locator('#tfLeft')).toHaveText('Recovery codes left: 9.');
+  await expect(gus.locator('#tfDisable')).toBeHidden(); // required
+  await context.close();
 });
 
 test('shows the storage used against the quota', async () => {
