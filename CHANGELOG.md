@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Homebrew: `brew upgrade` offers the current version again; the tap had stayed on 1.16.6. A release that cannot
+  update Homebrew or winget now shows a warning.
+
+### Changed
+- Security updates of the packages used to build and test SLightSFTP. The packages it ships with had no known
+  vulnerabilities.
+
 ## v1.19.0 — 2026-12-19
 
 Fixes from a full code review. Upgrading is recommended for every installation.

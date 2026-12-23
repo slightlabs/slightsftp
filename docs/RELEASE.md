@@ -85,7 +85,7 @@ first version has to be submitted by hand to
 After that, each release submits itself: the `winget` job in the release workflow runs
 `wingetcreate update` with the new MSI and opens the pull request. Add a `WINGET_TOKEN`
 repository secret, a classic personal access token with the `public_repo` scope from the
-account that owns your winget-pkgs fork. Without the secret the job is skipped, and it
+account that owns your winget-pkgs fork. Without the secret the job only shows a warning, and it
 never runs for pre-release tags such as `v1.12.0-beta.1`.
 
 Status: the first submission (v1.11.0, microsoft/winget-pkgs#497437) was closed unmerged:
@@ -97,10 +97,15 @@ winget-pkgs fork, open the pull request, and sign the CLA when the bot asks.
 ### Homebrew (macOS)
 
 Every release attaches `package-manifests.zip`, written by `tools/package-manifests.js`:
-the winget manifests above and `homebrew/Casks/slightsftp.rb`. Put the cask in a tap
-repository named `homebrew-slightsftp` under the organization (`Casks/slightsftp.rb`);
-users then install with `brew install --cask slightlabs/slightsftp/slightsftp`. Copy the new
-cask in after each release (its `livecheck` block lets `brew livecheck` spot new versions).
+the winget manifests above and `homebrew/Casks/slightsftp.rb`. The cask
+belongs in the tap [slightlabs/homebrew-slightsftp](https://github.com/slightlabs/homebrew-slightsftp)
+(`Casks/slightsftp.rb`); users install with `brew install --cask slightlabs/slightsftp/slightsftp`.
+
+The `homebrew` job in the release workflow pushes the new cask to the tap. It needs a
+`HOMEBREW_TAP_TOKEN` repository secret: a fine-grained personal access token with *Contents: read and
+write* on `slightlabs/homebrew-slightsftp` only. Without the secret the release still succeeds, but the job
+shows a warning and the tap keeps offering the previous version: copy the cask from the release's
+`package-manifests.zip` by hand.
 The main homebrew-cask repository asks for a notarized app and some popularity first.
 
 ### What every release publishes

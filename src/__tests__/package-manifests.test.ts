@@ -52,6 +52,15 @@ describe('package manifests', () => {
     expect(cask.trim().endsWith('end')).toBe(true);
   });
 
+  test('a release that cannot update a package manager says so in a warning', () => {
+    // a mere notice went unseen: the tap stayed on 1.16.6 for three releases
+    const wf = yaml.load(fs.readFileSync(path.join(process.cwd(), '.github/workflows/release.yml'), 'utf8'));
+    for (const [job, secret] of [['winget', 'WINGET_TOKEN'], ['homebrew', 'HOMEBREW_TAP_TOKEN']]) {
+      const script = wf.jobs[job].steps.map((s: { run?: string }) => s.run || '').join('\n');
+      expect(script).toMatch(new RegExp(`::warning title=[^:]+::${secret} is not set`));
+    }
+  });
+
   test('the artifact names match what electron-builder produces', () => {
     const build = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')).build;
     expect(build.productName).toBe('SLightSFTP');
