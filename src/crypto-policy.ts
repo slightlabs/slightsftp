@@ -26,6 +26,7 @@ interface SettingsReader {
 
 export const MODERN_SSH_ALGORITHMS = {
   kex: [
+    'mlkem768x25519-sha256', // post-quantum hybrid: ssh2 2 under Node 24.7 or later
     'curve25519-sha256',
     'curve25519-sha256@libssh.org',
     'diffie-hellman-group16-sha512',

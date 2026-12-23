@@ -137,6 +137,13 @@ describe('minimum TLS version', () => {
 });
 
 describe('modern list', () => {
+  test('the post-quantum key exchange is offered first, exactly where the runtime can do it', () => {
+    const { mlkem768x25519Supported } = require('ssh2/lib/protocol/constants.js');
+    const { kex } = modernSshAlgorithms();
+    expect(kex[0]).toBe(mlkem768x25519Supported ? 'mlkem768x25519-sha256' : 'curve25519-sha256');
+    expect(kex).toContain('curve25519-sha256');
+  });
+
   test('is limited to what the running ssh2 supports (Electron has no ChaCha20-Poly1305)', () => {
     const electronLike = { kex: MODERN_SSH_ALGORITHMS.kex, serverHostKey: MODERN_SSH_ALGORITHMS.serverHostKey, cipher: ['aes256-gcm@openssh.com', 'aes128-ctr'], hmac: MODERN_SSH_ALGORITHMS.hmac, compress: ['none'] };
     const list = modernSshAlgorithms(electronLike);
