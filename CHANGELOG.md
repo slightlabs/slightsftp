@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.19.1 — 2026-12-23
 
 ### Fixed
 - Homebrew: `brew upgrade` offers the current version again; the tap had stayed on 1.16.6. A release that cannot
