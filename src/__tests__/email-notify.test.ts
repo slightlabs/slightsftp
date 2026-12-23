@@ -137,6 +137,7 @@ describe('delivery', () => {
       expect(m.data).toContain('/incoming/a.csv');
       expect(m.data).toContain('/incoming/b.csv');
       expect(m.data).not.toContain('report.pdf');
+      await waitFor(() => db.getSetting('smtpLastResult') !== undefined, 5000); // recorded once the server's answer is back
       expect(db.getSetting('smtpLastResult')).toMatch(/^ok .*: 2 events$/);
     } finally {
       await notifier.stop();
