@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.21.0 — 2026-12-23
 
 ### Added
 - File portal: large uploads continue where they stopped after a lost connection, a page reload or a server restart.
