@@ -397,6 +397,7 @@ test('a member of a group that requires two-factor sign-in sets it up before see
   await expect(gus.locator('#tfSecret')).toHaveText(/^[A-Z2-7]{32}$/);
   await gus.fill('#tfCode', totp(await gus.locator('#tfSecret').textContent(), Date.now()));
   await gus.click('#tfEnable');
+  await expect(gus.locator('#tfCodeList')).toContainText('-');
   const codes = (await gus.locator('#tfCodeList').textContent())!.trim().split('\n');
   expect(codes).toHaveLength(10);
   await gus.keyboard.press('Escape'); // closing the dialog this way goes on as well
