@@ -16,6 +16,8 @@
   They now get the grace period (`SHUTDOWN_GRACE_MS`), as SFTP transfers do, and the rest of the shutdown runs too.
 - FTP passive mode failed when five ports in a row of the range were in use; every port is now tried. Two clients asking
   at the same moment could leave one waiting without an answer.
+- *Web GUI Server → Edit*: an address typed right after the dialog opened could be replaced by the old one
+  and not saved.
 
 ### Changed
 - The FTP protocol library, without updates since 2023, is now maintained as part of SLightSFTP (`vendor/ftp-srv`).

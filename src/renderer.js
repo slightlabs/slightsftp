@@ -574,7 +574,11 @@ async function editWebGUIListener(id) {
     document.getElementById('webServerRestartNote').style.display = inBrowser ? 'none' : '';
     document.getElementById('webServerBrowserNote').style.display = inBrowser ? '' : 'none';
 
-    const status = await ipcRenderer.invoke('get-web-server-status');
+    // read everything before the dialog opens: a late answer would overwrite what is typed
+    const [status, bindAddress] = await Promise.all([
+      ipcRenderer.invoke('get-web-server-status'),
+      ipcRenderer.invoke('get-setting', 'webBindAddress'),
+    ]);
     const currentPort = status.port || 3000;
     
     // Get the port input element
@@ -591,7 +595,7 @@ async function editWebGUIListener(id) {
     // Set the current port in the form
     portInput.value = currentPort;
     document.getElementById('webServerHttps').checked = !!status.https;
-    document.getElementById('webServerBind').value = (await ipcRenderer.invoke('get-setting', 'webBindAddress')) || '';
+    document.getElementById('webServerBind').value = bindAddress || '';
     
     // Focus and select the text after a short delay to ensure modal is visible
     setTimeout(() => {

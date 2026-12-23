@@ -172,8 +172,18 @@ test.describe('FTP and FTPS listeners', () => {
     await page.locator('#editWebPortModal').getByRole('button', { name: 'Cancel' }).click();
     await expect(page.locator('#editWebPortModal')).not.toHaveClass(/active/);
 
+    // a slow answer with the saved address must not overwrite what is typed
+    let answered = false;
+    await page.route('**/api/settings/webBindAddress', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      await route.continue();
+      answered = true;
+    }, { times: 1 });
     await listenerCard('Web GUI Server').getByRole('button', { name: 'Edit' }).click();
     await page.fill('#webServerBind', '127.0.0.1');
+    await expect.poll(() => answered).toBe(true);
+    await page.waitForTimeout(300);
+    await expect(page.locator('#webServerBind')).toHaveValue('127.0.0.1');
     const since = dialogs.mark();
     await page.locator('#editWebPortForm button[type="submit"]').click();
     await dialogs.waitFor(/Restart the server to apply/, { since });
