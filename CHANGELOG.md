@@ -12,6 +12,13 @@
 
 ### Fixed
 - Uploads over the web (portal, WebDAV and share links) that took longer than about five minutes were cut off.
+- Stopping the headless server (`docker stop`, systemd, Ctrl+C) with an FTP listener running cut off transfers at once.
+  They now get the grace period (`SHUTDOWN_GRACE_MS`), as SFTP transfers do, and the rest of the shutdown runs too.
+- FTP passive mode failed when five ports in a row of the range were in use; every port is now tried. Two clients asking
+  at the same moment could leave one waiting without an answer.
+
+### Changed
+- The FTP protocol library, without updates since 2023, is now maintained as part of SLightSFTP (`vendor/ftp-srv`).
 
 ## v1.20.0 — 2026-12-23
 

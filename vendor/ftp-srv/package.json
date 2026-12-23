@@ -1,0 +1,21 @@
+{
+  "name": "ftp-srv",
+  "version": "4.6.3-slightsftp.1",
+  "description": "SLightSFTP's copy of the unmaintained ftp-srv 4.6.3, with fixes (see README.md)",
+  "main": "ftp-srv.js",
+  "types": "./ftp-srv.d.ts",
+  "license": "MIT",
+  "private": true,
+  "files": [
+    "src",
+    "ftp-srv.d.ts"
+  ],
+  "dependencies": {
+    "bluebird": "^3.5.1",
+    "bunyan": "^1.8.12",
+    "ip": "^1.1.5",
+    "lodash": "^4.17.15",
+    "moment": "^2.22.1",
+    "uuid": "^3.2.1"
+  }
+}
