@@ -183,6 +183,7 @@ export abstract class SchemaStore extends DbCore {
     { name: 'audit log keeps entries of deleted listeners; remove orphan rows', up: () => { this.keepActivityHistory(); this.removeOrphanRows(); } },
     { name: 'user groups', up: () => this.createGroupTables() },
     { name: 'account expiry and off switch, recovery codes, required two-factor sign-in', up: () => this.addAccountSecurityColumns() },
+    { name: 'portal uploads that can be continued', up: () => this.addPortalUploads() },
   ];
 
   /** Add a column unless the table has it. */
@@ -200,6 +201,22 @@ export abstract class SchemaStore extends DbCore {
     this.addColumn('users', 'recoveryCodes', 'TEXT');
     this.addColumn('user_groups', 'requireTwoFactor', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumn('web_sessions', 'sso', 'INTEGER NOT NULL DEFAULT 0');
+  }
+
+  protected addPortalUploads(): void {
+    this.db!.run(`
+      CREATE TABLE IF NOT EXISTS portal_uploads (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        virtualPath TEXT NOT NULL,
+        localPath TEXT NOT NULL,
+        tempPath TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        lastModified INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_portal_uploads_user ON portal_uploads(username);
+    `);
   }
 
   /** Groups: members share the group's listeners, listener permissions and folders. */

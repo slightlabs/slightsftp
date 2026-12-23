@@ -22,6 +22,9 @@ export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+/** The temporary file of an upload in progress: not shown to users. */
+export const isUploadTemp = (name: string) => /^\.[0-9a-f]{24}\.part$/.test(name);
+
 /** Files and folders one search or ZIP download may go through. */
 const MAX_ENTRIES = 20_000;
 const MAX_DEPTH = 64;
@@ -69,6 +72,7 @@ export class UserFiles {
       if (!(await fs.promises.stat(target.localPath)).isDirectory()) throw new HttpError(400, 'Not a folder');
       const root = path.resolve(target.virtualPath.localPath);
       for (const name of await fs.promises.readdir(target.localPath)) {
+        if (isUploadTemp(name)) continue; // still arriving
         // vanished entries and links that lead out of the mapped folder are left out
         const st = await statListedEntry(root, path.join(target.localPath, name));
         if (st) files.push({ name, type: st.isDirectory() ? 'directory' : 'file', size: st.isDirectory() ? 0 : st.size, modified: st.mtime });

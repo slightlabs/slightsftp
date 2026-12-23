@@ -3,7 +3,8 @@
  * permissions, groups, settings, the activity log and the rest.
  *
  * DatabaseManager is assembled in layers, one area per file under src/db/
- * (core → schema → records → users → groups → activity → web-sessions); this
+ * (core → schema → records → users → groups → activity → web-sessions
+ * → portal-uploads); this
  * file adds opening, backups and closing.
  */
 import * as path from 'path';
@@ -13,12 +14,12 @@ import { SqliteDatabase } from './sqlite';
 import logger from './logger';
 import { SecretBox } from './secret-box';
 import { SCHEMA_VERSION } from './db/core';
-import { WebSessionStore } from './db/web-sessions';
+import { PortalUploadStore } from './db/portal-uploads';
 
 export { SCHEMA_VERSION, DatabaseTooNewError } from './db/core';
 export type { StoredSession } from './db/core';
 
-export class DatabaseManager extends WebSessionStore {
+export class DatabaseManager extends PortalUploadStore {
   async init(): Promise<void> {
     if (this.initialized) return;
 

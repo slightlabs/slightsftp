@@ -215,8 +215,12 @@ curl -k -b jar -H 'Content-Type: application/json' \
             <div class="api-section">
                 <h2>Activity log &amp; settings</h2>
                 <div class="api-item">
-                    <h3><code>GET /api/activity?limit=</code></h3>
-                    <p>Most recent entries (default 100).</p>
+                    <h3><code>GET /api/activity?limit=&amp;user=&amp;action=&amp;from=&amp;to=&amp;failed=&amp;text=</code></h3>
+                    <p>Most recent entries (default 100, at most 1000). All filters are optional and combine: <code>user</code> and <code>action</code> match part of the name in any case, <code>from</code> and <code>to</code> are times (ISO 8601) or whole days (<code>2027-01-31</code>, server time), <code>failed=true</code> leaves only what failed or was refused, and every word of <code>text</code> must occur in the user, action, path or listener name.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>GET /api/activity/export</code></h3>
+                    <p>Every entry that matches the same filters, as a CSV file without a limit: <code>curl -H "Authorization: Bearer sst_…" "https://localhost:3000/api/activity/export?action=UPLOAD&amp;from=2027-01-01" -o uploads.csv</code>. Times are UTC. A value that starts like a spreadsheet formula gets a leading apostrophe.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>GET /api/activity/count</code></h3>
@@ -540,6 +544,10 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 <div class="api-item">
                     <h3><code>PUT /portal/api/upload?path=</code></h3>
                     <p>Upload the request body as a file.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>POST /portal/api/uploads · GET / PUT / DELETE /portal/api/uploads/:id</code></h3>
+                    <p>Upload a large file in pieces that survive a lost connection. Start with <code>{ path, size, lastModified }</code>: the answer <code>{ id, offset }</code> says where to begin, or where to go on when the same file was left unfinished. Send the next bytes with <code>PUT /portal/api/uploads/:id?offset=N</code>; each answer is the next <code>{ offset }</code>, and <code>{ done, path, size }</code> at the end. A piece for another place gets <code>409</code> with the right <code>offset</code>. The file appears, or replaces the old one, when it is complete. Unfinished uploads are removed after a day.</p>
                 </div>
                 <div class="api-item">
                     <h3><code>POST /portal/api/mkdir · /portal/api/rename</code></h3>

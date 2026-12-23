@@ -23,6 +23,7 @@ import { ServiceState, WindowsService } from './windows-service';
 import { isReadOnly, PRE_LOGIN_CHANNELS, READ_ONLY_ERROR, viewerMayInvoke } from './gui-roles';
 import { AdminService, Actor } from './admin-service';
 import type { Listener, User } from './types';
+import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { errorMessage } from './service-errors';
 
@@ -996,7 +997,7 @@ function setupIpcHandlers(): void {
   handle('disconnect-session', async (event, sessionId) => admin.disconnectSession(actor(), String(sessionId)));
 
   // Activity log (clearing it is itself logged)
-  handle('get-recent-activities', async (event, listenerId, limit) => admin.recentActivities(listenerId, limit));
+  handle('get-recent-activities', async (event, listenerId, limit, filter) => filter ? admin.findActivities(filter, Math.min(Number(limit) || 100, 10_000)) : admin.recentActivities(listenerId, limit));
   handle('get-activity-count', async () => admin.activityCount());
   handle('clear-activities-by-date', async (event, beforeDate) => {
     if (!beforeDate) throw new Error('Choose a date');
@@ -1006,7 +1007,7 @@ function setupIpcHandlers(): void {
   handle('cleanup-old-activities', async () => admin.cleanupOldActivities(actor()));
   handle('get-old-logs-stats', async (event, retentionDays) => ({ count: admin.oldActivityCount(parseInt(retentionDays, 10)) }));
 
-  handle('save-activity-log', async (event, csvContent) => {
+  handle('export-activity-log', async (event, filter) => {
     try {
       const result = await dialog.showSaveDialog(mainWindow!, {
         title: 'Save Activity Log',
@@ -1021,7 +1022,7 @@ function setupIpcHandlers(): void {
         return { success: false, cancelled: true };
       }
 
-      fs.writeFileSync(result.filePath, csvContent, 'utf-8');
+      await pipeline(Readable.from(admin.exportActivities(actor(), filter)), fs.createWriteStream(result.filePath));
       return { success: true };
     } catch (err) {
       return { success: false, error: errorMessage(err) };

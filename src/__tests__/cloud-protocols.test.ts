@@ -169,6 +169,28 @@ describe('cloud virtual paths over SFTP and FTP', () => {
     });
   });
 
+  test('OpenSSH extensions: rename over an object, fsync before it is stored, and no made-up free space', async () => {
+    const c = await sftp();
+    try {
+      await c.put(Buffer.from('first'), '/s3/ext.txt');
+      await c.put(Buffer.from('second'), '/s3/ext.tmp');
+      await c.posixRename('/s3/ext.tmp', '/s3/ext.txt');
+      expect(await cloudText(s3Id, 'users/cara/ext.txt')).toBe('second');
+      expect(await c.exists('/s3/ext.tmp')).toBe(false);
+
+      const raw = c.sftp;
+      const call = <T>(run: (cb: (err: Error | null, value: T) => void) => void) => new Promise<T>((resolve, reject) => run((err, v) => (err ? reject(err) : resolve(v))));
+      const handle = await call<Buffer>(cb => raw.open('/s3/synced.txt', 'w', cb));
+      await call(cb => raw.write(handle, Buffer.from('data'), 0, 4, 0, cb));
+      await call(cb => raw.ext_openssh_fsync(handle, cb));
+      await call(cb => raw.close(handle, cb));
+      expect(await cloudText(s3Id, 'users/cara/synced.txt')).toBe('data');
+      await expect(call(cb => raw.ext_openssh_statvfs('/s3', cb))).rejects.toThrow(/unsupported/i); // a bucket has no size
+      await c.delete('/s3/ext.txt');
+      await c.delete('/s3/synced.txt');
+    } finally { await c.end(); }
+  });
+
   test('SFTP: permissions on a read-only cloud folder are enforced', async () => {
     const c = await sftp();
     try {

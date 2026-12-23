@@ -148,6 +148,14 @@ sudo ufw allow 2121/tcp   # FTP (plus the passive port range, if you use FTP)
                         <li>Consider increasing buffer sizes</li>
                     </ul>
                 </div>
+                <div class="issue-card">
+                    <h3>Large uploads in the browser stop</h3>
+                    <ul>
+                        <li>Versions before 1.21 end every browser, WebDAV and share link upload after about five minutes. Upgrade.</li>
+                        <li>The portal continues by itself when the connection returns. After closing the page, choose the same file again within a day: it goes on where it stopped.</li>
+                        <li>Behind a proxy: files over 8 MB arrive in 8 MB pieces, so its size limit must be larger than that. WebDAV and share links send files whole (<a href="operations.html">nginx example</a>).</li>
+                    </ul>
+                </div>
 
                 <div class="issue-card">
                     <h3>High memory usage</h3>

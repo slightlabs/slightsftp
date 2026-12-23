@@ -4,6 +4,8 @@
  * audit trail live there. Sign-in, sign-out and password changes stay in
  * web-server.ts with the sessions; every route here runs after requireAuth.
  */
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import express, { Request, Response } from 'express';
 import logger from './logger';
 import { shareUrl } from './shares';
@@ -239,7 +241,12 @@ export function registerAdminApi(api: express.Application, admin: AdminService, 
   // Activity log (clearing it is itself logged)
   api.get('/api/activity', run(req => {
     const requested = parseInt(String(req.query.limit ?? '100'), 10);
-    return admin.recentActivities(undefined, Number.isFinite(requested) ? Math.min(Math.max(requested, 1), 1000) : 100);
+    return admin.findActivities(req.query, Number.isFinite(requested) ? Math.min(Math.max(requested, 1), 1000) : 100);
+  }));
+  api.get('/api/activity/export', run(async (req, actor, res) => {
+    const csv = admin.exportActivities(actor, req.query); // a filter that is not valid is answered as an error
+    res.type('text/csv').set('Content-Disposition', `attachment; filename="activity-log-${new Date().toISOString().slice(0, 10)}.csv"`);
+    await pipeline(Readable.from(csv), res);
   }));
   api.delete('/api/activity', run((req, actor) => ({ success: true, ...admin.clearActivities(actor, req.body?.beforeDate || undefined) })));
   api.get('/api/activity/count', run(() => ({ count: admin.activityCount() })));

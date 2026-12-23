@@ -88,6 +88,7 @@ describe('WebServer REST API', () => {
       setPermission: jest.fn(),
       getUserPermissions: jest.fn().mockReturnValue([]),
       getRecentActivities: jest.fn().mockReturnValue([]),
+      findActivities: jest.fn().mockReturnValue([]),
       getActivityCount: jest.fn().mockReturnValue(0),
       clearActivitiesByDate: jest.fn(),
       clearAllActivities: jest.fn(),
@@ -443,7 +444,7 @@ describe('WebServer REST API', () => {
 
     test('GET /api/activity?limit=50 — passes limit to db', async () => {
       await request(app).get('/api/activity?limit=50').set('Cookie', cookie);
-      expect(mockDb.getRecentActivities).toHaveBeenCalledWith(undefined, 50);
+      expect(mockDb.findActivities).toHaveBeenCalledWith(expect.any(Object), 50);
     });
 
     test('DELETE /api/activity — clears all when no beforeDate', async () => {

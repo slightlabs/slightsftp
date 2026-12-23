@@ -48,7 +48,7 @@ export const PRE_LOGIN_CHANNELS: ReadonlySet<string> = new Set([
 
 /** Desktop IPC channels a read-only user may use (besides get-*). */
 const VIEWER_CHANNELS: ReadonlySet<string> = new Set([
-  'browse-files', 'check-for-update', 'open-external', 'save-activity-log', 'logout',
+  'browse-files', 'check-for-update', 'open-external', 'export-activity-log', 'logout',
   'totp-setup', 'totp-enable', 'totp-disable', 'totp-recovery-codes',
   'create-api-token', 'revoke-api-token',
 ]);

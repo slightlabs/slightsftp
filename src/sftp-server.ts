@@ -7,6 +7,7 @@ import { Listener, User, Permission } from './types';
 import { EventEmitter } from 'events';
 import logger from './logger';
 import { sshHostKeys } from './tls';
+import { VolumeInfo, announceExtensions, extensionStrings, replyVolume, volumeFor } from './sftp-extensions';
 import { getLoginGuard } from './login-guard';
 import { maySignIn, signInRefusal } from './account-status';
 import { findAuthorizedKey, parseAuthorizedKeys } from './authorized-keys';
@@ -57,6 +58,7 @@ const SFTP_STATUS_CODE = {
   NO_SUCH_FILE: 2,
   PERMISSION_DENIED: 3,
   FAILURE: 4,
+  BAD_MESSAGE: 5,
   OP_UNSUPPORTED: 8
 };
 
@@ -655,6 +657,68 @@ export class SFTPServer extends EventEmitter {
                   }
                 });
               };
+
+              // OpenSSH extensions (sftp-extensions.ts): each becomes a request of its own
+              // here, with the checks, order and idle handling of the others
+              announceExtensions(sftp);
+              const emitRequest = sftp.emit.bind(sftp) as (event: string, ...args: unknown[]) => boolean;
+              registerRequest('EXTENDED', (reqId: unknown, name: unknown, data: unknown) => {
+                const id = reqId as number;
+                const strings = (count: number) => extensionStrings(data as Buffer | undefined, count);
+                const args = name === 'posix-rename@openssh.com' ? strings(2)
+                  : /^(f?statvfs|fsync)@openssh\.com$/.test(String(name)) ? strings(1) : undefined;
+                if (args === undefined) return sftp.status(id, SFTP_STATUS_CODE.OP_UNSUPPORTED);
+                if (args === null) return sftp.status(id, SFTP_STATUS_CODE.BAD_MESSAGE);
+                switch (name) {
+                  // our RENAME already replaces a file (with Delete permission, into the recycle bin)
+                  case 'posix-rename@openssh.com': return emitRequest('RENAME', id, args[0].toString('utf8'), args[1].toString('utf8'));
+                  case 'statvfs@openssh.com': return emitRequest('STATVFS', id, args[0].toString('utf8'));
+                  case 'fstatvfs@openssh.com': return emitRequest('FSTATVFS', id, args[0]);
+                  default: return emitRequest('FSYNC', id, args[0]);
+                }
+              });
+              const onRequest = sftp.on.bind(sftp) as unknown as (event: string, handler: (reqId: number, arg: never) => unknown) => void;
+
+              /** Space on the disk of `localPath`, within the user's quota. */
+              const answerVolume = async (reqId: number, localPath: string | null) => {
+                const disk: VolumeInfo | null = localPath && !isCloudPath(localPath)
+                  ? await fs.promises.statfs(localPath).then(v => ({ blockSize: v.bsize, blocks: v.blocks, free: v.bavail, files: v.files, filesFree: v.ffree }))
+                  : null;
+                const { quotaBytes, usedBytes } = authenticatedUser?.quotaBytes ? await quota.usage(authenticatedUser) : { quotaBytes: null, usedBytes: 0 };
+                const info = volumeFor(disk, quotaBytes ? { quotaBytes, usedBytes } : null);
+                // cloud storage without a quota has no size to tell
+                if (!info) return sftp.status(reqId, SFTP_STATUS_CODE.OP_UNSUPPORTED);
+                if (!channelClosed) await replyVolume(sftp, reqId, info);
+              };
+              onRequest('STATVFS', (reqId, filePath: string) => {
+                if (virtualFolder(filePath)) return answerVolume(reqId, null);
+                if (!checkPermission('canList', filePath) && !checkPermission('canRead', filePath)) return sftp.status(reqId, SFTP_STATUS_CODE.PERMISSION_DENIED);
+                return ordered('read', async () => {
+                  const realPath = await pathMapper(filePath);
+                  try {
+                    await answerVolume(reqId, realPath);
+                  } catch (err) {
+                    if (!channelClosed) sftp.status(reqId, errorCode(err) === 'ENOENT' ? SFTP_STATUS_CODE.NO_SUCH_FILE : SFTP_STATUS_CODE.FAILURE);
+                  }
+                });
+              });
+              onRequest('FSTATVFS', (reqId, handle: Buffer) => {
+                const open = handle.length === 4 ? openFiles.get(handle.readUInt32BE(0)) : undefined;
+                if (!open) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid handle');
+                return answerVolume(reqId, open.cloud ? null : open.localPath);
+              });
+              // The writes answered so far are on the disk. (A cloud file is stored when it is
+              // closed; until then this covers its copy here, and CLOSE tells how storing went.)
+              onRequest('FSYNC', (reqId, handle: Buffer) => {
+                const handleNum = handle.length === 4 ? handle.readUInt32BE(0) : -1;
+                const open = openFiles.get(handleNum);
+                if (!open) return sftp.status(reqId, SFTP_STATUS_CODE.FAILURE, 'Invalid handle');
+                const synced = open.write ? onFd<void>(open, done => fs.fsync(handleNum, done)) : Promise.resolve();
+                return synced.then(
+                  () => { if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.OK); },
+                  err => { logger.warn('SFTP FSYNC error:', err); if (!channelClosed) sftp.status(reqId, SFTP_STATUS_CODE.FAILURE); }
+                );
+              });
 
               // SFTP command handlers
               sftp.on('OPEN', (reqId, filename, flags, attrs) => {

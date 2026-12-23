@@ -429,14 +429,19 @@ describe('Electron main process (main.ts) with real backend', () => {
       expect(await invoke('cleanup-old-activities')).toEqual({ count: expect.any(Number) });
     });
 
-    test('save-activity-log writes the CSV to the chosen file, or reports cancellation', async () => {
+    test('export-activity-log writes the matching entries to the chosen file, or reports cancellation', async () => {
       const target = path.join(installDir, 'export.csv');
       electron.dialog.showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: target });
-      expect(await invoke('save-activity-log', 'a,b\n1,2')).toEqual({ success: true });
-      expect(fs.readFileSync(target, 'utf8')).toBe('a,b\n1,2');
+      expect(await invoke('export-activity-log', { action: 'SETTING_UPDATED' })).toEqual({ success: true });
+      const lines = fs.readFileSync(target, 'utf8').trim().split('\n');
+      expect(lines[0]).toBe('Timestamp,Listener,Username,Action,Path,Success,Bytes,SHA256');
+      expect(lines.length).toBeGreaterThan(1);
+      for (const line of lines.slice(1)) expect(line).toContain('SETTING_UPDATED');
+      const found = await invoke('get-recent-activities', undefined, 5, { action: 'exported' });
+      expect(found.map((a: any) => [a.action, a.path])).toEqual([['ACTIVITY_LOG_EXPORTED', 'action=SETTING_UPDATED']]);
 
       electron.dialog.showSaveDialog.mockResolvedValueOnce({ canceled: true });
-      expect(await invoke('save-activity-log', 'x')).toEqual({ success: false, cancelled: true });
+      expect(await invoke('export-activity-log', {})).toEqual({ success: false, cancelled: true });
     });
 
     test('clear-activities-by-date without a date clears nothing', async () => {

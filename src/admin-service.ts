@@ -22,6 +22,7 @@ import { TOO_MANY_ATTEMPTS, cleanAllowedIps, getLoginGuard, saveGuardSettings } 
 import { WebhookDispatcher, WebhookInput, describeWebhook, validateWebhookInput } from './webhooks';
 import { beginTotpSetup, confirmTotpSetup, disableTotp, publicUser, renewRecoveryCodes, twoFactorRequired } from './two-factor';
 import { accountActive, cleanExpiry } from './account-status';
+import { activityCsv, activityFilter, describeFilter } from './activity-export';
 import { cleanAuthorizedKeys } from './authorized-keys';
 import { SyslogForwarder, formatSyslog, readSyslogSettings, saveSyslogSettings } from './syslog';
 import { checksumsEnabled } from './checksum';
@@ -880,6 +881,16 @@ export class AdminService {
   // ── activity log ──────────────────────────────────────────────────────────
 
   recentActivities(listenerId?: number, limit?: number) { return this.db.getRecentActivities(listenerId, limit); }
+
+  /** Entries that match a filter (see activity-export.ts), newest first. */
+  findActivities(filter: Record<string, unknown> | undefined, limit: number) { return this.db.findActivities(activityFilter(filter), limit); }
+
+  /** The matching entries as CSV, in pieces. Taking the log out of the server is itself logged. */
+  exportActivities(actor: Actor, filter: Record<string, unknown> | undefined): AsyncGenerator<string> {
+    const wanted = activityFilter(filter);
+    this.audit(actor, 'ACTIVITY_LOG_EXPORTED', describeFilter(wanted));
+    return activityCsv(this.db, wanted);
+  }
 
   activityCount() { return this.db.getActivityCount(); }
 

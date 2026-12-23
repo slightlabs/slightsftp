@@ -1,6 +1,7 @@
 /** The configuration database: the activity log and settings (see db/core.ts for the layers). */
 import logger from '../logger';
 import { ServerActivity } from '../types';
+import type { ActivityFilter } from '../activity-export';
 import { isSealed } from '../secret-box';
 import { SECRET_SETTINGS } from '../settings-policy';
 import { GroupStore } from './groups';
@@ -16,6 +17,18 @@ function storedTime(time: string | Date): string {
   if (Number.isNaN(date.getTime())) throw new Error('Enter a valid date');
   return date.toISOString().slice(0, 19).replace('T', ' ');
 }
+
+const toActivity = (row: unknown[]): ServerActivity => ({
+  id: row[0] as number,
+  listenerId: row[1] as number,
+  username: row[2] as string,
+  action: row[3] as string,
+  path: row[4] as string,
+  timestamp: row[5] as string,
+  success: (row[6] as number) === 1,
+  bytes: (row[7] as number | null) ?? null,
+  checksum: (row[8] as string | null) ?? null
+});
 
 export abstract class ActivityStore extends GroupStore {
   // Activity logging
@@ -68,19 +81,30 @@ export abstract class ActivityStore extends GroupStore {
       `, [limit]);
     }
 
-    if (result.length === 0) return [];
+    return result.length ? result[0].values.map(toActivity) : [];
+  }
 
-    return result[0].values.map(row => ({
-      id: row[0] as number,
-      listenerId: row[1] as number,
-      username: row[2] as string,
-      action: row[3] as string,
-      path: row[4] as string,
-      timestamp: row[5] as string,
-      success: (row[6] as number) === 1,
-      bytes: (row[7] as number | null) ?? null,
-      checksum: (row[8] as string | null) ?? null
-    }));
+  /** Entries that match, newest first; `beforeId` continues after the last one of the previous call. */
+  findActivities(filter: ActivityFilter, limit: number, beforeId?: number): ServerActivity[] {
+    if (!this.db) throw new Error('Database not initialized');
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+    const contains = (expression: string, value: string) => {
+      where.push(`${expression} LIKE ? ESCAPE '\\'`);
+      params.push(`%${value.replace(/[\\%_]/g, '\\$&')}%`);
+    };
+    for (const word of filter.text?.split(/\s+/) ?? []) {
+      contains("(username || ' ' || action || ' ' || path || ' ' || COALESCE((SELECT name FROM listeners WHERE listeners.id = listenerId), 'Admin GUI'))", word);
+    }
+    if (filter.user) contains('username', filter.user);
+    if (filter.action) contains('action', filter.action);
+    if (filter.from) { where.push('timestamp >= ?'); params.push(storedTime(filter.from)); }
+    if (filter.to) { where.push('timestamp <= ?'); params.push(storedTime(filter.to)); }
+    if (filter.failed) where.push('success = 0');
+    if (beforeId !== undefined) { where.push('id < ?'); params.push(beforeId); }
+    const result = this.db.exec(
+      `SELECT * FROM server_activities ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`, [...params, limit]);
+    return result.length ? result[0].values.map(toActivity) : [];
   }
 
   clearActivitiesByDate(beforeDate: string): number {

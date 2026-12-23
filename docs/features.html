@@ -49,6 +49,7 @@
                     <li>FTP (File Transfer Protocol) for legacy clients</li>
                     <li>FTPS (explicit TLS) per listener, optional or required</li>
                     <li>SFTP (SSH File Transfer Protocol) for secure transfers, with stable Ed25519 and RSA host keys</li>
+                    <li>OpenSSH extensions: atomic rename (<code>posix-rename</code>), <code>fsync</code> and free space (<code>statvfs</code>) for WinSCP, sshfs and OpenSSH</li>
                     <li>Multiple listeners on different ports simultaneously</li>
                     <li>Custom binding addresses for network isolation</li>
                     <li>Individual enable/disable control per listener</li>
@@ -105,6 +106,7 @@
                 <p>End users manage their files in a browser at <code>/files</code>, with the same folders and permissions as over SFTP/FTP.</p>
                 <ul>
                     <li>Upload (drag and drop), download, create folders, rename and delete</li>
+                    <li>Large uploads continue where they stopped after a lost connection or a page reload</li>
                     <li>Share links for files and folders: expiry, password, download limit, QR code, revoke</li>
                     <li>"Request files" links let outsiders upload into a folder without seeing its contents</li>
                     <li>Works on phones</li>
@@ -234,7 +236,7 @@
                 <ul>
                     <li>Detailed activity logging for all user actions</li>
                     <li>Real-time activity updates via WebSocket</li>
-                    <li>Export activity logs to CSV</li>
+                    <li>Filter by user, action and date, and export the matching entries to CSV</li>
                     <li>Automatic cleanup of old logs based on retention settings</li>
                     <li>Session monitoring with active connection tracking</li>
                     <li>Ability to disconnect active sessions remotely</li>

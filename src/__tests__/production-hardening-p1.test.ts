@@ -60,13 +60,13 @@ describe('HTTP hardening', () => {
 
   test('activity log page size is capped', async () => {
     const { web, db } = await webFixture();
-    const spy = jest.spyOn(db, 'getRecentActivities');
+    const spy = jest.spyOn(db, 'findActivities');
     const agent = request.agent(web.getApp());
     await agent.post('/api/login').send({ username: 'admin', password: 'Admin#2026' }).expect(200);
     await agent.get('/api/activity?limit=999999999').expect(200);
-    expect(spy).toHaveBeenLastCalledWith(undefined, 1000);
+    expect(spy).toHaveBeenLastCalledWith(expect.any(Object), 1000);
     await agent.get('/api/activity?limit=abc').expect(200);
-    expect(spy).toHaveBeenLastCalledWith(undefined, 100);
+    expect(spy).toHaveBeenLastCalledWith(expect.any(Object), 100);
     db.close();
   });
 });

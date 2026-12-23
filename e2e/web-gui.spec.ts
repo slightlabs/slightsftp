@@ -485,6 +485,28 @@ test('the Activity Log can be filtered', async () => {
   await expect(page.locator('#full-activity-log .filter-empty')).toHaveCount(0);
 });
 
+test('the Activity Log is filtered by user, action and day on the server, and saved as CSV', async () => {
+  await nav('activity');
+  const items = page.locator('#full-activity-log .activity-item');
+  await page.fill('#activityUser', 'webuser');
+  await page.fill('#activityAction', 'upload');
+  await expect.poll(async () => (await items.allTextContents()).every(t => /webuser: \S*UPLOAD/.test(t))).toBe(true);
+  expect(await items.count()).toBeGreaterThan(0);
+  const download = page.waitForEvent('download');
+  await page.locator('#activity').getByRole('button', { name: 'Save', exact: true }).click();
+  const file = await (await download).path();
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  expect(lines[0]).toBe('Timestamp,Listener,Username,Action,Path,Success,Bytes,SHA256');
+  expect(lines.length).toBeGreaterThan(1);
+  for (const line of lines.slice(1)) expect(line).toMatch(/,"webuser","\w*UPLOAD\w*",/);
+
+  await page.fill('#activityTo', '2020-01-01');
+  await expect(page.locator('#full-activity-log')).toHaveText('No entries match the filter');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.locator('#activityUser')).toHaveValue('');
+  await expect.poll(() => items.count()).toBeGreaterThan(lines.length);
+});
+
 test('a user\'s SSH key can be added and taken away again', async () => {
   const key = generateSshKeyPair();
   const modal = page.locator('#editUserModal');

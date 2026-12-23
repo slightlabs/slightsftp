@@ -214,7 +214,7 @@ const backend: Record<string, Handler> = {
   'cleanup-old-activities': () => ({ count: 4 }),
   'clear-all-activities': () => { const count = model.activities.length; model.activities = []; return { count }; },
   'clear-activities-by-date': () => ({ count: 2 }),
-  'save-activity-log': () => ({ success: true }),
+  'export-activity-log': () => ({ success: true }),
   'browse-files': (_u: string, p: string) => {
     if (!model.files[p]) throw new Error('Path not found');
     return { files: model.files[p] };
@@ -1357,13 +1357,21 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       expect(text).toContain('[Main SFTP] carol: UPLOAD');
     });
 
-    test('Save exports CSV with escaped values', async () => {
+    test('Save exports what matches the filters', async () => {
       buttonByText($('#activity'), 'Save').click();
       await flush();
-      const [csv] = lastCall('save-activity-log')!;
-      expect(csv.split('\n')[0]).toBe('Timestamp,Listener,Username,Action,Path,Success,Bytes,SHA256');
-      expect(csv).toContain('"Main SFTP","carol","UPLOAD"');
-      expect(csv).toContain(`"/${XSS.replace(/"/g, '""')}.txt"`);
+      expect(lastCall('export-activity-log')).toEqual([{ text: '', user: '', action: '', from: '', to: '', failed: false }]);
+      expect((window.alert as jest.Mock).mock.calls.at(-1)[0]).toMatch(/saved successfully/);
+      $<HTMLInputElement>('#activityUser').value = ' carol ';
+      $<HTMLInputElement>('#activityFrom').value = '2026-01-02';
+      $<HTMLInputElement>('#activityTo').value = '2026-01-02';
+      $<HTMLInputElement>('#activityFailuresOnly').checked = true;
+      buttonByText($('#activity'), 'Save').click();
+      await flush();
+      const [filter] = lastCall('export-activity-log')!;
+      expect(filter).toMatchObject({ user: 'carol', failed: true, from: new Date(2026, 0, 2).toISOString() });
+      expect(Date.parse(filter.to) - Date.parse(filter.from)).toBe(24 * 3600_000 - 1); // the whole day
+      $<HTMLFormElement>('#activityFilters').reset();
     });
 
     test('log settings show old-log stats and save the retention period', async () => {
@@ -1545,14 +1553,14 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       expect(visible()).toHaveLength(3);
       const box = $<HTMLInputElement>('#activityFilter');
       const failures = $<HTMLInputElement>('#activityFailuresOnly');
-      const filter = (text: string) => { box.value = text; box.dispatchEvent(new Event('input')); };
+      const filter = (text: string) => { box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })); };
       filter('carol');
       expect(visible()).toHaveLength(2);
       filter('carol report');
       expect(visible().map(i => i.textContent)).toEqual([expect.stringContaining('/report.pdf')]);
       filter('');
       failures.checked = true;
-      failures.dispatchEvent(new Event('change'));
+      failures.dispatchEvent(new Event('change', { bubbles: true }));
       expect(visible().map(i => i.textContent)).toEqual([expect.stringContaining('LOGIN_FAILED')]);
       filter('nothing-matches-this');
       expect(visible()).toHaveLength(0);

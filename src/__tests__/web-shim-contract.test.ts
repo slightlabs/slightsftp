@@ -155,12 +155,18 @@ describe('Web GUI IPC shim (WebServer.injectWebAPI)', () => {
     click.mockRestore();
   });
 
-  test('save-activity-log downloads the CSV as a file', async () => {
-    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
-    await expect(ipc().invoke('save-activity-log', 'a,b')).resolves.toEqual({ success: true });
-    expect(click).toHaveBeenCalled();
+  test('export-activity-log downloads the file from the server, with the filters that are set', async () => {
+    let href = '';
+    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { href = this.getAttribute('href')!; });
+    await expect(ipc().invoke('export-activity-log', { user: 'a&b', action: '', failed: false, from: '2026-01-01T00:00:00.000Z' })).resolves.toMatchObject({ success: true });
+    expect(href).toBe('/api/activity/export?user=a%26b&from=2026-01-01T00%3A00%3A00.000Z');
     expect(fetchMock).not.toHaveBeenCalled();
     click.mockRestore();
+  });
+
+  test('get-recent-activities passes the filters on', async () => {
+    await ipc().invoke('get-recent-activities', undefined, 200, { user: 'bob', failed: true, text: '' });
+    expect(lastFetch().url).toBe('/api/activity?limit=200&user=bob&failed=true');
   });
 
   test('select-directory asks for a server-side path', async () => {

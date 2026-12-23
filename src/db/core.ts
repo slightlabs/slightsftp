@@ -32,7 +32,7 @@ export interface StoredSession {
  * entries in DatabaseManager.migrations. Add a migration (never edit a
  * released one) for every schema change.
  */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /** How many automatic pre-upgrade copies of config.db to keep. */
 export const UPGRADE_BACKUPS_KEPT = 3;

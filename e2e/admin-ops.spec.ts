@@ -395,7 +395,7 @@ test.describe('activity log tools', () => {
     const csv = fs.readFileSync((await download.path())!, 'utf8');
     expect(csv.split('\n')[0]).toBe('Timestamp,Listener,Username,Action,Path,Success,Bytes,SHA256');
     expect(csv).toMatch(/"carl","UPLOAD","\/hooked\.txt"/);
-    await dialogs.waitFor(/saved successfully/);
+    // (no message: the browser shows the download itself)
 
     await page.getByRole('button', { name: 'Copy' }).click();
     await dialogs.waitFor(/copied to clipboard/);

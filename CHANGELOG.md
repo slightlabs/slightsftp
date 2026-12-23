@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- File portal: large uploads continue where they stopped after a lost connection, a page reload or a server restart.
+  Unfinished uploads are removed after a day.
+- Activity log: filter the whole log by user, action, date and failures. *Save* exports every matching entry as CSV
+  (`GET /api/activity/export`); it used to stop at 1,000 entries in the browser. Times in the file are UTC.
+- SFTP: the OpenSSH extensions `posix-rename`, `fsync` and `statvfs`, used by WinSCP, sshfs and OpenSSH. Free space is
+  shown within the user's quota.
+
+### Fixed
+- Uploads over the web (portal, WebDAV and share links) that took longer than about five minutes were cut off.
+
 ## v1.20.0 — 2026-12-23
 
 ### Added

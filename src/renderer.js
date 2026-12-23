@@ -2390,9 +2390,8 @@ async function loadActivityLog() {
     }
   });
   
-  const activities = await ipcRenderer.invoke('get-recent-activities', undefined, 200);
-  displayActivities('full-activity-log', activities);
-  
+  await loadActivityEntries();
+
   // Update activity count
   const count = await ipcRenderer.invoke('get-activity-count');
   document.getElementById('activityCount').textContent = count;
@@ -2400,6 +2399,34 @@ async function loadActivityLog() {
   // Update retention display
   const settings = await ipcRenderer.invoke('get-all-settings');
   document.getElementById('logRetentionDisplay').textContent = settings.logRetentionDays || '30';
+}
+
+/** What the filter fields ask for. Days are the reader's own. */
+function activityFilters() {
+  const value = id => document.getElementById(id).value.trim();
+  const moment = (day, time) => (day ? new Date(`${day}T${time}`).toISOString() : '');
+  return {
+    text: value('activityFilter'),
+    user: value('activityUser'),
+    action: value('activityAction'),
+    from: moment(value('activityFrom'), '00:00:00'),
+    to: moment(value('activityTo'), '23:59:59.999'),
+    failed: document.getElementById('activityFailuresOnly').checked,
+  };
+}
+
+let activityRequest = 0;
+async function loadActivityEntries() {
+  const request = ++activityRequest;
+  const activities = await ipcRenderer.invoke('get-recent-activities', undefined, 200, activityFilters());
+  if (request === activityRequest) displayActivities('full-activity-log', activities); // an answer overtaken by a newer one is dropped
+}
+
+let activityFilterTimer;
+function activityFiltersChanged() {
+  filterActivityLog(); // at once, on what is loaded; the whole log follows
+  clearTimeout(activityFilterTimer);
+  activityFilterTimer = setTimeout(() => loadActivityEntries().catch(err => alert(errorText(err))), 300);
 }
 
 async function copyActivityLog() {
@@ -2410,7 +2437,7 @@ async function copyActivityLog() {
       tempCache[s.listener.id] = s.listener.name;
     });
     
-    const activities = await ipcRenderer.invoke('get-recent-activities', undefined, 10000);
+    const activities = await ipcRenderer.invoke('get-recent-activities', undefined, 10000, activityFilters());
     const logText = activities.map(a => {
       const date = new Date(a.timestamp + 'Z');
       const timestamp = date.toLocaleString('en-US', {
@@ -2438,55 +2465,15 @@ async function copyActivityLog() {
   }
 }
 
+/** Every entry that matches the filters, as a CSV file. */
 async function saveActivityLog() {
   try {
-    const statuses = await ipcRenderer.invoke('get-all-listener-statuses');
-    const tempCache = {};
-    statuses.forEach(s => {
-      tempCache[s.listener.id] = s.listener.name;
-    });
-    
-    const activities = await ipcRenderer.invoke('get-recent-activities', undefined, 10000);
-    
-    // Create CSV content
-    const csvHeader = 'Timestamp,Listener,Username,Action,Path,Success,Bytes,SHA256\n';
-    const csvRows = activities.map(a => {
-      const date = new Date(a.timestamp + 'Z');
-      const timestamp = date.toLocaleString('en-US', {
-        month: '2-digit',
-        day: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: true
-      });
-      
-      let listenerName = 'Admin GUI';
-      if (a.listenerId !== null && tempCache[a.listenerId]) {
-        listenerName = tempCache[a.listenerId];
-      }
-      
-      // Escape CSV values
-      const escapeCSV = (val) => `"${String(val).replace(/"/g, '""')}"`;
-      
-      return `${escapeCSV(timestamp)},${escapeCSV(listenerName)},${escapeCSV(a.username)},${escapeCSV(a.action)},${escapeCSV(a.path)},${a.success},${a.bytes ?? ''},${a.checksum ?? ''}`;
-    }).join('\n');
-    
-    const csvContent = csvHeader + csvRows;
-    
-    // Use Electron's dialog to save file
-    const result = await ipcRenderer.invoke('save-activity-log', csvContent);
-    
-    if (result.success) {
-      alert('Activity log saved successfully!');
-    } else if (result.cancelled) {
-      // User cancelled, do nothing
-    } else {
-      alert('Failed to save activity log: ' + result.error);
-    }
+    const result = await ipcRenderer.invoke('export-activity-log', activityFilters());
+    if (result.started || result.cancelled) return; // the browser shows its download itself
+    if (result.success) alert('Activity log saved successfully!');
+    else alert('Failed to save activity log: ' + result.error);
   } catch (err) {
-    alert('Failed to save activity log: ' + err.message);
+    alert('Failed to save activity log: ' + errorText(err));
   }
 }
 
@@ -2517,7 +2504,8 @@ function displayActivities(elementId, activities) {
     return `<div class="activity-item ${cssClass}" data-success="${a.success ? '1' : '0'}">[${timestamp}] [${escapeHtml(listenerName)}] ${escapeHtml(a.username)}: ${escapeHtml(a.action)} ${escapeHtml(a.path)}${size}${sum}</div>`;
   }).join('');
   
-  document.getElementById(elementId).innerHTML = html || '<div class="empty-state">No activity yet</div>';
+  const filtered = elementId === 'full-activity-log' && Object.values(activityFilters()).some(Boolean);
+  document.getElementById(elementId).innerHTML = html || `<div class="empty-state">${filtered ? 'No entries match the filter' : 'No activity yet'}</div>`;
   if (elementId === 'full-activity-log') filterActivityLog();
 }
 

@@ -12,7 +12,7 @@ const INVOKE_CHANNELS = [
   'get-activity', 'clear-activity',
   'get-recent-activities', 'get-activity-count',
   'clear-activities-by-date', 'clear-all-activities', 'cleanup-old-activities',
-  'get-old-logs-stats', 'save-activity-log',
+  'get-old-logs-stats', 'export-activity-log',
   'get-setting', 'set-setting', 'get-all-settings',
   'browse-files', 'download-file', 'select-directory',
   'start-web-server', 'stop-web-server', 'get-web-server-status',

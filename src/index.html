@@ -121,6 +121,9 @@
     .card input, .card select, .card textarea { background: var(--panel); }
     input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
     .activity-filter { flex: 1; min-width: 180px; max-width: 320px; padding: 7px 10px; border-radius: 8px; }
+    .activity-filter-short { min-width: 110px; max-width: 170px; }
+    .activity-date { display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+    .activity-date input[type="date"] { width: auto; padding: 6px 8px; border-radius: 8px; }
     input.inline-number { width: 80px; padding: 5px 8px; border-radius: 8px; }
     .form-group { margin-bottom: 14px; }
     .form-group label { display: block; margin-bottom: 5px; font-weight: 500; }
@@ -384,16 +387,24 @@
                 <strong>Total Entries:</strong> <span id="activityCount">0</span> |
                 <strong>Retention:</strong> <span id="logRetentionDisplay">30</span> days
               </div>
-              <input type="search" id="activityFilter" class="activity-filter" placeholder="Filter: user, action, path…" oninput="filterActivityLog()" aria-label="Filter the activity log">
-              <label style="display: flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap;"><input type="checkbox" id="activityFailuresOnly" onchange="filterActivityLog()"> Failures only</label>
               <div style="display: flex; gap: 8px;">
                 <button class="btn btn-success" onclick="copyActivityLog()">Copy</button>
-                <button class="btn btn-success" onclick="saveActivityLog()">Save</button>
+                <button class="btn btn-success" onclick="saveActivityLog()" title="Save every entry that matches the filters as a CSV file">Save</button>
                 <button class="btn btn-primary" onclick="showClearActivityModal()">Clear by Date</button>
                 <button class="btn btn-danger" onclick="clearAllActivities()">Clear All</button>
                 <button class="btn" onclick="showLogSettingsModal()">Settings</button>
               </div>
             </div>
+            <form class="toolbar" id="activityFilters" onsubmit="return false" oninput="activityFiltersChanged()" onchange="activityFiltersChanged()" onreset="setTimeout(activityFiltersChanged)">
+              <input type="search" id="activityFilter" class="activity-filter" placeholder="Filter: user, action, path…" aria-label="Filter the activity log">
+              <input type="search" id="activityUser" class="activity-filter activity-filter-short" placeholder="User" aria-label="User" autocomplete="off">
+              <input type="search" id="activityAction" class="activity-filter activity-filter-short" placeholder="Action" aria-label="Action" list="activityActions" autocomplete="off">
+              <datalist id="activityActions"><option value="LOGIN"><option value="UPLOAD"><option value="DOWNLOAD"><option value="REMOVE"><option value="RENAME"><option value="MKDIR"><option value="SHARE"><option value="DENIED"><option value="FAILED"></datalist>
+              <label class="activity-date">From <input type="date" id="activityFrom"></label>
+              <label class="activity-date">To <input type="date" id="activityTo"></label>
+              <label class="activity-date"><input type="checkbox" id="activityFailuresOnly"> Failures only</label>
+              <button type="reset" class="btn">Clear filters</button>
+            </form>
             <div class="activity-log" id="full-activity-log" style="max-height: 600px;"></div>
           </div>
         </div>

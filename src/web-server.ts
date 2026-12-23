@@ -52,6 +52,9 @@ const PASSWORD_CHANGE_ALLOWED = new Set(['/change-password', '/user', '/logout']
 /** ... and while two-factor sign-in has to be set up first. */
 const TWO_FACTOR_SETUP_ALLOWED = new Set(['/2fa/setup', '/2fa/enable', '/user', '/logout']);
 
+/** A connection that sends part of a request and then nothing is closed after this long. */
+const STALLED_BODY_MS = 2 * 60 * 1000;
+
 /** Admin sessions end this long after sign-in (matches the cookie lifetime). */
 export const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const SESSION_SWEEP_MS = 10 * 60 * 1000;
@@ -120,6 +123,9 @@ export class WebServer {
   private syslog?: SyslogForwarder;
   private acme?: AcmeManager;
   private email?: EmailNotifier;
+  /** (tests shorten it) */
+  stalledBodyMs = STALLED_BODY_MS;
+  private stopPortal: () => void = () => undefined;
   private sweepTimer: NodeJS.Timeout;
   private trustProxy: (addr: string, i: number) => boolean = () => false;
   private admin: AdminService;
@@ -158,6 +164,9 @@ export class WebServer {
     this.server = this.tls
       ? https.createServer({ key: this.tls.key, cert: this.tls.cert, ...tlsServerOptions(db) }, this.app)
       : http.createServer(this.app);
+    // Node ends a request that takes longer than 5 minutes to arrive: a large upload,
+    // or a slow line. Uploads may take as long as they need while bytes keep coming.
+    this.server.requestTimeout = 0;
     // Live events (activity, listener status) are for signed-in admins only
     this.wss = new WebSocket.Server({
       server: this.server,
@@ -248,6 +257,14 @@ export class WebServer {
     });
     // no cross-site form posts or fetches against cookie sessions (admin, portal, share links)
     this.app.use(sameOriginOnly);
+    this.app.use((req, res, next) => {
+      if (!req.complete && (req.headers['content-length'] || req.headers['transfer-encoding'])) {
+        req.socket.setTimeout(this.stalledBodyMs);
+        // (once answered, the timer is Node's own, for idle keep-alive connections)
+        req.once('close', () => { if (!res.writableFinished) req.socket.setTimeout(0); });
+      }
+      next();
+    });
     // WebDAV reads request bodies itself (file contents), so it comes before the body parsers
     this.app.use(WEBDAV_MOUNT, createWebdavHandler(this.db, {
       logActivity: (username, action, filePath, success, extra) => this.logActivity(username, action, filePath, success, undefined, extra),
@@ -500,7 +517,7 @@ export class WebServer {
     this.app.get('/files', (req: Request, res: Response) => {
       res.sendFile(path.join(__dirname, 'portal.html'));
     });
-    registerPortalRoutes(this.app, this.db, {
+    this.stopPortal = registerPortalRoutes(this.app, this.db, {
       logActivity: (username, action, filePath, success, extra) => this.logActivity(username, action, filePath, success, undefined, extra),
       secureCookies: () => this.isHttps(),
     });
@@ -776,6 +793,7 @@ export class WebServer {
 
   async stop(): Promise<void> {
     clearInterval(this.sweepTimer);
+    this.stopPortal();
     this.metrics.stop();
     if (typeof (this.serverManager as Partial<ServerManager> | undefined)?.off === 'function') {
       this.serverManager.off('activity', this.onServerActivity);

@@ -58,6 +58,9 @@ function saveBlob(blob, filename, revokeAfterMs) {
 const desktopOnly = async () => { throw new Error('Manage the Windows service from the desktop app'); };
 
 // Electron IPC channel → REST call
+/** Filters that are set, as a query string. */
+const activityQuery = (filter) => new URLSearchParams(Object.entries(filter).filter(([, v]) => v)).toString();
+
 const channelMap = {
   // ── sign-in ──
   // desktop only: the server never sends the generated password to a browser
@@ -149,16 +152,22 @@ const channelMap = {
 
   // ── activity log ──
   'get-activities': (limit) => api('GET', limit ? `/api/activity?limit=${limit}` : '/api/activity'),
-  'get-recent-activities': (listenerId, limit) => api('GET', limit ? `/api/activity?limit=${limit}` : '/api/activity'),
+  'get-recent-activities': (listenerId, limit, filter) => api('GET', `/api/activity?${activityQuery({ limit, ...filter })}`),
   'clear-activities': (beforeDate) => api('DELETE', '/api/activity', { beforeDate }),
   'get-activity-count': async () => (await api('GET', '/api/activity/count')).count,
   'clear-all-activities': () => api('DELETE', '/api/activity', {}),
   'clear-activities-by-date': (beforeDate) => api('DELETE', '/api/activity', { beforeDate }),
   'get-old-logs-stats': (retentionDays) => api('GET', `/api/activity/old-stats?retentionDays=${enc(retentionDays)}`),
   'cleanup-old-activities': () => api('POST', '/api/activity/cleanup'),
-  'save-activity-log': async (csvContent) => {
-    saveBlob(new Blob([csvContent], { type: 'text/csv' }), `activity-log-${new Date().toISOString().split('T')[0]}.csv`, 1000);
-    return { success: true };
+  'export-activity-log': async (filter) => {
+    // the server sends the file: a log of any size, not only what the page has loaded
+    const link = document.createElement('a');
+    link.href = `/api/activity/export?${activityQuery(filter || {})}`;
+    link.download = '';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    return { success: true, started: true };
   },
 
   // ── SFTP / FTP sessions ──

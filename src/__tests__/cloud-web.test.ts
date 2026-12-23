@@ -11,7 +11,7 @@ import { Readable } from 'stream';
 import { DatabaseManager } from '../database';
 import { ServerManager } from '../server-manager';
 import { WebServer } from '../web-server';
-import { cloudPath, getBackend, readAll } from '../cloud-storage';
+import { cloudPath, getBackend, readAll, stagingDir } from '../cloud-storage';
 import { FakeS3, fakeS3Config, startFakeS3 } from './helpers/fake-s3';
 import { getFreePort, makeTempDir, removeDir, FULL_VPATH_PERMS } from './helpers/test-env';
 
@@ -151,6 +151,23 @@ describe('cloud storage in the web server', () => {
       await portal.delete('/portal/api/file').query({ path: '/archive' }).expect(404);
       await portal.get('/portal/api/list').query({ path: '/report.txt' }).expect(400);
       await portal.get('/portal/api/download').query({ path: '/nope.txt' }).expect(404);
+    });
+
+    test('an upload in pieces is stored in the bucket when it is complete', async () => {
+      const data = crypto.randomBytes(200_000);
+      const { id } = (await portal.post('/portal/api/uploads').send({ path: '/pieces.bin', size: data.length, lastModified: 5 }).expect(200)).body;
+      const put = (from: number, to: number) => portal.put(`/portal/api/uploads/${id}?offset=${from}`).set('Content-Type', 'application/octet-stream').send(data.subarray(from, to));
+      expect((await put(0, 120_000).expect(200)).body).toEqual({ offset: 120_000 });
+      expect([...s3.objects.keys()].some(k => k.endsWith('pieces.bin'))).toBe(false);
+      expect((await portal.post('/portal/api/uploads').send({ path: '/pieces.bin', size: data.length, lastModified: 5 }).expect(200)).body).toEqual({ id, offset: 120_000 });
+      expect((await put(120_000, data.length).expect(200)).body).toEqual({ done: true, path: '/pieces.bin', size: data.length });
+      const key = [...s3.objects.keys()].find(k => k.endsWith('pieces.bin'))!;
+      expect(s3.objects.get(key)!.body.equals(data)).toBe(true);
+      expect(activity.find(a => a.action === 'PORTAL_UPLOAD' && a.path === '/pieces.bin')).toMatchObject({ bytes: data.length, checksum: crypto.createHash('sha256').update(data).digest('hex') });
+      expect(fs.existsSync(path.join(stagingDir(), `.${id}.part`))).toBe(false);
+      await portal.post('/portal/api/uploads').send({ path: '/missing/x.bin', size: 1 }).expect(404);
+      await portal.post('/portal/api/delete').send({ path: '/pieces.bin' });
+      s3.objects.delete(key);
     });
 
     test('permissions and root protection still apply', async () => {

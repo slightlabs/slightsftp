@@ -107,6 +107,64 @@ test('uploads with the Upload button and by drag and drop', async () => {
   expect(fs.readFileSync(path.join(home, 'dropped.txt'), 'utf8')).toBe('dropped content');
 });
 
+test('a large upload goes on after the connection breaks, and after the page was reloaded', async () => {
+  test.setTimeout(90_000);
+  const MB = 1024 * 1024;
+  const big = path.join(workDir, 'big.bin');
+  fs.writeFileSync(big, Buffer.from(Array.from({ length: 20 }, (_, i) => Buffer.alloc(MB, i + 1).toString('latin1')).join(''), 'latin1'));
+  const pieces: number[] = [];
+  let cut = 0;
+  let offline = false;
+  await page.route(/\/portal\/api\/uploads/, route => {
+    const offset = new URL(route.request().url()).searchParams.get('offset');
+    if (offline || (offset === String(8 * MB) && cut++ === 0)) return route.abort('connectionreset');
+    if (offset !== null) pieces.push(Number(offset) / MB);
+    return route.continue();
+  });
+  await page.setInputFiles('#fileInput', big);
+  await expect(page.locator('.upload', { hasText: 'big.bin' })).toContainText('trying again');
+  await expect(row('big.bin')).toBeVisible({ timeout: 30_000 });
+  expect(pieces).toEqual([0, 8, 16]); // the first piece was not sent twice
+  expect(fs.readFileSync(path.join(home, 'big.bin')).equals(fs.readFileSync(big))).toBe(true);
+
+  // the same file under a new date is a new upload; this time the page goes away half-way
+  const later = new Date(Date.now() - 60_000);
+  fs.utimesSync(big, later, later);
+  fs.appendFileSync(big, 'changed');
+  fs.utimesSync(big, later, later);
+  pieces.length = 0;
+  const first = page.waitForResponse(/uploads\/\w+\?offset=0$/);
+  await page.setInputFiles('#fileInput', big);
+  await first;
+  offline = true;
+  await page.reload();
+  await expect(page.locator('#filesView')).toBeVisible();
+  const kept = fs.readdirSync(home).filter(f => f.endsWith('.part'));
+  expect(kept).toHaveLength(1);
+  await expect(page.locator('#rows')).not.toContainText('.part');
+  offline = false;
+  pieces.length = 0;
+  await page.setInputFiles('#fileInput', big);
+  await expect.poll(() => fs.statSync(path.join(home, 'big.bin')).size, { timeout: 30_000 }).toBe(20 * MB + 7);
+  expect(pieces[0]).toBeGreaterThan(0);
+  expect(fs.readFileSync(path.join(home, 'big.bin')).equals(fs.readFileSync(big))).toBe(true);
+
+  // and one that is cancelled leaves nothing behind
+  offline = true;
+  fs.appendFileSync(big, 'again');
+  await page.setInputFiles('#fileInput', big);
+  await expect(page.locator('.upload', { hasText: 'trying again' })).toBeVisible();
+  offline = false;
+  await page.locator('.upload', { hasText: 'trying again' }).getByTitle('Cancel this upload').click();
+  await expect(page.locator('.upload', { hasText: 'trying again' })).toHaveCount(0);
+  await page.unroute(/\/portal\/api\/uploads/);
+  await expect.poll(() => fs.readdirSync(home).filter(f => f.endsWith('.part'))).toEqual([]);
+  await expect(page.locator('#filesView')).toBeVisible();
+  fs.rmSync(path.join(home, 'big.bin'));
+  await page.reload();
+  await expect(row('big.bin')).toHaveCount(0);
+});
+
 test('creates a folder, opens it and navigates back with the breadcrumb', async () => {
   page.once('dialog', d => d.accept('Invoices'));
   await page.getByRole('button', { name: 'New folder' }).click();

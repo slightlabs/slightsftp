@@ -29,6 +29,7 @@ import { isDirectoryUser, verifyUserPassword } from './credentials';
 import { deleteFileAsync, purgeItem, restoreItem } from './recycle-bin';
 import { checksumsEnabled } from './checksum';
 import { cloudPath, cloudTarget, isCloudPath, parentKey, parseCloudPath, receiveCloudFile, sendCloudFile } from './cloud-storage';
+import { PortalUploads } from './portal-uploads';
 import { HttpError, UserFiles, ZipDownloads, searchFiles, sendPreview, sendZip } from './portal-files';
 import { errorMessage, errorCode } from './service-errors';
 
@@ -64,7 +65,8 @@ function normalizeVirtual(p: unknown): string {
 /** What a session may do while two-factor sign-in has to be set up first. */
 const TWO_FACTOR_SETUP_ALLOWED = new Set(['/2fa/setup', '/2fa/enable', '/me', '/logout']);
 
-export function registerPortalRoutes(app: express.Application, db: DatabaseManager, options: PortalOptions): void {
+/** Returns what to call when the server stops. */
+export function registerPortalRoutes(app: express.Application, db: DatabaseManager, options: PortalOptions): () => void {
   // in the database, so a restart does not sign portal users out (sessions.ts)
   const sessions = new SessionStore(db, 'portal', SESSION_TTL_MS);
   const router = express.Router();
@@ -131,7 +133,9 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
         if (errorCode(err) !== 'ERR_STREAM_PREMATURE_CLOSE') logger.warn('Portal download broken off:', errorMessage(err));
         res.destroy();
       } else if (err instanceof HttpError) {
-        res.status(err.status).json({ error: errorMessage(err) });
+        // (an upload that has to continue elsewhere says where)
+        const { offset } = err as { offset?: number };
+        res.status(err.status).json({ error: errorMessage(err), ...(offset === undefined ? {} : { offset }) });
       } else if (errorCode(err) === 'ENOENT') {
         res.status(404).json({ error: 'Not found' });
       } else if (errorCode(err) === 'ENOTDIR' || errorCode(err) === 'EISDIR') {
@@ -456,6 +460,17 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     res.status(201).json({ success: true, path: target.virtual, size });
   }));
 
+  // large files, in pieces that can be continued (portal-uploads.ts)
+  const uploads = new PortalUploads(db, { resolve: (user, virtual) => resolveFor(user, virtual, 'canWrite'), logActivity: options.logActivity });
+  router.post('/uploads', handle(async (req, res) => { res.json(await uploads.begin(req.portalUser!, req.body)); }));
+  router.get('/uploads/:id', handle(async (req, res) => { res.json(await uploads.state(req.portalUser!, String(req.params.id))); }));
+  router.put('/uploads/:id', handle(async (req, res) => {
+    const offset = Number(req.query.offset);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, 'offset is required');
+    res.json(await uploads.append(req.portalUser!, String(req.params.id), offset, req));
+  }));
+  router.delete('/uploads/:id', handle(async (req, res) => { await uploads.cancel(req.portalUser!, String(req.params.id)); res.json({ success: true }); }));
+
   router.post('/mkdir', handle(async (req, res) => {
     const user: User = req.portalUser!;
     const target = resolveFor(user, req.body?.path, 'canCreateDir');
@@ -598,4 +613,5 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
   }));
 
   app.use('/portal/api', router);
+  return () => uploads.close();
 }
