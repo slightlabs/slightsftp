@@ -129,15 +129,15 @@ The last job, *Check what was published*, downloads the release as a user would:
 without signing in, and the Homebrew cask with its checksums. To check a release by hand:
 
 ```bash
-node tools/check-published.js 1.21.4
+node tools/check-published.js 1.22.0
 ```
 
 ### Verifying a download
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify SLightSFTP-1.21.4-setup.msi --repo slightlabs/slightsftp
-cosign verify ghcr.io/slightlabs/slightsftp:1.21.4 \
+gh attestation verify SLightSFTP-1.22.0-setup.msi --repo slightlabs/slightsftp
+cosign verify ghcr.io/slightlabs/slightsftp:1.22.0 \
   --certificate-identity-regexp 'https://github.com/slightlabs/slightsftp/.github/workflows/release.yml@.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

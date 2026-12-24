@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.22.0 — 2026-12-24
 
 ### Added
 - Automatic actions: rules that move or copy files once they have been uploaded (over SFTP, FTP, WebDAV, the file portal
