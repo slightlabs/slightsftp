@@ -19,11 +19,11 @@ const path = require('path');
 const root = path.join(__dirname, '..');
 const lock = require(path.join(root, 'package-lock.json'));
 
-const shipped = new Set();
+const shipped = new Map(); // name@version -> its lockfile entry
 for (const [location, pkg] of Object.entries(lock.packages || {})) {
   if (!location || pkg.dev) continue;
   const name = pkg.name || location.slice(location.lastIndexOf('node_modules/') + 'node_modules/'.length);
-  shipped.add(`${name}@${pkg.version}`);
+  shipped.set(`${name}@${pkg.version}`, pkg);
 }
 
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -56,7 +56,7 @@ try {
 
 // Download addresses and checksums are only in the lockfile
 for (const c of sbom.components) {
-  const { resolved = '', integrity = '' } = packages[c.properties?.find(p => p.name === 'cdx:npm:package:path')?.value] || {};
+  const { resolved = '', integrity = '' } = shipped.get(`${c.name}@${c.version}`) || {};
   if (resolved.startsWith('https:')) c.externalReferences = [{ type: 'distribution', url: resolved }, ...(c.externalReferences || [])];
   const sha512 = /^sha512-(\S+)/.exec(integrity);
   if (sha512) c.hashes = [{ alg: 'SHA-512', content: Buffer.from(sha512[1], 'base64').toString('hex') }];
@@ -69,7 +69,7 @@ sbom.dependencies = (sbom.dependencies || [])
   .filter(d => kept.has(d.ref))
   .map(d => ({ ...d, dependsOn: (d.dependsOn || []).filter(ref => kept.has(ref)) }));
 
-const missing = [...shipped].filter(id => !sbom.components.some(c => `${c.name}@${c.version}` === id));
+const missing = [...shipped.keys()].filter(id => !sbom.components.some(c => `${c.name}@${c.version}` === id));
 if (missing.length) {
   console.error(`production-sbom: ${missing.length} shipped packages are not in npm's SBOM: ${missing.slice(0, 10).join(', ')}`);
   process.exit(1);
