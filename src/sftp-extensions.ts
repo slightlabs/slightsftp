@@ -62,6 +62,24 @@ export function announceExtensions(sftp: SFTPWrapper): void {
   });
 }
 
+/**
+ * Drop replies that are ready only after the client has gone (a read that
+ * finished late, or one held back by a speed limit). ssh2 1.x ignores them, but
+ * 2.x throws, and from a timer that would take the whole server down.
+ */
+export function dropLateReplies(sftp: SFTPWrapper): void {
+  const channel = sftp as unknown as Record<string, (...args: unknown[]) => unknown> & {
+    incoming?: { state: string }; outgoing?: { state: string };
+  };
+  const closed = (side?: { state: string }) => side !== undefined && side.state !== 'open';
+  for (const name of ['status', 'handle', 'data', 'name', 'attrs']) {
+    const send = channel[name];
+    channel[name] = (...args) => {
+      if (!closed(channel.incoming) && !closed(channel.outgoing)) send.apply(channel, args);
+    };
+  }
+}
+
 /** The strings of an extended request, or null when it is malformed. */
 export function extensionStrings(data: Buffer | undefined, count: number): Buffer[] | null {
   const out: Buffer[] = [];

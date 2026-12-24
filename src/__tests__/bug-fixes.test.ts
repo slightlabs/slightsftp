@@ -153,11 +153,8 @@ function simulateFullSession(sshHandler: (client: any) => void, _db: jest.Mocked
   (client as any)._sock = { remoteAddress: '127.0.0.1', remotePort: 54321 };
 
   const sftp = new EventEmitter() as any;
-  sftp.handle = jest.fn();
-  sftp.status = jest.fn();
-  sftp.data = jest.fn();
-  sftp.name = jest.fn();
-  sftp.attrs = jest.fn();
+  const replies = { handle: jest.fn(), status: jest.fn(), data: jest.fn(), name: jest.fn(), attrs: jest.fn() };
+  Object.assign(sftp, replies);
 
   const session = new EventEmitter() as any;
   const sftpAccept = jest.fn().mockReturnValue(sftp);
@@ -173,6 +170,8 @@ function simulateFullSession(sshHandler: (client: any) => void, _db: jest.Mocked
   client.emit('ready');
   client.emit('session', sessionAccept);
   session.emit('sftp', sftpAccept);
+  // the server wraps these (dropLateReplies, see sftp-gone-client.test.ts); the tests read the calls from the mocks
+  Object.assign(sftp, replies);
 
   return { client, sftp };
 }

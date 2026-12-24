@@ -7,7 +7,7 @@ import { Listener, User, Permission } from './types';
 import { EventEmitter } from 'events';
 import logger from './logger';
 import { sshHostKeys } from './tls';
-import { VolumeInfo, announceExtensions, extensionStrings, replyVolume, volumeFor } from './sftp-extensions';
+import { VolumeInfo, announceExtensions, dropLateReplies, extensionStrings, replyVolume, volumeFor } from './sftp-extensions';
 import {
   MAX_READ_LENGTH, OpenFile, READDIR_PAGE, READDIR_PAGE_NAME_BYTES, SFTP_OPEN_MODE, SFTP_STATUS_CODE, SFTP_WRITE_FLAGS,
   discardCloudFile, finishCloudFile, onFd, openCloudFile, rangeTurn, realpathOf, releasePending, trackQuotaReady, validRange, whenIdle, withCloud,
@@ -317,6 +317,7 @@ export class SFTPServer extends EventEmitter {
 
             session.on('sftp', (accept) => {
               const sftp = accept();
+              dropLateReplies(sftp);
               const virtualPaths = this.db.getEffectiveVirtualPaths(authenticatedUser!.id!);
 
               // File handles opened with write access (checked in OPEN)

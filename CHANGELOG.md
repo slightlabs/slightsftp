@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- SFTP: on about 1 in 256 new servers the listener could not start ("Malformed OpenSSH private key"), because the SSH
+  library had created an unreadable Ed25519 host key. Such keys are no longer stored, and one that is already there is
+  renamed to `ssh_host_ed25519_key.broken` and replaced at the next start. This concerned servers first installed with
+  1.20.0 or later, and older ones where the Ed25519 key was switched on.
+
+### Changed
+- SFTP: the server no longer tries to answer a client that has already disconnected, for example during a transfer
+  slowed down by a speed limit. The current SSH library ignores such answers, but its next major version does not.
+
 ## v1.21.2 — 2026-12-24
 
 ### Security
