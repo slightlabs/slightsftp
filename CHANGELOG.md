@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- The tools that build and test SLightSFTP are updated to versions without known security problems. The app itself does not
+  contain them and was not affected.
+
 ## v1.22.0 — 2026-12-24
 
 ### Added
