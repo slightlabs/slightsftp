@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.21.2 — 2026-12-24
 
 ### Security
 - Brute-force protection: password guesses sent all at once could get past the limit of failed attempts, because the
