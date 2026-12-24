@@ -54,6 +54,7 @@ const model = {
     { id: 1, username: 'carol', virtualPath: `/${XSS}.doc`, size: 4096, deletedAt: new Date().toISOString() },
     { id: 2, username: 'carol', virtualPath: '/old.txt', size: 10, deletedAt: new Date().toISOString() },
   ] as any[],
+  automations: [] as any[],
   webhooks: [] as any[],
   groups: [] as any[],
   oidc: { enabled: false, issuer: '', clientId: '', scopes: 'openid email profile', usernameClaim: 'preferred_username', stripDomain: false, gui: true, portal: true, buttonLabel: 'Sign in with single sign-on', publicUrl: '', hasClientSecret: false, redirectUri: 'http://localhost:3000/auth/oidc/callback' } as any,
@@ -87,6 +88,18 @@ const backend: Record<string, Handler> = {
   'totp-disable': () => { model.adminTotp = false; return { success: true }; },
   'get-server-identity': () => ({ sshHostKeyFingerprint: 'SHA256:abcDEF123' }),
   'get-shares': () => model.shares,
+  'get-automations': () => model.automations,
+  'create-automation': (r: any) => {
+    if (r.targetFolder === '/') throw new Error('The target folder must be a different folder');
+    const rule = { id: model.automations.length + 1, enabled: true, lastRunAt: null, ...r };
+    model.automations.push(rule);
+    return rule;
+  },
+  'update-automation': (id: number, u: any) => Object.assign(model.automations.find(r => r.id === id)!, u),
+  'delete-automation': (id: number) => { model.automations = model.automations.filter(r => r.id !== id); return { success: true }; },
+  'preview-automation': (r: any) => (r.folder === '/empty' ? { files: 0, bytes: 0, list: [] }
+    : { files: 3, bytes: 2048, list: [{ username: 'carol', path: `/${XSS}.log`, size: 1, modified: '2026-01-01T00:00:00.000Z' }] }),
+  'run-automation': (id: number) => { Object.assign(model.automations.find(r => r.id === id)!, { lastRunAt: new Date().toISOString(), lastResult: 'failed: 1 file deleted, 1 failed' }); return { files: 1, failed: 1, message: 'failed: 1 file deleted, 1 failed' }; },
   'get-webhooks': () => model.webhooks,
   'get-security-settings': () => model.security,
   'set-security-settings': (u: any) => { Object.assign(model.security, u); return model.security; },
@@ -495,7 +508,7 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
   });
 
   describe('navigation', () => {
-    test.each(['listeners', 'sessions', 'users', 'files', 'shares', 'webhooks', 'security', 'trash', 'activity', 'dashboard'])('sidebar switches to the %s panel', async panel => {
+    test.each(['listeners', 'sessions', 'users', 'files', 'shares', 'automations', 'webhooks', 'security', 'trash', 'activity', 'dashboard'])('sidebar switches to the %s panel', async panel => {
       await openPanel(panel);
       expect($$('.panel.active').map(p => p.id)).toEqual([panel]);
       expect($$('.sidebar-item.active').map(i => i.dataset.panel)).toEqual([panel]);
@@ -1002,6 +1015,78 @@ describe('Dashboard GUI (index.html + renderer.js)', () => {
       (f.elements as any).namedItem('retentionDays').value = '14';
       await submit(f);
       expect(lastCall('set-trash-settings')).toEqual([{ enabled: true, retentionDays: 14 }]);
+    });
+  });
+
+  describe('automatic actions panel', () => {
+    beforeAll(() => openPanel('automations'));
+    const visible = (id: string) => $<HTMLElement>(id).style.display !== 'none';
+    const choose = (form: HTMLFormElement, kind: string) => { setField(form, 'kind', kind); $('#au-kind').dispatchEvent(new Event('change')); };
+
+    test('an upload rule: fields that do not apply are hidden, an error stays in the dialog', async () => {
+      expect($('#automations-table').textContent).toContain('No automatic actions yet');
+      buttonByText($('#automations'), 'Add Action').click();
+      const form = $<HTMLFormElement>('#automationForm');
+      expect([visible('#automationTargetFields'), visible('#automationScheduleFields'), visible('#automationPreviewBtn')]).toEqual([true, false, false]);
+      setField(form, 'name', `Sort ${XSS}`);
+      setField(form, 'folder', '/in');
+      setField(form, 'filePattern', '*.csv');
+      setField(form, 'targetFolder', '/');
+      await submit(form);
+      expect($('#automationResult').textContent).toContain('must be a different folder');
+      expect($('#automationModal').classList.contains('active')).toBe(true);
+      setField(form, 'targetFolder', '/done/{year}');
+      await submit(form);
+      expect(lastCall('create-automation')).toEqual([{ trigger: 'upload', action: 'move', name: `Sort ${XSS}`, usernameFilter: '', folder: '/in', filePattern: '*.csv', onConflict: 'rename', targetFolder: '/done/{year}' }]);
+      const row = $$('#automations-table tr')[0];
+      expect(row.textContent).toContain('Move uploaded files in /in named *.csv to /done/{year}; every user');
+      expect(row.querySelector('img')).toBeNull();
+      expect(row.textContent).not.toContain('Run now');
+    });
+
+    test('a scheduled delete: preview, save, run now, edit, switch off and delete', async () => {
+      buttonByText($('#automations'), 'Add Action').click();
+      const form = $<HTMLFormElement>('#automationForm');
+      choose(form, 'schedule:delete');
+      expect([visible('#automationTargetFields'), visible('#automationScheduleFields'), visible('#automationPreviewBtn')]).toEqual([false, true, true]);
+      setField(form, 'folder', '/empty');
+      $('#automationPreviewBtn').click();
+      await flush();
+      expect($('#automationResult').textContent).toBe('Nothing would be deleted now.');
+      setField(form, 'folder', '/logs');
+      $('#automationPreviewBtn').click();
+      await flush();
+      expect($('#automationResult').textContent).toMatch(/3 files \(2 KB\) would be deleted now:[\s\S]*and 2 more/);
+      expect($('#automationResult').querySelector('img')).toBeNull();
+      setField(form, 'name', 'Tidy');
+      setField(form, 'usernameFilter', 'carol');
+      await submit(form);
+      expect(lastCall('create-automation')?.[0]).toMatchObject({ trigger: 'schedule', action: 'delete', olderThanDays: '30', intervalHours: '24' });
+      expect(lastCall('create-automation')?.[0]).not.toHaveProperty('targetFolder');
+      const row = () => $$('#automations-table tr')[1];
+      expect(row().textContent).toContain('Delete files in /logs, not changed for 30 days; user carol; every 24 hours');
+
+      buttonByText(row(), 'Run now').click();
+      await flush();
+      expect(lastCall('run-automation')).toEqual([2]);
+      expect(row().textContent).toContain('failed: 1 file deleted, 1 failed');
+
+      buttonByText(row(), 'Edit').click();
+      expect($('#automationModalTitle').textContent).toBe('Edit Automatic Action');
+      expect((form.elements as any).namedItem('folder').value).toBe('/logs');
+      setField(form, 'olderThanDays', '7');
+      await submit(form);
+      expect(lastCall('update-automation')).toEqual([2, expect.objectContaining({ olderThanDays: '7', action: 'delete' })]);
+
+      const toggle = row().querySelector('input[type=checkbox]') as HTMLInputElement;
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event('change'));
+      await flush();
+      expect(lastCall('update-automation')).toEqual([2, { enabled: false }]);
+      buttonByText(row(), 'Delete').click();
+      await flush();
+      expect(lastCall('delete-automation')).toEqual([2]);
+      expect($$('#automations-table tr')).toHaveLength(1);
     });
   });
 

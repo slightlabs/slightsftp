@@ -41,6 +41,7 @@ describe('configuration backup & restore', () => {
     sftpPort = await getFreePort();
     db.subscribeUserToListener(bea, db.createListener({ name: 'Backed up SFTP', protocol: 'SFTP', bindingIp: '127.0.0.1', port: sftpPort, enabled: true }));
     db.setSetting('logRetentionDays', '45');
+    db.createAutomation({ name: 'tidy', enabled: true, trigger: 'schedule', action: 'delete', folder: '/', olderThanDays: 9, intervalHours: 24, onConflict: 'rename' });
     db.createWebhook({ name: 'hook', url: 'https://example.invalid/x', events: ['upload'], format: 'json', enabled: true });
     manager = new ServerManager(db);
     await manager.startAllEnabledListeners();
@@ -87,6 +88,7 @@ describe('configuration backup & restore', () => {
     expect(db.getAllListeners().map(l => l.name)).toEqual(['Backed up SFTP']);
     expect(db.getSetting('logRetentionDays')).toBe('45');
     expect(db.listWebhooks().map(h => h.name)).toEqual(['hook']);
+    expect(db.listAutomations()).toMatchObject([{ name: 'tidy', olderThanDays: 9 }]);
     await sftpLogin();
   });
 

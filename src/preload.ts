@@ -30,6 +30,7 @@ const INVOKE_CHANNELS = [
   'get-email-settings', 'set-email-settings', 'test-email',
   'get-oidc-settings', 'set-oidc-settings',
   'get-groups', 'get-group', 'get-group-memberships', 'create-group', 'update-group', 'delete-group',
+  'get-automations', 'create-automation', 'update-automation', 'delete-automation', 'preview-automation', 'run-automation',
   'get-webhooks', 'create-webhook', 'update-webhook', 'delete-webhook', 'test-webhook',
   'get-storage-connections', 'create-storage-connection', 'update-storage-connection', 'delete-storage-connection', 'test-storage-connection',
 ];

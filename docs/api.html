@@ -371,6 +371,36 @@ curl -k -b jar -H 'Content-Type: application/json' \
                 </div>
             </div>
             <div class="api-section">
+                <h2>Automatic actions</h2>
+                <p>Rules that move, copy or delete files; see <a href="configuration.html#automations">how they work</a>.</p>
+                <div class="api-item">
+                    <h3><code>GET /api/automations</code></h3>
+                    <p>All rules in the order they run, with <code>lastRunAt</code>, <code>lastResult</code> and <code>nextRunAt</code>.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>POST /api/automations</code></h3>
+                    <p>Body <code>{ name, trigger: 'upload', action: 'move'|'copy', targetFolder, folder?, filePattern?, usernameFilter?, onConflict?: 'rename'|'replace', enabled? }</code>
+                    or <code>{ name, trigger: 'schedule', action: 'delete'|'move', folder, olderThanDays, intervalHours?, targetFolder?, … }</code>.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>PUT /api/automations/:id</code></h3>
+                    <p>Update fields, e.g. <code>{ enabled: false }</code>.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>DELETE /api/automations/:id</code></h3>
+                    <p>Delete the rule; files are not touched.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>POST /api/automations/preview</code></h3>
+                    <p>Body: a scheduled rule, saved or not. What it would do now: <code>{ files, bytes, list: [{ username, path, size, modified }] }</code>
+                    (the list has at most 100 files). Changes nothing.</p>
+                </div>
+                <div class="api-item">
+                    <h3><code>POST /api/automations/:id/run</code></h3>
+                    <p>Run a scheduled rule now; answers when it is done: <code>{ files, failed, message }</code>.</p>
+                </div>
+            </div>
+            <div class="api-section">
                 <h2>Webhooks</h2>
                 <p>Events: <code>upload</code>, <code>download</code>, <code>delete</code>, <code>login</code>, <code>login_failed</code>, <code>share</code>. Deliveries are signed with <code>X-SLightSFTP-Signature: sha256=&lt;HMAC&gt;</code> when a secret is set.</p>
                 <div class="api-item">

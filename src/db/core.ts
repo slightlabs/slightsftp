@@ -1,9 +1,10 @@
 /**
- * The configuration database, part 1 of 7: opening the file, the secret box,
+ * The configuration database, part 1: opening the file, the secret box,
  * the queue of activity rows, and helpers the other parts share.
  *
  * DatabaseManager (database.ts) is built up in layers, one area per file:
- * core → schema → records → users → groups → activity → web-sessions.
+ * core → schema → records → users → groups → activity → web-sessions →
+ * portal-uploads → automations.
  * Callers only ever use DatabaseManager.
  */
 import * as path from 'path';
@@ -32,7 +33,7 @@ export interface StoredSession {
  * entries in DatabaseManager.migrations. Add a migration (never edit a
  * released one) for every schema change.
  */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /** How many automatic pre-upgrade copies of config.db to keep. */
 export const UPGRADE_BACKUPS_KEPT = 3;

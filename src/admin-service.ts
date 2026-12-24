@@ -16,9 +16,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { DatabaseManager } from './database';
 import { ServerManager } from './server-manager';
-import { Listener, Permission, User, VirtualPath, Webhook } from './types';
+import { Automation, Listener, Permission, User, VirtualPath, Webhook } from './types';
 import { describeShare } from './shares';
 import { TOO_MANY_ATTEMPTS, cleanAllowedIps, getLoginGuard, saveGuardSettings } from './login-guard';
+import { AutomationEngine, AutomationInput, describeAutomation, validateAutomation } from './automations';
 import { WebhookDispatcher, WebhookInput, describeWebhook, validateWebhookInput } from './webhooks';
 import { beginTotpSetup, confirmTotpSetup, disableTotp, publicUser, renewRecoveryCodes, twoFactorRequired } from './two-factor';
 import { accountActive, cleanExpiry } from './account-status';
@@ -80,6 +81,7 @@ export interface AdminServiceDeps {
   /** A setting changed (the web GUI re-reads trustProxy). */
   settingChanged?: (key: string) => void;
   webhooks?: WebhookDispatcher;
+  automations?: AutomationEngine;
   syslog?: SyslogForwarder;
   acme?: AcmeManager;
   email?: EmailNotifier;
@@ -541,6 +543,78 @@ export class AdminService {
       return await dispatcher.test(hook, actor.username);
     } finally {
       if (!this.deps.webhooks) dispatcher.stop();
+    }
+  }
+
+  // ── automatic actions ─────────────────────────────────────────────────────
+
+  automations() {
+    return this.db.listAutomations().map(describeAutomation);
+  }
+
+  private automationOr404(id: number): Automation {
+    const rule = this.db.getAutomation(id);
+    if (!rule) throw new NotFoundError('Automatic action not found');
+    return rule;
+  }
+
+  /** A rule from the form, checked; a user it names has to exist. */
+  private cleanAutomation(input: AutomationInput, existing?: Automation): Automation {
+    const rule = validateAutomation(input || {}, existing);
+    if (rule.usernameFilter && rule.usernameFilter !== existing?.usernameFilter && !this.db.getUser(rule.usernameFilter)) {
+      throw new BadRequestError(`There is no user "${rule.usernameFilter}"`);
+    }
+    return rule;
+  }
+
+  createAutomation(actor: Actor, input: AutomationInput) {
+    this.requireAdmin(actor);
+    const rule = this.cleanAutomation(input);
+    const id = this.db.createAutomation(rule);
+    this.audit(actor, 'AUTOMATION_CREATED', rule.name);
+    return describeAutomation(this.db.getAutomation(id)!);
+  }
+
+  updateAutomation(actor: Actor, id: number, input: AutomationInput) {
+    this.requireAdmin(actor);
+    const before = this.automationOr404(id);
+    const rule = this.cleanAutomation(input, before);
+    this.db.updateAutomation(id, rule);
+    // a rule switched (back) on, or put on a schedule, does not run at once because of an old date
+    if (rule.trigger !== before.trigger || (rule.enabled && !before.enabled)) this.db.restartAutomationClock(id);
+    this.audit(actor, 'AUTOMATION_UPDATED', rule.name);
+    return describeAutomation(this.db.getAutomation(id)!);
+  }
+
+  deleteAutomation(actor: Actor, id: number) {
+    this.requireAdmin(actor);
+    const rule = this.automationOr404(id);
+    this.db.deleteAutomation(id);
+    // not AUTOMATION_DELETED: that is a file an action has deleted
+    this.audit(actor, 'AUTOMATION_REMOVED', rule.name);
+    return { success: true };
+  }
+
+  /** The files a scheduled rule (not saved yet, perhaps) would delete or move now. */
+  async previewAutomation(actor: Actor, input: AutomationInput) {
+    this.requireAdmin(actor);
+    const rule = this.cleanAutomation({ name: 'Preview', ...input });
+    return this.withAutomations(engine => engine.preview(rule));
+  }
+
+  async runAutomation(actor: Actor, id: number) {
+    this.requireAdmin(actor);
+    const rule = this.automationOr404(id);
+    this.audit(actor, 'AUTOMATION_STARTED', rule.name);
+    return this.withAutomations(engine => engine.run(rule));
+  }
+
+  private async withAutomations<T>(use: (engine: AutomationEngine) => Promise<T>): Promise<T> {
+    const engine = this.deps.automations ?? new AutomationEngine(this.db);
+    try {
+      return await use(engine);
+    } finally {
+      if (!this.deps.automations) await engine.stop();
     }
   }
 

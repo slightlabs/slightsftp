@@ -184,6 +184,26 @@ test('a listener and user created in the desktop GUI serve real SFTP traffic', a
   await nav('files');
   await dashboard.selectOption('#fileBrowserUser', 'desk');
   await expect(dashboard.locator('#fileList')).toContainText('hello.txt');
+
+  // an automatic action made in the desktop app works on the next upload
+  await nav('automations');
+  await dashboard.getByRole('button', { name: 'Add Action' }).click();
+  const af = dashboard.locator('#automationForm');
+  await af.locator('[name=name]').fill('Copy reports');
+  await af.locator('[name=kind]').selectOption('upload:copy');
+  await af.locator('[name=filePattern]').fill('*.pdf');
+  await af.locator('[name=targetFolder]').fill('/reports');
+  await af.getByRole('button', { name: 'Save' }).click();
+  await expect(dashboard.locator('#automations-table')).toContainText('Copy uploaded files named *.pdf to /reports; every user');
+  const second = new SftpClient();
+  await second.connect({ host: '127.0.0.1', port: sftpPort, username: 'desk', password: 'desk-pass', readyTimeout: 5000 });
+  try {
+    await second.put(Buffer.from('pdf'), '/q1.pdf');
+  } finally {
+    await second.end();
+  }
+  await expect.poll(() => fs.existsSync(path.join(root, 'reports', 'q1.pdf')), { timeout: 30_000 }).toBe(true);
+  expect(fs.existsSync(path.join(root, 'q1.pdf'))).toBe(true);
 });
 
 test('S3 and Azure Blob connections made in the desktop app serve SFTP traffic', async () => {

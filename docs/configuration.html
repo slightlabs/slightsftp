@@ -169,6 +169,37 @@
                 </div>
             </div>
 
+            <div class="config-section" id="automations">
+                <h2>Automatic Actions</h2>
+                <div class="config-item">
+                    <p><em>Automatic Actions</em> in the desktop app or web GUI holds rules that work on users' files. A rule either acts on each
+                    file after it has been uploaded (move or copy it), or looks for old files every few hours (delete or move them).</p>
+                    <ul>
+                        <li><strong>Which files:</strong> for one user or everyone, in one folder with its subfolders, and by name, such as
+                            <code>*.csv, report-??.pdf</code>. Folders are written as the user sees them.</li>
+                        <li><strong>Target folder:</strong> one of the same user's folders, on this server or in cloud storage. It is created when
+                            missing, subfolders are kept, and <code>{year}</code>, <code>{month}</code>, <code>{day}</code> and
+                            <code>{user}</code> are filled in, for example <code>/archive/{year}/{month}</code>.</li>
+                        <li><strong>After an upload</strong> over SFTP, FTP, WebDAV, the file portal or an upload link, a rule waits until the file has
+                            not changed for 10 seconds. A file with a temporary name (<code>.filepart</code>, <code>.part</code>,
+                            <code>.partial</code>, <code>.tmp</code>, <code>.temp</code>, <code>.crdownload</code>) is handled once the client has given it its real name.</li>
+                        <li>Upload rules run from top to bottom. Once a rule has moved a file, the rules below it do not look at it.</li>
+                        <li><strong>On a schedule</strong>, a file counts as old when it was neither changed nor uploaded for the number of days you
+                            enter, even if the upload kept an older date. <em>Preview</em> lists the files a rule would delete or move now. A
+                            new rule, or one switched on again, first runs after its interval, or when you press <em>Run now</em>.</li>
+                        <li>If the target folder has a file of the same name, both are kept (<code>name (2).ext</code>), or the old one is replaced,
+                            as you choose.</li>
+                        <li>Deleted and replaced files go to the recycle bin when it is on. <strong>Cloud storage has no recycle bin:</strong> there
+                            they are gone for good. Empty folders stay.</li>
+                        <li>Rules act for the administrator, so a user does not need permission to delete or rename files. They never leave
+                            the user's folders, do not follow links, and cannot run programs. Copies count against the user's quota.</li>
+                        <li>Everything a rule does is in the activity log (<code>AUTOMATION_MOVED</code>, <code>_COPIED</code>,
+                            <code>_DELETED</code>, <code>_FAILED</code>); failures are also sent as email alerts. Rules do not set off other rules
+                            or webhooks.</li>
+                    </ul>
+                </div>
+            </div>
+
             <div class="config-section" id="email">
                 <h2>Email Notifications</h2>
                 <div class="config-item">
@@ -176,7 +207,7 @@
                     or a local relay).</p>
                     <ul>
                         <li><strong>Alerts</strong> (on by default): a listener that cannot start, a failed scheduled backup or certificate renewal,
-                            an address banned after failed sign-ins. Alerts go out within 10 seconds and ignore the user and path filters.</li>
+                            an address banned after failed sign-ins, an automatic action that failed. Alerts go out within 10 seconds and ignore the user and path filters.</li>
                         <li>File events, as for webhooks: uploads, downloads, deletes, sign-ins, failed sign-ins, share links; optionally only for one
                             user or below one folder.</li>
                         <li>Events are collected for <em>Collect for</em> seconds (60 by default) and sent as one email. Alerts go out within 10 seconds.</li>

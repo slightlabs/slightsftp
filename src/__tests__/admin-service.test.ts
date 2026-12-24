@@ -115,6 +115,17 @@ describe('AdminService', () => {
       expect(service.revokeApiToken(viewer, token.id)).toEqual({ success: true });
     });
 
+    test('see automatic actions but cannot change, preview or run them', async () => {
+      const rule = service.createAutomation(desktop, { name: 'Tidy', trigger: 'schedule', action: 'delete', folder: '/x', olderThanDays: 5 });
+      expect(service.automations()).toMatchObject([{ name: 'Tidy' }]);
+      expect(() => service.createAutomation(viewer, {})).toThrow(ForbiddenError);
+      expect(() => service.updateAutomation(viewer, rule.id!, { enabled: false })).toThrow(ForbiddenError);
+      expect(() => service.deleteAutomation(viewer, rule.id!)).toThrow(ForbiddenError);
+      await expect(service.previewAutomation(viewer, rule as any)).rejects.toThrow(READ_ONLY_ERROR);
+      await expect(service.runAutomation(viewer, rule.id!)).rejects.toThrow(READ_ONLY_ERROR);
+      service.deleteAutomation(desktop, rule.id!);
+    });
+
     test('see webhook URLs and e-mail recipients redacted', () => {
       service.createWebhook(desktop, { name: 'Slack', url: 'https://hooks.slack.com/services/T0/B0/secret', events: ['login_failed'] });
       expect(service.webhooks(desktop)[0].url).toContain('secret');
@@ -262,6 +273,49 @@ describe('AdminService', () => {
     test('disconnecting an unknown session reports it, and the attempt is logged as failed', () => {
       expect(service.disconnectSession(desktop, 'nope')).toBe(false);
       expect(lastAudit()).toMatchObject({ action: 'SESSION_DISCONNECTED', success: false });
+    });
+  });
+
+  describe('automatic actions', () => {
+    const old = { name: 'Old logs', trigger: 'schedule', action: 'delete', folder: '/logs', olderThanDays: 30 };
+
+    test('are created, changed, previewed, run and deleted, each with an audit entry', async () => {
+      const rule = service.createAutomation(web, old);
+      expect(rule).toMatchObject({ enabled: true, intervalHours: 24, lastRunAt: null });
+      expect(Date.parse(rule.nextRunAt!) - Date.now()).toBeGreaterThan(23 * 3_600_000);
+      expect(lastAudit()).toMatchObject({ action: 'WEB_AUTOMATION_CREATED', path: 'Old logs' });
+      expect(service.updateAutomation(desktop, rule.id!, { olderThanDays: 10 })).toMatchObject({ olderThanDays: 10, folder: '/logs' });
+      expect(await service.previewAutomation(desktop, { trigger: 'schedule', action: 'delete', folder: '/', olderThanDays: 1 })).toMatchObject({ files: 0 });
+      expect(await service.runAutomation(desktop, rule.id!)).toEqual({ files: 0, failed: 0, message: 'ok: 0 files deleted' });
+      expect(lastAudit()).toMatchObject({ action: 'AUTOMATION_STARTED' });
+      expect(service.automations()[0].lastResult).toBe('ok: 0 files deleted');
+      service.deleteAutomation(desktop, rule.id!);
+      expect(lastAudit()).toMatchObject({ action: 'AUTOMATION_REMOVED' });
+      expect(service.automations()).toEqual([]);
+      expect(() => service.deleteAutomation(desktop, rule.id!)).toThrow(NotFoundError);
+    });
+
+    test('a rule switched on again, or put on a schedule, waits a whole interval first', () => {
+      const { id } = service.createAutomation(desktop, old);
+      const longAgo = new Date(Date.now() - 90 * 86_400_000);
+      db.recordAutomationRun(id!, 'ok', longAgo);
+      service.updateAutomation(desktop, id!, { enabled: false });
+      expect(service.updateAutomation(desktop, id!, { olderThanDays: 9 }).lastRunAt).toBe(longAgo.toISOString());
+      const on = service.updateAutomation(desktop, id!, { enabled: true });
+      expect(Date.parse(on.nextRunAt!)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+
+      service.updateAutomation(desktop, id!, { trigger: 'upload', action: 'copy', targetFolder: '/t' });
+      db.recordAutomationRun(id!, 'ok', longAgo);
+      const scheduled = service.updateAutomation(desktop, id!, old);
+      expect(Date.parse(scheduled.nextRunAt!)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+      service.deleteAutomation(desktop, id!);
+    });
+
+    test('a user that does not exist is refused, but a rule for a deleted user can still be switched off', () => {
+      expect(() => service.createAutomation(desktop, { ...old, usernameFilter: 'ghost' })).toThrow('There is no user "ghost"');
+      const id = db.createAutomation({ ...(old as any), usernameFilter: 'ghost', onConflict: 'rename', intervalHours: 24, enabled: true });
+      expect(service.updateAutomation(desktop, id, { enabled: false }).enabled).toBe(false);
+      service.deleteAutomation(desktop, id);
     });
   });
 });

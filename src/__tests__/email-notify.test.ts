@@ -81,6 +81,8 @@ describe('which activity becomes an email, and the message', () => {
     expect(emailEventOf(activity('BACKUP_SCHEDULED_FAILED', { success: false }))).toBe('alert');
     expect(emailEventOf(activity('CERTIFICATE_FAILED', { success: false }))).toBe('alert');
     expect(emailEventOf(activity('IP_BANNED'))).toBe('alert');
+    expect(emailEventOf(activity('AUTOMATION_FAILED (Archive: Storage quota exceeded)', { success: false }))).toBe('alert');
+    expect(emailEventOf(activity('AUTOMATION_MOVED'))).toBeNull();
     expect(emailEventOf(activity('UPLOAD'))).toBe('upload');
     expect(emailEventOf(activity('WEBDAV_UPLOAD'))).toBe('upload');
     expect(emailEventOf(activity('PORTAL_LOGIN_FAILED', { success: false }))).toBe('login_failed');

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Automatic actions: rules that move or copy files once they have been uploaded (over SFTP, FTP, WebDAV, the file portal
+  or an upload link), and that delete or move old files on a schedule. By user, folder and file name, on local folders and
+  cloud storage; with a preview, "Run now", the recycle bin, entries in the activity log and an email alert when one fails.
+  In the desktop app, the web GUI and the REST API.
+
+### Changed
+- FTP: renames are logged with full paths, also when the client used names relative to its current folder.
+- The configuration database gets a new table. As with every such upgrade, a copy of the old one is kept next to it.
+
 ## v1.21.4 — 2026-12-24
 
 ### Changed

@@ -528,6 +528,19 @@ describe('Electron main process (main.ts) with real backend', () => {
     });
   });
 
+  describe('automatic action handlers', () => {
+    test('create, list, change, preview, run and delete', async () => {
+      await expect(invoke('create-automation', { name: 'x', trigger: 'schedule', action: 'delete' })).rejects.toThrow(/folder/);
+      const rule = await invoke('create-automation', { name: 'Tidy', trigger: 'schedule', action: 'delete', folder: '/tidy', olderThanDays: '30', intervalHours: '12' });
+      expect(await invoke('get-automations')).toMatchObject([{ id: rule.id, olderThanDays: 30, intervalHours: 12 }]);
+      expect(await invoke('update-automation', rule.id, { enabled: false })).toMatchObject({ enabled: false, nextRunAt: null });
+      expect(await invoke('preview-automation', { trigger: 'schedule', action: 'delete', folder: '/tidy', olderThanDays: 30 })).toEqual({ files: 0, bytes: 0, list: [] });
+      expect(await invoke('run-automation', rule.id)).toMatchObject({ files: 0, failed: 0 });
+      expect(await invoke('delete-automation', rule.id)).toEqual({ success: true });
+      await expect(invoke('run-automation', rule.id)).rejects.toThrow('Automatic action not found');
+    });
+  });
+
   describe('webhook handlers', () => {
     test('create, test, fire on a desktop sign-in, toggle and delete', async () => {
       const received: any[] = [];

@@ -4,6 +4,7 @@ import { WebServer } from './web-server';
 import logger from './logger';
 import { getServerCertificate } from './tls';
 import { WebhookDispatcher } from './webhooks';
+import { AutomationEngine } from './automations';
 import { SyslogForwarder } from './syslog';
 import { purgeExpired } from './recycle-bin';
 import { initialPasswordFile, readInitialPassword, seedDefaultAdmin } from './default-admin';
@@ -72,6 +73,7 @@ function startServer(): void {
 
       // before the listeners, so a listener that cannot start is reported too
       const webhooks = new WebhookDispatcher(db);
+      const automations = new AutomationEngine(db);
       const syslog = new SyslogForwarder(db);
       const email = new EmailNotifier(db);
 
@@ -105,11 +107,12 @@ function startServer(): void {
       // WEB_HOST (or the webBindAddress setting): listen on one address only, e.g. 127.0.0.1
       // behind a reverse proxy. Not inside Docker: the container needs every address.
       const host = process.env.WEB_HOST ?? db.getSetting('webBindAddress') ?? '';
-      const webServer = new WebServer(db, serverManager, WEB_PORT, { tls, webhooks, syslog, acme, email, host });
+      const webServer = new WebServer(db, serverManager, WEB_PORT, { tls, webhooks, automations, syslog, acme, email, host });
       webServerRef = webServer;
       acme.start();
       const backups = new BackupScheduler(db, require('../package.json').version);
       backups.start();
+      automations.start();
       await webServer.start();
     
       logger.info('🎯 Server is ready!');
@@ -124,6 +127,8 @@ function startServer(): void {
         ['certificates', () => acme.stop()],
         ['web GUI', () => webServer.stop()],
         ['listeners', grace => serverManager.stopAllListeners(grace)],
+        // act on the last uploads (bounded: a large copy may take long)
+        ['automatic actions', () => timeout(automations.stop(), 5000)],
         // deliver the events of the last transfers (bounded: an endpoint may be down)
         ['webhooks', () => timeout(webhooks.idle(), 2000).then(() => webhooks.stop())],
         ['syslog', () => timeout(syslog.idle(), 1000).then(() => syslog.stop())],

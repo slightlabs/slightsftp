@@ -156,6 +156,14 @@ export function registerAdminApi(api: express.Application, admin: AdminService, 
   api.delete('/api/webhooks/:id', run((req, actor) => admin.deleteWebhook(actor, id(req))));
   api.post('/api/webhooks/:id/test', run((req, actor) => admin.testWebhook(actor, id(req))));
 
+  // ── automatic actions ──
+  api.get('/api/automations', run(() => admin.automations()));
+  api.post('/api/automations', run((req, actor) => admin.createAutomation(actor, req.body), 201));
+  api.post('/api/automations/preview', run((req, actor) => admin.previewAutomation(actor, req.body)));
+  api.put('/api/automations/:id', run((req, actor) => admin.updateAutomation(actor, id(req), req.body)));
+  api.delete('/api/automations/:id', run((req, actor) => admin.deleteAutomation(actor, id(req))));
+  api.post('/api/automations/:id/run', run((req, actor) => admin.runAutomation(actor, id(req))));
+
   // Share links (admins see and can revoke everyone's)
   api.get('/api/shares', run((req, actor) => admin.shares(actor, token => shareUrl(req, token))));
   api.delete('/api/shares/:id', run((req, actor) => admin.revokeShare(actor, id(req))));

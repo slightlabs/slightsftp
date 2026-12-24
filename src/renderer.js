@@ -499,6 +499,9 @@ function loadPanelData(panelId) {
     case 'shares':
       loadShares();
       break;
+    case 'automations':
+      loadAutomations();
+      break;
     case 'webhooks':
       loadWebhooks();
       break;

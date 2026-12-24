@@ -7,6 +7,7 @@ import { WebServer } from './web-server';
 import logger from './logger';
 import { requiresPasswordChange, validateNewPassword } from './password';
 import { getServerCertificate, setCertificateDir } from './tls';
+import { AutomationEngine } from './automations';
 import { WebhookDispatcher } from './webhooks';
 import { AcmeManager } from './acme';
 import { EmailNotifier } from './email-notify';
@@ -61,6 +62,7 @@ let pendingPasswordChangeUser: User | null = null;
 /** signed in, but has to set up two-factor sign-in before the dashboard opens */
 let pendingTwoFactorUser: User | null = null;
 let webhooks: WebhookDispatcher;
+let automations: AutomationEngine | undefined;
 let syslog: SyslogForwarder;
 let backupScheduler: BackupScheduler | undefined;
 let acmeManager: AcmeManager | undefined;
@@ -81,6 +83,7 @@ function createAdminService(): AdminService {
     tokenRevoked: () => webServer?.closeEndedConnections(),
     settingChanged: key => { if (key === 'trustProxy') webServer?.applyTrustProxy(); },
     webhooks,
+    automations,
     syslog,
     acme: acmeManager,
     email: emailNotifier,
@@ -571,7 +574,7 @@ async function createWebServer(port: number): Promise<WebServer> {
       keyPath: db.getSetting('tlsKeyPath')
     });
   }
-  const server = new WebServer(db, serverManager, port, { tls, webhooks, syslog, acme: acmeManager, email: emailNotifier, host: db.getSetting('webBindAddress') || '' });
+  const server = new WebServer(db, serverManager, port, { tls, webhooks, automations, syslog, acme: acmeManager, email: emailNotifier, host: db.getSetting('webBindAddress') || '' });
   await server.start();
   return server;
 }
@@ -854,6 +857,14 @@ function setupIpcHandlers(): void {
   handle('create-group', async (event, input) => admin.createGroup(actor(), input));
   handle('update-group', async (event, id, input) => admin.updateGroup(actor(), Number(id), input));
   handle('delete-group', async (event, id) => admin.deleteGroup(actor(), Number(id)));
+
+  // ── automatic actions ──
+  handle('get-automations', async () => admin.automations());
+  handle('create-automation', async (event, input) => admin.createAutomation(actor(), input));
+  handle('update-automation', async (event, id, input) => admin.updateAutomation(actor(), Number(id), input));
+  handle('delete-automation', async (event, id) => admin.deleteAutomation(actor(), Number(id)));
+  handle('preview-automation', async (event, input) => admin.previewAutomation(actor(), input));
+  handle('run-automation', async (event, id) => admin.runAutomation(actor(), Number(id)));
 
   // ── webhooks (read-only users see only each URL's host) ──
   handle('get-webhooks', async () => admin.webhooks(actor()));
@@ -1235,6 +1246,8 @@ app.whenReady().then(async () => {
     return;
   }
   webhooks = new WebhookDispatcher(db);
+  automations = new AutomationEngine(db);
+  automations.start();
   backupScheduler = new BackupScheduler(db, app.getVersion());
   backupScheduler.start();
   acmeManager = new AcmeManager(db, {
@@ -1326,6 +1339,8 @@ app.on('before-quit', (event) => {
     } catch (err) {
       logger.error('Error stopping servers:', err);
     }
+    // act on the last uploads (bounded: a large copy may take long)
+    await Promise.race([automations?.stop(), new Promise(r => setTimeout(r, 3000))]).catch(() => undefined);
     // send the last collected notifications (bounded: the mail server may be down)
     await Promise.race([emailNotifier?.stop(), new Promise(r => setTimeout(r, 3000))]).catch(() => undefined);
     try {

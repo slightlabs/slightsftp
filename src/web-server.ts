@@ -14,6 +14,7 @@ import { PORTAL_COOKIE, PORTAL_SESSION_TTL_MS, registerPortalRoutes } from './po
 import { getLoginGuard, TOO_MANY_ATTEMPTS, userIpAllowed } from './login-guard';
 import { accountActive, accountProblemMessage, maySignIn, signInRefusal } from './account-status';
 import { registerShareRoutes } from './shares';
+import { AutomationEngine } from './automations';
 import { WebhookDispatcher } from './webhooks';
 import { TWO_FACTOR_SETUP_REQUIRED, checkSecondFactor, mustSetUpTwoFactor } from './two-factor';
 import { SyslogForwarder } from './syslog';
@@ -96,6 +97,8 @@ export interface WebServerOptions {
   tls?: { key: string; cert: string };
   /** the app's webhook dispatcher (used for "send test event") */
   webhooks?: WebhookDispatcher;
+  /** the app's automatic actions (used for "preview" and "run now") */
+  automations?: AutomationEngine;
   /** the app's syslog forwarder (used for "send test message") */
   syslog?: SyslogForwarder;
   /** Let's Encrypt certificates (used for "get certificate now") */
@@ -156,6 +159,7 @@ export class WebServer {
       tokenRevoked: () => this.closeEndedConnections(),
       settingChanged: key => { if (key === 'trustProxy') this.applyTrustProxy(); },
       webhooks: this.webhooks,
+      automations: options.automations,
       syslog: this.syslog,
       acme: this.acme,
       email: this.email,

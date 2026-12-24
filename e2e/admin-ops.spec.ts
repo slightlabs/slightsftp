@@ -322,6 +322,66 @@ test.describe('webhooks', () => {
   });
 });
 
+test.describe('automatic actions', () => {
+  test('an uploaded file is moved by a rule made in the GUI; a clean-up rule is previewed, run, edited and deleted', async () => {
+    await openPanel(page, 'automations');
+    await expect(page.locator('#automations-table')).toContainText('No automatic actions yet');
+    await page.getByRole('button', { name: 'Add Action' }).click();
+    const form = page.locator('#automationForm');
+    await expect(form.locator('#au-days')).toBeHidden();
+    await form.getByLabel('Name', { exact: true }).fill('Sort CSV');
+    await form.getByLabel('Only for user (optional)').fill('carl');
+    await form.getByLabel('Only in folder (optional)').fill('/drop');
+    await form.getByLabel('Only file names like (optional)').fill('*.csv');
+    await form.getByLabel('Target folder', { exact: true }).fill('/drop');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await expect(page.locator('#automationResult')).toContainText('must be a different folder');
+    await form.getByLabel('Target folder', { exact: true }).fill('/sorted/{user}');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await expect(page.locator('#automationModal')).not.toHaveClass(/active/);
+    const sort = tableRow(page, '#automations-table', 'Sort CSV');
+    await expect(sort).toContainText('Move uploaded files in /drop named *.csv to /sorted/{user}; user carl');
+
+    // as WinSCP does it: a temporary name first
+    await sftpDo(async c => {
+      await c.mkdir('/drop');
+      await c.put(Buffer.from('a;b'), '/drop/data.csv.filepart');
+      await c.rename('/drop/data.csv.filepart', '/drop/data.csv');
+      await c.put(Buffer.from('stays'), '/drop/note.txt');
+    });
+    const moved = path.join(carlHome, 'sorted', 'carl', 'data.csv');
+    await expect.poll(() => fs.existsSync(moved), { timeout: 30_000 }).toBe(true);
+    expect(fs.readFileSync(moved, 'utf8')).toBe('a;b');
+    expect(fs.readdirSync(path.join(carlHome, 'drop'))).toEqual(['note.txt']);
+    await openPanel(page, 'dashboard');
+    await openPanel(page, 'automations');
+    await expect(sort).toContainText('ok: moved /drop/data.csv to /sorted/carl/data.csv');
+
+    await page.getByRole('button', { name: 'Add Action' }).click();
+    await form.getByLabel('What to do').selectOption('schedule:delete');
+    await expect(form.getByLabel('Target folder', { exact: true })).toBeHidden();
+    await form.getByLabel('In folder', { exact: true }).fill('/drop');
+    await form.getByLabel('Files not changed for (days)').fill('1');
+    await form.getByRole('button', { name: 'Preview' }).click();
+    await expect(page.locator('#automationResult')).toHaveText('Nothing would be deleted now.');
+    await form.getByLabel('Name', { exact: true }).fill('Tidy up');
+    await form.getByRole('button', { name: 'Save' }).click();
+    const tidy = tableRow(page, '#automations-table', 'Tidy up');
+    await expect(tidy).toContainText('next:');
+    await tidy.getByRole('button', { name: 'Run now' }).click();
+    await dialogs.waitFor(/"Tidy up": ok: 0 files deleted/);
+    expect(fs.existsSync(path.join(carlHome, 'drop', 'note.txt'))).toBe(true); // too new
+
+    await tidy.getByRole('button', { name: 'Edit' }).click();
+    await expect(form.getByLabel('Files not changed for (days)')).toHaveValue('1');
+    await form.getByLabel('Files not changed for (days)').fill('45');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await expect(tidy).toContainText('not changed for 45 days');
+    for (const row of [tidy, sort]) await row.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.locator('#automations-table')).toContainText('No automatic actions yet');
+  });
+});
+
 test.describe('recycle bin', () => {
   test('files deleted over SFTP can be restored, deleted forever, or emptied; it can be switched off', async () => {
     await sftpDo(async c => { await c.delete('/hooked.txt'); });

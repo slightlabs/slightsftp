@@ -23,7 +23,7 @@ export type EmailEvent = WebhookEvent | 'alert';
 export const EMAIL_EVENTS: EmailEvent[] = ['alert', 'upload', 'download', 'delete', 'login', 'login_failed', 'share'];
 
 /** Activity that needs an administrator's attention. */
-const ALERT_ACTIONS = /^(LISTENER_START_FAILED|BACKUP_SCHEDULED_FAILED|CERTIFICATE_FAILED|IP_BANNED)$/;
+const ALERT_ACTIONS = /^(LISTENER_START_FAILED|BACKUP_SCHEDULED_FAILED|CERTIFICATE_FAILED|IP_BANNED|AUTOMATION_FAILED)$/;
 
 export interface SmtpSettings {
   enabled: boolean;

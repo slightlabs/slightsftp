@@ -434,7 +434,7 @@ test('the sidebar works from the keyboard and the heading names the open panel',
 });
 
 test('every visible field in the admin screen has an accessible name', async () => {
-  for (const panel of ['dashboard', 'listeners', 'users', 'files', 'webhooks', 'storage', 'security', 'trash', 'activity']) {
+  for (const panel of ['dashboard', 'listeners', 'users', 'files', 'automations', 'webhooks', 'storage', 'security', 'trash', 'activity']) {
     await nav(panel);
     await page.waitForTimeout(150);
     const unnamed = await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input, select, textarea')]

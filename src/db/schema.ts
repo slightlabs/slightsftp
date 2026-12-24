@@ -184,6 +184,7 @@ export abstract class SchemaStore extends DbCore {
     { name: 'user groups', up: () => this.createGroupTables() },
     { name: 'account expiry and off switch, recovery codes, required two-factor sign-in', up: () => this.addAccountSecurityColumns() },
     { name: 'portal uploads that can be continued', up: () => this.addPortalUploads() },
+    { name: 'automatic actions', up: () => this.addAutomations() },
   ];
 
   /** Add a column unless the table has it. */
@@ -216,6 +217,28 @@ export abstract class SchemaStore extends DbCore {
         updatedAt INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_portal_uploads_user ON portal_uploads(username);
+    `);
+  }
+
+  protected addAutomations(): void {
+    this.db!.run(`
+      CREATE TABLE IF NOT EXISTS automations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        trigger TEXT NOT NULL,
+        action TEXT NOT NULL,
+        usernameFilter TEXT,
+        folder TEXT,
+        filePattern TEXT,
+        targetFolder TEXT,
+        onConflict TEXT NOT NULL DEFAULT 'rename',
+        olderThanDays INTEGER,
+        intervalHours INTEGER,
+        lastRunAt TEXT,
+        lastResult TEXT,
+        createdAt TEXT NOT NULL
+      );
     `);
   }
 

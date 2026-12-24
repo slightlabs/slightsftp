@@ -160,6 +160,33 @@ export interface Webhook {
   createdAt?: string;
 }
 
+/** A rule for automatic actions (automations.ts). Paths are virtual: as the user it applies to sees them. */
+export interface Automation {
+  id?: number;
+  name: string;
+  enabled: boolean;
+  /** "upload": for each file once it has been uploaded; "schedule": for old files, every few hours */
+  trigger: 'upload' | 'schedule';
+  action: 'move' | 'copy' | 'delete';
+  /** only for this user's files (null = every user's) */
+  usernameFilter?: string | null;
+  /** only for files at or below this folder */
+  folder?: string | null;
+  /** only for file names like this, e.g. "*.csv, *.txt" */
+  filePattern?: string | null;
+  /** move / copy: the folder files go to; may contain {year}, {month}, {day} and {user} */
+  targetFolder?: string | null;
+  /** when the target folder has a file of that name: give the new one another name, or replace it */
+  onConflict: 'rename' | 'replace';
+  /** schedule: only files untouched for this many days */
+  olderThanDays?: number | null;
+  /** schedule: run this often */
+  intervalHours?: number | null;
+  lastRunAt?: string | null;
+  lastResult?: string | null;
+  createdAt?: string;
+}
+
 export type StorageType = 's3' | 'azure';
 
 /** A cloud bucket / container that virtual paths can point at (cloud://<id>/<prefix>). */

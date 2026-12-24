@@ -96,6 +96,27 @@ describe('schema migrations', () => {
     expect(backups()[0]).toMatch(/^config\.db\.v3-/);
   });
 
+  test('v1.21 (version 5): the table for automatic actions is added and everything else stays', async () => {
+    const db = new DatabaseManager(file);
+    await db.init();
+    db.createUser({ username: 'kept', password: 'Keep-Pass-1', passwordEnabled: true, guiEnabled: true });
+    db.close();
+    const raw = new SqliteDatabase(file);
+    raw.run('DROP TABLE automations');
+    raw.run('PRAGMA user_version = 5');
+    raw.close();
+
+    const upgraded = new DatabaseManager(file);
+    await upgraded.init();
+    expect(upgraded.listAutomations()).toEqual([]);
+    const id = upgraded.createAutomation({ name: 'r', enabled: true, trigger: 'upload', action: 'copy', targetFolder: '/t', onConflict: 'rename' });
+    expect(upgraded.getAutomation(id)).toMatchObject({ enabled: true, folder: null, targetFolder: '/t', lastRunAt: null });
+    expect(upgraded.getUser('kept')).toBeDefined();
+    upgraded.close();
+    expect(version(file)).toBe(SCHEMA_VERSION);
+    expect(backups()[0]).toMatch(/^config\.db\.v5-/);
+  });
+
   test('only the newest upgrade copies are kept', async () => {
     for (let i = 0; i < 5; i++) {
       const name = path.join(dir, `config.db.v0-2026010${i}T000000.bak`);

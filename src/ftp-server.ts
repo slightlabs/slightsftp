@@ -1052,7 +1052,7 @@ export class CustomFileSystem extends FileSystem {
         } else {
           await from.backend.rename(from.key, to.key);
         }
-        this.logCallback('RENAME', label, true);
+        this.logCallback('RENAME', `${this.toVirtual(fromPath)} -> ${this.toVirtual(toPath)}`, true);
       })().catch((err: Error) => {
         if (err?.message !== 'A file with that name already exists') this.logCallback('RENAME_FAILED', label, false);
         throw err;
@@ -1084,7 +1084,7 @@ export class CustomFileSystem extends FileSystem {
         this.logCallback('RENAME_FAILED', label, false);
         throw err;
       }
-      this.logCallback('RENAME', label, true);
+      this.logCallback('RENAME', `${this.toVirtual(fromPath)} -> ${this.toVirtual(toPath)}`, true);
       return undefined;
     })();
   }
