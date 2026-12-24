@@ -80,6 +80,14 @@ describe('SSH algorithm profiles', () => {
     await manager.stopListener(id);
     db.setSetting('sshAlgorithms', 'modern');
   });
+
+  test.each(['modern', 'compatible'])('%s: a client that prefers group exchange, which ssh2 cannot do as a server, uses another one', async profile => {
+    db.setSetting('sshAlgorithms', profile);
+    await manager.startListener(id);
+    expect(await tryConnect(port, { kex: ['diffie-hellman-group-exchange-sha256', 'diffie-hellman-group16-sha512'] })).toBe('ok');
+    await manager.stopListener(id);
+    db.setSetting('sshAlgorithms', 'modern');
+  });
 });
 
 describe('minimum TLS version', () => {

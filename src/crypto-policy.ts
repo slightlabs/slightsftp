@@ -30,7 +30,6 @@ export const MODERN_SSH_ALGORITHMS = {
     'curve25519-sha256@libssh.org',
     'diffie-hellman-group16-sha512',
     'diffie-hellman-group18-sha512',
-    'diffie-hellman-group-exchange-sha256',
   ],
   serverHostKey: ['ssh-ed25519', 'rsa-sha2-512', 'rsa-sha2-256'],
   cipher: [
@@ -74,9 +73,15 @@ export function modernSshAlgorithms(supported = supportedBySsh2()): typeof MODER
   return out;
 }
 
-/** The `algorithms` option for ssh2.Server, or undefined for the library defaults. */
-export function sshServerAlgorithms(db: SettingsReader): typeof MODERN_SSH_ALGORITHMS | undefined {
-  return sshAlgorithmProfile(db) === 'modern' ? modernSshAlgorithms() : undefined;
+/**
+ * ssh2 offers this key exchange by default, but cannot do it as a server: a client
+ * that prefers it would be disconnected, although both sides have others in common.
+ */
+const NOT_FOR_SERVERS = ['diffie-hellman-group-exchange-sha256'];
+
+/** The `algorithms` option for ssh2.Server; "compatible" is the library defaults. */
+export function sshServerAlgorithms(db: SettingsReader): typeof MODERN_SSH_ALGORITHMS | { kex: { remove: string[] } } {
+  return sshAlgorithmProfile(db) === 'modern' ? modernSshAlgorithms() : { kex: { remove: NOT_FOR_SERVERS } };
 }
 
 export function tlsMinVersion(db: SettingsReader): TlsMinVersion {

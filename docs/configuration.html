@@ -129,8 +129,8 @@
                     <h3>Protocol security</h3>
                     <ul>
                         <li><strong>SSH / SFTP algorithms</strong> (<em>Security → Protocol Security</em>, setting <code>sshAlgorithms</code>):
-                            <em>modern</em> (default) offers no SHA-1 — key exchange curve25519 / DH group 16, 18 / group exchange
-                            with SHA-256, ciphers ChaCha20-Poly1305, AES-GCM, AES-CTR, MACs HMAC-SHA2 (encrypt-then-MAC first),
+                            <em>modern</em> (default) offers no SHA-1 — key exchange curve25519 / DH group 16, 18,
+                            ciphers ChaCha20-Poly1305, AES-GCM, AES-CTR, MACs HMAC-SHA2 (encrypt-then-MAC first),
                             host key signatures Ed25519 / rsa-sha2-512 / rsa-sha2-256. Clients that can only use <code>ssh-rsa</code>
                             (SHA-1) signatures are disconnected. <em>compatible</em> adds SHA-1 and NIST curves for old clients</li>
                         <li><strong>Minimum TLS version</strong> for HTTPS and FTPS (<code>tlsMinVersion</code>): TLS 1.2 (default) or 1.3</li>
