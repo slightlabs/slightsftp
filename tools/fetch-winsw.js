@@ -20,6 +20,9 @@ const SHA256 = '362b15af2f8914e56f79b47f464b3ed3b51e11c7aba13a3d33cb536e7e0cdb69
 const DOWNLOAD_URL = `https://github.com/winsw/winsw/releases/download/${VERSION}/${ASSET}`;
 const DEST_DIR = path.join(__dirname, '..', 'resources', 'winsw');
 const DEST = path.join(DEST_DIR, 'WinSW.exe');
+// Its licences go with it into the installer. Check them again when changing VERSION.
+const LICENSES = path.join(__dirname, '..', 'packaging', 'winsw', 'LICENSES.txt');
+const copyLicenses = () => fs.copyFileSync(LICENSES, path.join(DEST_DIR, 'LICENSES.txt'));
 
 const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex');
 
@@ -42,6 +45,7 @@ function get(url, redirects = 5) {
 
 async function main() {
   if (fs.existsSync(DEST) && sha256(fs.readFileSync(DEST)) === SHA256) {
+    copyLicenses();
     console.log(`WinSW ${VERSION} already present: ${path.relative(process.cwd(), DEST)}`);
     return;
   }
@@ -50,6 +54,7 @@ async function main() {
   if (digest !== SHA256) throw new Error(`WinSW download does not match the pinned SHA-256 (got ${digest})`);
   fs.mkdirSync(DEST_DIR, { recursive: true });
   fs.writeFileSync(DEST, body);
+  copyLicenses();
   fs.writeFileSync(path.join(DEST_DIR, 'VERSION.txt'), `WinSW ${VERSION} (${ASSET})\nsha256 ${SHA256}\n${DOWNLOAD_URL}\nMIT License — https://github.com/winsw/winsw/blob/master/LICENSE.txt\n`);
   console.log(`Downloaded WinSW ${VERSION} to ${path.relative(process.cwd(), DEST)}`);
 }

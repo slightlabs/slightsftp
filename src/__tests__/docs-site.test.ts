@@ -77,6 +77,12 @@ describe('website (docs/)', () => {
     expect(fs.existsSync(path.join(DOCS, image.replace(`${SITE}/`, '')))).toBe(true);
   });
 
+  test('pages about other products say we are not affiliated, and copyright years match LICENSE', () => {
+    for (const p of ['compare.html', 'guides/filezilla-server-alternative.html']) expect(read(p)).toContain('not affiliated with');
+    const [, from, to] = /Copyright \(c\) (\d{4})-(\d{4})/.exec(fs.readFileSync(path.join(DOCS, '..', 'LICENSE'), 'utf8'))!;
+    for (const p of pages) expect(read(p)).toContain(`&copy; ${from}–${to} SLightSFTP`);
+  });
+
   test('every page loads the same stylesheet version', () => {
     const versions = new Set(pages.map(p => /href="(?:\.\.\/)*css\/styles\.css(\?v=[^"]*)?"/.exec(read(p))?.[1]));
     expect([...versions]).toHaveLength(1);
