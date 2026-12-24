@@ -117,6 +117,21 @@ The main homebrew-cask repository asks for a notarized app and some popularity f
 - The Docker image `ghcr.io/<owner>/slightsftp` (amd64 and arm64), signed with Sigstore cosign (keyless) and
   carrying SBOM and SLSA provenance attestations
 
+### Mac build machines, and the check at the end
+
+Both Mac installers are built on `macos-latest` (Apple Silicon). When GitHub has no such machine it cancels the job
+after about 15 minutes; the job *build (macOS, on Intel)* then builds the same installers on an Intel machine. If there
+is none either, the "Auto release" workflow runs the cancelled jobs again, up to five times. The run then shows a
+cancelled job although the release is complete. (To stop a release build that is under way, cancel the run while the
+installers are being built, and cancel it again if the Intel job starts.)
+
+The last job, *Check what was published*, downloads the release as a user would: every installer, the Docker image
+without signing in, and the Homebrew cask with its checksums. To check a release by hand:
+
+```bash
+node tools/check-published.js 1.21.1
+```
+
 ### Verifying a download
 
 ```bash

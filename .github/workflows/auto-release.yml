@@ -24,7 +24,7 @@ jobs:
     # forks run schedules too; and a release is only ever made from master
     if: github.repository == 'slightlabs/slightsftp' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240 # Mac machines can be short for hours
     permissions:
       contents: write # push the release commit and tag
       actions: write  # start the release workflow
@@ -85,4 +85,18 @@ jobs:
           done
           [ -n "$run" ] || { echo "::error::The release build of v$VERSION did not start"; exit 1; }
           echo "Release build: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
-          gh run watch "$run" --exit-status --interval 30 > /dev/null
+          # A Mac job GitHub had no machine for counts as cancelled, also when the other one
+          # built the installers: look at the jobs, not at the run as a whole
+          for try in 1 2 3 4 5; do
+            gh run watch "$run" --interval 30 > /dev/null || true
+            jobs="$(gh run view "$run" --json jobs --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name): \(.conclusion)"')"
+            checked="$(gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "Check what was published") | .conclusion')"
+            other="$(grep -vE '^build \(macOS.*: cancelled$' <<< "$jobs" || true)"
+            if [ -n "$other" ]; then echo "::error::The release of v$VERSION failed: $other"; exit 1; fi
+            if [ "$checked" = success ]; then exit 0; fi
+            echo "::warning::GitHub had no Mac machine for v$VERSION (try $try)"
+            gh run rerun "$run" --failed
+            sleep 60
+          done
+          echo "::error::No Mac machine for v$VERSION: run the failed jobs of the release build again later"
+          exit 1

@@ -56,14 +56,11 @@ jobs:
     needs: test
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
       fail-fast: false
-      max-parallel: 3
-    
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    
-    steps:
+    steps: &installer-steps
       - name: Checkout code
         uses: actions/checkout@v7
 
@@ -95,7 +92,7 @@ jobs:
       # Windows: Azure Trusted Signing when its secrets are set, else a .pfx certificate
       # (WIN_CSC_LINK), else unsigned.
       - name: Build Windows Installer
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
         env:
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
@@ -125,16 +122,16 @@ jobs:
           fi
 
       - name: Check the Windows package ships the service wrapper
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
         shell: bash
         run: test -s release/win-unpacked/resources/resources/winsw/WinSW.exe
 
       - name: Build Linux Installers
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: npm run dist:linux -- --publish never
 
       - name: Build macOS Installer (signed and notarized when certificates are configured)
-        if: matrix.os == 'macos-latest'
+        if: runner.os == 'macOS'
         env:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
@@ -156,7 +153,7 @@ jobs:
         run: node tools/check-packaged-native.js
 
       - name: Upload macOS artifacts
-        if: matrix.os == 'macos-latest'
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@v7
         with:
           name: mac-installer
@@ -164,7 +161,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Windows artifacts
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:
           name: windows-installer
@@ -172,7 +169,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Linux artifacts
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
         with:
           name: linux-installers
@@ -180,6 +177,25 @@ jobs:
             release/*.AppImage
             release/*.deb
           if-no-files-found: error
+
+  # Both Mac installers (Intel and Apple Silicon) come from one machine of either kind.
+  build-mac:
+    name: build (macOS)
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps: *installer-steps
+
+  # GitHub cancels a job for which it has no machine within about 15 minutes, which
+  # happens with macos-latest (Apple Silicon). The Intel machines are a separate pool.
+  # Only then: a build that fails is a problem to look at, not to build around.
+  build-mac-intel:
+    name: build (macOS, on Intel)
+    needs: build-mac
+    if: always() && needs.build-mac.result == 'cancelled'
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps: *installer-steps
 
   # One image per processor type, each built on a machine of that type (ssh2's native
   # crypto is compiled in the image; emulated ARM builds are slow and unreliable)...
@@ -301,10 +317,14 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
+  # always(): one of the two Mac jobs is skipped or cancelled, and GitHub would skip
+  # everything after it. The same goes for the jobs that follow this one.
   release:
-    needs: build
+    needs: [build, build-mac, build-mac-intel]
     runs-on: ubuntu-latest
-    if: success() && startsWith(github.ref, 'refs/tags/')
+    if: >-
+      always() && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success'
+      && (needs.build-mac.result == 'success' || needs.build-mac-intel.result == 'success')
 
     steps:
       - name: Checkout code (for the SBOM)
@@ -427,7 +447,7 @@ jobs:
     name: Submit to winget
     needs: release
     runs-on: windows-latest
-    if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
+    if: always() && needs.release.result == 'success' && !contains(github.ref_name, '-')
     steps:
       - name: Update the winget manifest and open a pull request
         shell: pwsh
@@ -451,7 +471,7 @@ jobs:
     name: Update the Homebrew tap
     needs: release
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
+    if: always() && needs.release.result == 'success' && !contains(github.ref_name, '-')
     steps:
       - uses: actions/checkout@v7
       - name: Write the cask and push it to the tap
@@ -483,7 +503,7 @@ jobs:
     name: Rebuild the website
     needs: release
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
+    if: always() && needs.release.result == 'success' && !contains(github.ref_name, '-')
     permissions:
       pages: write
     steps:
@@ -491,3 +511,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
+
+  # What a user gets: the installers, the Docker image without signing in, and the
+  # Homebrew tap. An image nobody could download and a tap left behind went unseen before.
+  published:
+    name: Check what was published
+    needs: [release, docker, homebrew]
+    runs-on: ubuntu-latest
+    if: always() && needs.release.result == 'success' && !contains(github.ref_name, '-')
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Download as a user would
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/check-published.js "${GITHUB_REF_NAME#v}"
