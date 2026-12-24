@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The release build could not write the list of included software, so v1.22.1 was never published. This version contains its
+  changes.
+
 ## v1.22.1 — 2026-12-24
 
 ### Changed
