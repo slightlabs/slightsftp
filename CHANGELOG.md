@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.21.4 — 2026-12-24
 
 ### Changed
 - The Windows installer includes the licences of the service wrapper WinSW and the libraries built into it.
