@@ -124,7 +124,7 @@ jobs:
       - name: Check the Windows package ships the service wrapper
         if: runner.os == 'Windows'
         shell: bash
-        run: test -s release/win-unpacked/resources/resources/winsw/WinSW.exe
+        run: test -s release/win-unpacked/resources/resources/winsw/WinSW.exe && test -s release/win-unpacked/resources/resources/winsw/LICENSES.txt
 
       - name: Build Linux Installers
         if: runner.os == 'Linux'
