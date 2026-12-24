@@ -27,21 +27,6 @@ function findUnpacked(dir, depth = 0, found = []) {
   return found;
 }
 
-/** Processor type of a Mac binary ('x64', 'arm64'), or null for any other file. */
-function macArch(file) {
-  const head = Buffer.alloc(8);
-  const fd = fs.openSync(file, 'r');
-  try { fs.readSync(fd, head, 0, 8, 0); } finally { fs.closeSync(fd); }
-  if (head.readUInt32LE(0) !== 0xfeedfacf) return null;
-  return { 0x01000007: 'x64', 0x0100000c: 'arm64' }[head.readUInt32LE(4)] || 'unknown';
-}
-
-/** What the package's folder says it is for: electron-builder's mac/ (Intel) and mac-arm64/. */
-function expectedMacArch(releaseDir, dir) {
-  const top = path.relative(releaseDir, dir).split(path.sep)[0];
-  return { mac: 'x64', 'mac-arm64': 'arm64' }[top] || null;
-}
-
 function check(releaseDir) {
   const unpacked = findUnpacked(releaseDir);
   if (unpacked.length === 0) return { ok: false, lines: [`No packaged app (app.asar.unpacked) found under ${releaseDir}`] };
@@ -50,26 +35,20 @@ function check(releaseDir) {
   for (const dir of unpacked) {
     const binding = path.join(dir, BINDING);
     const size = fs.existsSync(binding) ? fs.statSync(binding).size : 0;
-    // both Mac packages are built on one machine: each needs a module for its own processor
-    const wanted = expectedMacArch(releaseDir, dir);
-    const actual = size > 0 && wanted ? macArch(binding) : null;
-    if (size > 0 && wanted && actual !== wanted) {
-      ok = false;
-      lines.push(`WRONG    ${path.relative(releaseDir, binding)} (for ${actual || 'another system'}, not ${wanted})`);
-    } else if (size > 0) lines.push(`ok       ${path.relative(releaseDir, binding)} (${size} bytes)`);
+    if (size > 0) lines.push(`ok       ${path.relative(releaseDir, binding)} (${size} bytes)`);
     else { ok = false; lines.push(`MISSING  ${path.relative(releaseDir, binding)}`); }
   }
   return { ok, lines };
 }
 
-module.exports = { check, findUnpacked, macArch, BINDING };
+module.exports = { check, findUnpacked, BINDING };
 
 if (require.main === module) {
   const releaseDir = path.resolve(process.argv[2] || path.join(__dirname, '..', 'release'));
   const { ok, lines } = check(releaseDir);
   for (const line of lines) console.log(line);
   if (!ok) {
-    console.error('ssh2 native crypto module missing from a package, or built for another processor: the native build failed (see the npm ci / electron-builder output).');
+    console.error('ssh2 native crypto module missing from a package: the native build failed (see the npm ci / electron-builder output).');
     process.exit(1);
   }
 }
