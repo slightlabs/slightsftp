@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.21.1 — 2026-12-24
 
 ### Fixed
 - SFTP: clients that prefer the key exchange `diffie-hellman-group-exchange-sha256` could not connect, because the
