@@ -117,8 +117,8 @@ const wholeNumber = (value: unknown, min: number, max: number, message: string):
 
 /** Check a new rule, or changes to an existing one; returns the whole rule or throws an Error for the user. */
 export function validateAutomation(input: AutomationInput, existing?: Automation): Automation {
-  const raw: Record<string, unknown> = { enabled: true, onConflict: 'rename', intervalHours: 24, ...existing };
-  for (const [key, value] of Object.entries(input)) if (value !== undefined) raw[key] = value;
+  const given = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+  const raw: Record<string, unknown> = { enabled: true, onConflict: 'rename', intervalHours: 24, ...existing, ...given };
 
   const name = typeof raw.name === 'string' ? raw.name.trim() : '';
   if (!name) throw new Error('A name is required');
