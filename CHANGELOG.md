@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.21.3 — 2026-12-24
 
 ### Fixed
 - SFTP: on about 1 in 256 new servers the listener could not start ("Malformed OpenSSH private key"), because the SSH
