@@ -40,6 +40,7 @@ playwright-report/
 server.crt
 server.key
 ssh_host_rsa_key
+ssh_host_ed25519_key*
 secret.key
 recycle-bin/
 

@@ -149,18 +149,43 @@ export function loadOrCreateHostKey(dir: string = certificateDir): Buffer {
   return key;
 }
 
+/**
+ * A new Ed25519 key in OpenSSH format. ssh2 1.x drops a leading zero byte of the
+ * public key, so about one key in 256 cannot be read back: try again then.
+ */
+function newEd25519Key(): string {
+  const { utils } = require('ssh2') as { utils: { generateKeyPairSync(type: 'ed25519'): { private: string }; parseKey(key: string): unknown } };
+  for (let tries = 0; tries < 20; tries++) {
+    const key = utils.generateKeyPairSync('ed25519').private;
+    if (!(utils.parseKey(key) instanceof Error)) return key;
+  }
+  throw new Error('Could not create an Ed25519 host key');
+}
+
+/** Whether this is a key as ssh2 1.x got it wrong (see newEd25519Key). No client can ever have connected with it. */
+function isBrokenEd25519Key(key: Buffer): boolean {
+  const parsed: unknown = require('ssh2').utils.parseKey(key);
+  return parsed instanceof Error && /Malformed OpenSSH private key/.test(parsed.message);
+}
+
 /** The Ed25519 host key, created on first use. */
 function loadOrCreateEd25519Key(dir: string): Buffer {
   const file = path.join(dir, SSH_ED25519_KEY_FILE);
   const cachedKey = hostKeyCache.get(file);
   if (cachedKey) return cachedKey;
-  let key: Buffer;
+  let key: Buffer | null = null;
   try {
     key = fs.readFileSync(file);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    const { utils } = require('ssh2') as { utils: { generateKeyPairSync(type: 'ed25519'): { private: string } } };
-    key = Buffer.from(utils.generateKeyPairSync('ed25519').private);
+  }
+  if (key && isBrokenEd25519Key(key)) {
+    fs.renameSync(file, `${file}.broken`);
+    logger.warn(`The SFTP host key ${file} cannot be read; it was renamed to ${SSH_ED25519_KEY_FILE}.broken and a new one is created`);
+    key = null;
+  }
+  if (!key) {
+    key = Buffer.from(newEd25519Key());
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(file, key, { mode: 0o600 });
     logger.info(`Generated SFTP host key ${file}`);

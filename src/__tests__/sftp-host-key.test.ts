@@ -149,3 +149,58 @@ describe('Ed25519 host key', () => {
     expect(sshHostKeyInfo(db, dir)).toEqual([before[1]]);
   });
 });
+
+describe('Ed25519 host keys that ssh2 1.x writes wrongly (about 1 in 256)', () => {
+  const { utils } = require('ssh2');
+  const both = { getSetting: (key: string) => key === 'sshHostKeys' ? 'both' : undefined };
+  const str = (b: Buffer | string) => { const v = Buffer.from(b as string); const n = Buffer.alloc(4); n.writeUInt32BE(v.length); return Buffer.concat([n, v]); };
+  /** An OpenSSH private key file; a public key of 31 bytes is what ssh2 1.x wrote when the first byte was zero. */
+  const keyFile = (publicBytes: number) => {
+    const pub = crypto.randomBytes(publicBytes);
+    const type = str('ssh-ed25519');
+    let secret = Buffer.concat([Buffer.alloc(8, 1), type, str(pub), str(Buffer.concat([crypto.randomBytes(32), pub])), str('')]);
+    for (let i = 1; secret.length % 8; i++) secret = Buffer.concat([secret, Buffer.from([i])]);
+    const one = Buffer.from([0, 0, 0, 1]);
+    const body = Buffer.concat([Buffer.from('openssh-key-v1\0'), str('none'), str('none'), str(''), one, str(Buffer.concat([type, str(pub)])), str(secret)]);
+    const label = ['OPENSSH', 'PRIVATE', 'KEY'].join(' ');
+    return `-----BEGIN ${label}-----\n${body.toString('base64').replace(/(.{70})/g, '$1\n')}\n-----END ${label}-----\n`;
+  };
+  let dir: string;
+  beforeEach(() => { dir = makeTempDir('hostkey-ed'); });
+  afterEach(() => { jest.restoreAllMocks(); removeDir(dir); });
+
+  test('the broken form is the one ssh2 refuses', () => {
+    expect(utils.parseKey(keyFile(32))).not.toBeInstanceOf(Error);
+    expect(String(utils.parseKey(keyFile(31)))).toMatch(/Malformed OpenSSH private key/);
+  });
+
+  test('a new server never stores one', () => {
+    const real = utils.generateKeyPairSync;
+    const generate = jest.spyOn(utils, 'generateKeyPairSync')
+      .mockReturnValueOnce({ private: keyFile(31) }).mockReturnValueOnce({ private: keyFile(31) }).mockImplementation(real);
+    expect(sshHostKeyInfo(both, dir).map(k => k.type)).toEqual(['ssh-ed25519', 'ssh-rsa']);
+    expect(generate.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(utils.parseKey(fs.readFileSync(path.join(dir, SSH_ED25519_KEY_FILE)))).not.toBeInstanceOf(Error);
+  });
+
+  test('one that is already stored is set aside and replaced, and the RSA key stays', () => {
+    loadOrCreateHostKey(dir);
+    const file = path.join(dir, SSH_ED25519_KEY_FILE);
+    const rsa = fs.readFileSync(path.join(dir, SSH_HOST_KEY_FILE), 'utf8');
+    const broken = keyFile(31);
+    setCertificateDir(dir); // drop the cached keys, as a restart does
+    fs.writeFileSync(file, broken);
+    expect(sshHostKeyInfo(both, dir).map(k => k.type)).toEqual(['ssh-ed25519', 'ssh-rsa']);
+    expect(fs.readFileSync(`${file}.broken`, 'utf8')).toBe(broken);
+    expect(utils.parseKey(fs.readFileSync(file))).not.toBeInstanceOf(Error);
+    expect(fs.readFileSync(path.join(dir, SSH_HOST_KEY_FILE), 'utf8')).toBe(rsa);
+  });
+
+  test('a good key is left alone', () => {
+    const good = keyFile(32);
+    fs.writeFileSync(path.join(dir, SSH_ED25519_KEY_FILE), good);
+    sshHostKeyInfo(both, dir);
+    expect(fs.readFileSync(path.join(dir, SSH_ED25519_KEY_FILE), 'utf8')).toBe(good);
+    expect(fs.existsSync(path.join(dir, `${SSH_ED25519_KEY_FILE}.broken`))).toBe(false);
+  });
+});
