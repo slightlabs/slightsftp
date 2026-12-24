@@ -259,7 +259,9 @@ export function registerShareRoutes(app: express.Application, db: DatabaseManage
     const guard = getLoginGuard(db);
     const ip = req.ip;
     if (guard.isBanned(ip)) throw new ShareError(429, TOO_MANY_ATTEMPTS);
-    if (!(await verifyPasswordHashAsync(ctx.share.passwordHash, String(req.body?.password || ''))).valid) {
+    const { valid } = await verifyPasswordHashAsync(ctx.share.passwordHash, String(req.body?.password || ''));
+    if (guard.isBanned(ip)) throw new ShareError(429, TOO_MANY_ATTEMPTS); // meanwhile, by a burst of guesses
+    if (!valid) {
       options.logActivity(ctx.share.owner, 'SHARE_UNLOCK_FAILED', ctx.share.virtualPath, false);
       guard.recordFailure(ip, 'share link');
       throw new ShareError(401, 'Wrong password');

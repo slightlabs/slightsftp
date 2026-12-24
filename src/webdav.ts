@@ -235,10 +235,11 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
     const password = colon >= 0 ? decoded.slice(colon + 1) : '';
     const ip = req.ip;
     const guard = getLoginGuard(db);
-    if (guard.isBanned(ip)) {
+    const refuseBanned = () => {
       res.status(429).type('text/plain').send('Too many failed attempts. Try again later.');
       return null;
-    }
+    };
+    if (guard.isBanned(ip)) return refuseBanned();
     const key = crypto.createHash('sha256').update(`${username}\0${password}`).digest('hex');
     const user = username ? db.getUser(username) : undefined;
     const usable = (u: User | undefined): u is User => !!u && !!u.portalEnabled && !!u.passwordEnabled && maySignIn(u, ip);
@@ -252,7 +253,9 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
     // refusals before the password check take as long as a wrong password, so
     // response times do not tell which accounts exist
     if (!password || !usable(user)) await verifyPasswordHashAsync(timingDummyHash(), password || 'x');
-    if (!usable(user) || !password || !(await verifyUserPassword(db, user, password, true))) {
+    const passwordOk = usable(user) && !!password && await verifyUserPassword(db, user, password, true);
+    if (guard.isBanned(ip)) return refuseBanned(); // meanwhile, by a burst of guesses
+    if (!usable(user) || !passwordOk) {
       options.logActivity(username || 'unknown', 'WEBDAV_LOGIN_FAILED', '/', false);
       guard.recordFailure(ip, 'WebDAV', username);
       return challenge('Invalid username or password');
@@ -580,7 +583,7 @@ export function createWebdavHandler(db: DatabaseManager, options: WebdavOptions)
         need(t, 'canWrite');
       }
     }
-    const ifHeader = /<(opaquelocktoken:[^>]+)>/.exec(String(req.headers.if || ''));
+    const ifHeader = /<(opaquelocktoken:[^<>]+)>/.exec(String(req.headers.if || ''));
     const token = ifHeader ? ifHeader[1] : `opaquelocktoken:${crypto.randomUUID()}`;
     const timeout = 'Second-3600';
     res.setHeader('Lock-Token', `<${token}>`);

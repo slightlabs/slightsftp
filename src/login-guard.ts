@@ -100,7 +100,11 @@ export class LoginGuard {
     return ipInList(ip, parseCidrList(this.settings().allowlist).blockList);
   }
 
-  /** Is this address currently banned? */
+  /**
+   * Is this address currently banned? Ask before checking a password, to save the
+   * work, and again once it is checked, before using the result: guesses sent all at
+   * once are all being checked by the time the first ones have failed.
+   */
   isBanned(ip: string | undefined | null): boolean {
     const value = normalizeIp(ip);
     if (!value || !this.settings().enabled || this.allowlisted(value)) return false;

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- Brute-force protection: password guesses sent all at once could get past the limit of failed attempts, because the
+  ban was only checked before each password was. This concerned every way of signing in (SFTP, FTP, web GUI, file
+  portal, WebDAV) and share link passwords. Guesses still being checked when the address is banned are now refused.
+- Log files: a line break in a name sent by a client could look like another log entry. Such characters are now shown
+  as `\n`.
+
+### Changed
+- Updated Electron and other packages.
+- Releases no longer wait for a certain kind of Mac build machine, and each one is checked after it is published:
+  the installers, the Docker image and Homebrew.
+
 ## v1.21.1 — 2026-12-24
 
 ### Fixed

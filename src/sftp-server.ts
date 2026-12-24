@@ -189,11 +189,20 @@ export class SFTPServer extends EventEmitter {
             client.end();
           }
         };
+        // Banned while the password was checked, by a burst of guesses on other
+        // connections: whatever the result
+        const bannedMeanwhile = (ctx: ssh2.AuthContext) => {
+          if (!guard.isBanned(ipAddress)) return false;
+          ctx.reject();
+          client.end();
+          return true;
+        };
         // A refusal before the password is checked (unknown user, wrong listener, address
         // not allowed) waits as long as a wrong password would, so response times do
         // not tell which accounts exist
         const refuse = (ctx: ssh2.AuthContext) => {
           const done = () => {
+            if (bannedMeanwhile(ctx)) return;
             countFailure(ctx);
             ctx.reject();
             hangUpIfDone();
@@ -230,6 +239,7 @@ export class SFTPServer extends EventEmitter {
 
           if (ctx.method === 'password' && user.passwordEnabled) {
             const finish = (ok: boolean) => {
+              if (bannedMeanwhile(ctx)) return;
               if (ok) {
                 // Track active session
                 this.activeSessions.set(sessionId, {

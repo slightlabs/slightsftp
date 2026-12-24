@@ -114,7 +114,7 @@ function startServer(): void {
     
       logger.info('🎯 Server is ready!');
       logger.info(`🌐 Access the Web GUI at: ${webServer.getUrl()}`);
-      logger.info('⏹️  Press Ctrl+C to stop the server\n');
+      logger.info('⏹️  Press Ctrl+C to stop the server');
     
       // Graceful shutdown (docker stop, systemd, Ctrl+C): stop taking new work,
       // let transfers in progress finish within the grace period, then close

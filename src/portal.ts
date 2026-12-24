@@ -161,7 +161,9 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     const mayTry = !!user && !!user.portalEnabled && !!user.passwordEnabled && userIpAllowed(user, ip) && typeof password === 'string';
     // unknown accounts, and those without portal access, take as long to reject as a wrong password
     if (!mayTry) await verifyPasswordHashAsync(timingDummyHash(), String(password || 'x'));
-    if (!mayTry || !(await verifyUserPassword(db, user, password))) {
+    const passwordOk = mayTry && await verifyUserPassword(db, user, password);
+    if (guard.isBanned(ip)) throw new HttpError(429, TOO_MANY_ATTEMPTS); // meanwhile, by a burst of guesses
+    if (!mayTry || !passwordOk) {
       options.logActivity(String(username || 'unknown'), 'PORTAL_LOGIN_FAILED', '/', false);
       guard.recordFailure(ip, 'file portal', String(username || ''));
       throw new HttpError(401, 'Invalid username or password');
@@ -226,7 +228,9 @@ export function registerPortalRoutes(app: express.Application, db: DatabaseManag
     // guessing the current password with a stolen session counts like a failed sign-in
     const guard = getLoginGuard(db);
     if (guard.isBanned(req.ip)) throw new HttpError(429, TOO_MANY_ATTEMPTS);
-    if (!session.mustChangePassword && !(await db.checkPasswordAsync(user.username, String(currentPassword || '')))) {
+    const passwordOk = session.mustChangePassword || await db.checkPasswordAsync(user.username, String(currentPassword || ''));
+    if (guard.isBanned(req.ip)) throw new HttpError(429, TOO_MANY_ATTEMPTS);
+    if (!passwordOk) {
       guard.recordFailure(req.ip, 'password change', user.username);
       throw new HttpError(401, 'Current password is incorrect');
     }

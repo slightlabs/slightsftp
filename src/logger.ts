@@ -53,13 +53,21 @@ const withRequestId = winston.format(info => {
   return info;
 });
 
+/**
+ * One entry, one line: names and paths come from clients, and one with a line break
+ * in it must not look like another entry (nor may it send codes to a terminal).
+ */
+const visible = (text: string) => text.replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/g,
+  c => (c === '\n' ? '\\n' : c === '\r' ? '\\r' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
+
 /** "msg", meta... → message plus a JSON tail; errors with their stack. */
 function textLine(info: winston.Logform.TransformableInfo, upper: boolean): string {
   const { timestamp, level, message, stack, ...meta } = info as winston.Logform.TransformableInfo & { timestamp?: unknown; stack?: unknown };
-  let line = `${timestamp} [${upper ? String(level).toUpperCase() : level}]: ${message}`;
+  let line = `${timestamp} [${upper ? String(level).toUpperCase() : level}]: ${visible(String(message))}`;
   // winston keeps splat arguments under a symbol; plain meta keys are enumerable
   if (Object.keys(meta).length > 0) line += ` ${JSON.stringify(meta)}`;
-  if (stack) line += `\n${stack}`;
+  // indented, so that no line of it can pass for an entry
+  if (stack) line += `\n${String(stack).split(/\r\n|[\n\r]/).map(l => `  ${visible(l)}`).join('\n')}`;
   return line;
 }
 

@@ -566,9 +566,16 @@ export class WebServer {
         const user = this.db.getUser(username);
         logger.info('User found:', { username, exists: !!user, guiEnabled: user?.guiEnabled });
         
+        // an unknown account takes the same work as a wrong password, so response times
+        // don't reveal which accounts exist
+        if (!user) await verifyPasswordHashAsync(timingDummyHash(), String(password || 'x'));
+        const passwordOk = !!user && !!password && await verifyUserPassword(this.db, user, password);
+        if (guard.isBanned(ip)) { // meanwhile, by a burst of guesses
+          res.status(429).json({ error: TOO_MANY_ATTEMPTS });
+          return;
+        }
+
         if (!user) {
-          // same work as a wrong password, so response times don't reveal which accounts exist
-          await verifyPasswordHashAsync(timingDummyHash(), String(password || 'x'));
           this.logActivity(String(username), 'WEB_LOGIN_FAILED', 'User not found', false);
           guard.recordFailure(ip, 'Web GUI', username);
           res.status(401).json({ error: 'Invalid credentials' });
@@ -577,7 +584,7 @@ export class WebServer {
 
         // Password first: whether an account exists or has GUI access is only
         // revealed to someone who knows its password
-        if (!password || !(await verifyUserPassword(this.db, user, password))) {
+        if (!passwordOk) {
           this.logActivity(username, 'WEB_LOGIN_FAILED', 'Invalid credentials', false);
           guard.recordFailure(ip, 'Web GUI', username);
           res.status(401).json({ error: 'Invalid credentials' });
@@ -684,7 +691,12 @@ export class WebServer {
         res.status(429).json({ error: TOO_MANY_ATTEMPTS });
         return;
       }
-      if (!session.mustChangePassword && !(await this.db.checkPasswordAsync(session.username, String(currentPassword || '')))) {
+      const passwordOk = session.mustChangePassword || await this.db.checkPasswordAsync(session.username, String(currentPassword || ''));
+      if (guard.isBanned(req.ip)) {
+        res.status(429).json({ error: TOO_MANY_ATTEMPTS });
+        return;
+      }
+      if (!passwordOk) {
         guard.recordFailure(req.ip, 'password change', session.username);
         res.status(401).json({ error: 'Current password is incorrect' });
         return;

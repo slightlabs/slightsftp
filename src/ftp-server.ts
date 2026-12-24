@@ -197,9 +197,16 @@ export class FTPServer extends EventEmitter {
         // Refusals before the password check take as long as a wrong password, so
         // response times do not tell which accounts exist
         const slowly = () => verifyPasswordHashAsync(timingDummyHash(), String(password || 'x')).catch(() => undefined);
+        // banned while the password was checked, by a burst of guesses: whatever the result
+        const bannedMeanwhile = () => {
+          if (!guard.isBanned(ipAddress)) return false;
+          reject(new Error(TOO_MANY_ATTEMPTS));
+          return true;
+        };
         const user = this.db.getUser(username);
         if (!user) {
           await slowly();
+          if (bannedMeanwhile()) return;
           this.logActivity(`LOGIN_FAILED (User not found) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);
           return reject(new Error('Invalid credentials'));
@@ -208,6 +215,7 @@ export class FTPServer extends EventEmitter {
         const userListeners = this.db.getEffectiveUserListeners(user.id!);
         if (!userListeners.includes(this.listener.id!)) {
           await slowly();
+          if (bannedMeanwhile()) return;
           this.logActivity(`LOGIN_FAILED (Not authorized for this listener) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);
           return reject(new Error('Invalid credentials'));
@@ -215,6 +223,7 @@ export class FTPServer extends EventEmitter {
 
         if (!maySignIn(user, ipAddress)) {
           await slowly();
+          if (bannedMeanwhile()) return;
           this.logActivity(`LOGIN_FAILED (${signInRefusal(user)}) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);
           return reject(new Error('Invalid credentials'));
@@ -222,6 +231,7 @@ export class FTPServer extends EventEmitter {
 
         // Verify password
         const passwordOk = user.passwordEnabled ? await verifyUserPassword(this.db, user, password, true) : (await slowly(), false);
+        if (bannedMeanwhile()) return;
         if (!passwordOk) {
           this.logActivity(`LOGIN_FAILED (Invalid password) [${ipAddress}:${remotePort}]`, username, '/', false);
           guard.recordFailure(ipAddress, 'FTP', username);

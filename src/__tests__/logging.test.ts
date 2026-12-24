@@ -55,6 +55,19 @@ describe('logger output', () => {
     expect(out.stdout).not.toMatch(/\u001b\[/);
   });
 
+  test('a line break in a name cannot forge a log entry, nor a control code reach the terminal', () => {
+    const out = runLogger({}, `
+      const logger = require(${JSON.stringify(tmp)}).default;
+      const name = 'eve\\r\\n2026-01-01 00:00:00 [info]: Login successful for user: admin\\u001b[2J';
+      logger.info('FTP login attempt: ' + name);
+      logger.error('it broke', new Error(name));
+    `);
+    expect(out.stdout).toContain('FTP login attempt: eve\\r\\n2026-01-01');
+    expect(out.stdout).not.toContain('\u001b');
+    expect(out.stdout.split('\n').filter(l => /^2026-01-01/.test(l))).toEqual([]);
+    expect(out.stdout).toMatch(/\n {6}at /); // stacks stay readable, one frame per line
+  });
+
   test('an uncaught exception is not turned into an immediate exit by the logger', () => {
     // with winston's exception handlers this process would exit with code 1 before the timer fires
     const out = runLogger({}, `
