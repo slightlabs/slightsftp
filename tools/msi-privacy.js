@@ -15,7 +15,7 @@ const NOTICE = [
     + "normal use. GitHub sees this computer's IP address and SLightSFTP's version.",
   'To turn this off, set the system environment variable SLIGHTSFTP_NO_UPDATE_CHECK to 1 before you start SLightSFTP.',
   'SLightSFTP connects to other systems only when you set that up, for example cloud storage or email.',
-  'Privacy details: https://slightsftp.download/code-signing.html#privacy',
+  'Privacy policy: https://slightsftp.download/privacy.html',
 ];
 
 const text = (id, y, height, value, extra = '') =>

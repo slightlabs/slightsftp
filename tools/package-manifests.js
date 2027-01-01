@@ -39,7 +39,9 @@ function need(sums, file) {
 /** A YAML string in double quotes (JSON strings are valid YAML). */
 const q = text => JSON.stringify(text);
 
-const yaml = (schema, fields) => `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${schema}.1.6.0.schema.json\n${fields}\nManifestVersion: 1.6.0\n`;
+// winget-pkgs refuses old schema versions (1.12 was the minimum in January 2027)
+const SCHEMA = '1.28.0';
+const yaml = (schema, fields) => `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${schema}.${SCHEMA}.schema.json\n${fields}\nManifestVersion: ${SCHEMA}\n`;
 
 /** { relativePath: content } for every manifest of `version`. */
 function manifests(version, sums) {
@@ -84,6 +86,7 @@ function manifests(version, sums) {
       'Publisher: SLight Labs',
       'PublisherUrl: https://github.com/slightlabs',
       `PublisherSupportUrl: ${REPO}/issues`,
+      `PrivacyUrl: ${HOMEPAGE}privacy.html`, // winget policy 1.5.1
       'PackageName: SLightSFTP',
       `PackageUrl: ${HOMEPAGE}`,
       'License: MIT',

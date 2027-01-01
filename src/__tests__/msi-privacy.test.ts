@@ -19,12 +19,14 @@ test('the page sits between the welcome and install scope pages, in both directi
   expect(dialog).toContain('Value="WelcomeDlg"');
 });
 
-test('it names the update check, the way to turn it off, and a policy section that exists', () => {
+test('it names the update check, the way to turn it off, and a policy page that exists', () => {
   const wxs = addPrivacyPage(template);
   expect(wxs).toContain('GitHub');
   expect(wxs).toContain('SLIGHTSFTP_NO_UPDATE_CHECK');
   expect(fs.readFileSync(path.join(ROOT, 'src/update-check.ts'), 'utf8')).toContain("SLIGHTSFTP_NO_UPDATE_CHECK === '1'");
-  expect(wxs).toContain('https://slightsftp.download/code-signing.html#privacy');
+  expect(wxs).toContain('https://slightsftp.download/privacy.html');
+  expect(fs.readFileSync(path.join(ROOT, 'docs/privacy.html'), 'utf8')).toContain('SLIGHTSFTP_NO_UPDATE_CHECK');
+  // installers up to v1.23.0 link here
   expect(fs.readFileSync(path.join(ROOT, 'docs/code-signing.html'), 'utf8')).toContain('id="privacy"');
 });
 

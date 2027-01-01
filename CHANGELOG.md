@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- A [privacy policy](https://slightsftp.download/privacy.html): what SLightSFTP stores on your server, for how long, and what
+  it sends. The Windows installer links to it.
+
+### Changed
+- The files for the Windows Package Manager use its current format and link to the privacy policy.
+
 ## v1.23.0 — 2027-01-01
 
 ### Added

@@ -77,7 +77,8 @@ account, and is also what a Homebrew cask needs.
 
 ### Windows Package Manager (winget)
 
-The package is `SLightLabs.SLightSFTP`; its manifests live in `packaging/winget/`. The
+The package is `SLightLabs.SLightSFTP`; its manifests are written by
+`tools/package-manifests.js` and attached to each release (`package-manifests.zip`). The
 first version has to be submitted by hand to
 [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) (see
 `packaging/winget/README.md`), and the Microsoft CLA signed on that pull request.
@@ -88,11 +89,11 @@ repository secret, a classic personal access token with the `public_repo` scope 
 account that owns your winget-pkgs fork. Without the secret the job only shows a warning, and it
 never runs for pre-release tags such as `v1.12.0-beta.1`.
 
-Status: the first submission (v1.11.0, microsoft/winget-pkgs#497437) was closed unmerged:
-the CLA was not signed, and the folder was lowercase (`slightlabs/slightsftp`). To submit
-again, copy `packaging/winget/<version>/` (or the files in the release's
-`package-manifests.zip`) to `manifests/s/SLightLabs/SLightSFTP/<version>/` in your
-winget-pkgs fork, open the pull request, and sign the CLA when the bot asks.
+Status: the first submission is microsoft/winget-pkgs#498985. In January 2027 its reviewer asked for manifest
+schema 1.28.0 (1.12 is the minimum) and a `PrivacyUrl`, which is `docs/privacy.html` on the website: keep that page
+true when the app stores or sends something new. To update the submission, copy the files in the release's
+`package-manifests.zip` to `manifests/s/SLightLabs/SLightSFTP/<version>/` on the pull request's branch in your
+winget-pkgs fork, in place of the older version.
 
 ### Homebrew (macOS)
 

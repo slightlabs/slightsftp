@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Privacy policy - SLightSFTP</title>
+    <meta name="description" content="What personal data SLightSFTP stores on your server, for how long, what it sends over the network and when, and what the SLightSFTP website collects.">
+    <link rel="canonical" href="https://slightsftp.download/privacy.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="SLightSFTP">
+    <meta property="og:title" content="Privacy policy - SLightSFTP">
+    <meta property="og:description" content="What personal data SLightSFTP stores on your server, for how long, what it sends over the network and when, and what the SLightSFTP website collects.">
+    <meta property="og:url" content="https://slightsftp.download/privacy.html">
+    <meta property="og:image" content="https://slightsftp.download/images/dashboard.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="css/styles.css?v=1.15.0">
+</head>
+<body>
+    <header>
+        <nav class="navbar">
+            <div class="container">
+                <div class="logo"><a href="index.html"><img src="/icon.svg" alt="" width="28" height="28">SLightSFTP</a></div>
+                <ul class="nav-links">
+                    <li><a href="index.html#features">Features</a></li>
+                    <li><a href="compare.html">Compare</a></li>
+                    <li><a href="guides/index.html">Guides</a></li>
+                    <li><a href="index.html#documentation">Documentation</a></li>
+                    <li><a href="index.html#installation">Download</a></li>
+                    <li><a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a></li>
+                </ul>
+            </div>
+        </nav>
+    </header>
+
+    <section class="page-header">
+        <div class="container">
+            <h1>Privacy policy</h1>
+            <p>What SLightSFTP stores, where, and what it sends</p>
+        </div>
+    </section>
+
+    <main class="guide">
+        <div class="container guide-body">
+
+            <p class="guide-lead">SLightSFTP is a server that you run yourself. Your users, files, passwords and logs stay on your
+            server and the systems you connect it to. SLight Labs, the open-source project that makes SLightSFTP, does not receive them.</p>
+            <p>Last updated: 2 January 2027. This policy covers the SLightSFTP program (desktop app, Windows service, Docker image and
+            headless server) and the website slightsftp.download.</p>
+
+            <h2 id="summary">In short</h2>
+            <ul>
+                <li>No telemetry, advertising, crash reports or accounts with us.</li>
+                <li>One connection is made without you setting it up: a check for a new version on GitHub, which you can turn off.</li>
+                <li>Everything else SLightSFTP connects to is something an administrator configured.</li>
+                <li>We do not sell or share personal data, because we do not get any from the program.</li>
+            </ul>
+
+            <h2 id="responsible">Who is responsible for the data</h2>
+            <p>Whoever runs a SLightSFTP server decides who gets an account, what is logged and how long it is kept, and is responsible
+            for that data. <strong>If you use a server run by someone else</strong>, such as your employer or a supplier, ask them
+            about your data: we have no access to it.</p>
+
+            <h2 id="stored">What is stored on the server</h2>
+            <ul>
+                <li><strong>User accounts:</strong> user name, permissions, folders, limits, SSH public keys, allowed IP addresses and
+                    expiry date. Passwords and recovery codes are stored only as hashes (passwords with scrypt), never as readable
+                    text. For directory (LDAP) users, SLightSFTP does not store the password.</li>
+                <li><strong>Sign-in sessions:</strong> a hash of the session token, the user name and the time. Admin sessions last up to
+                    24 hours, file portal sessions up to 12 hours.</li>
+                <li><strong>Activity log:</strong> who did what and when: sign-ins and failed sign-ins, uploads, downloads, deletions,
+                    renames and changes by administrators, with file paths and sizes. SFTP and FTP sign-in entries also contain the
+                    client's IP address, and, for SSH keys, the key's fingerprint and comment.</li>
+                <li><strong>Program log files:</strong> technical messages, which can contain user names, file paths and IP
+                    addresses.</li>
+                <li><strong>Blocked addresses:</strong> IP addresses with too many failed sign-ins, and until when they are blocked. The block is also an
+                    entry in the activity log.</li>
+                <li><strong>Share links:</strong> who created them, the file or folder, the expiry date and the number of downloads. Their
+                    passwords are stored as hashes.</li>
+                <li><strong>API tokens:</strong> their name, owner, last use and expiry date, and a hash of the token.</li>
+                <li><strong>Credentials for other systems:</strong> cloud storage keys, the email, directory and single sign-on
+                    passwords, webhook secrets and two-factor secrets. They are encrypted (AES-256-GCM) with a key that is kept on
+                    the same server, or that you supply yourself.</li>
+                <li><strong>Files:</strong> in the folders or cloud storage you chose. Deleted files can go to the recycle bin first.</li>
+            </ul>
+            <p>Configuration backups contain the accounts, the activity log, the encrypted credentials and, normally, the key that decrypts
+            them. Set a backup passphrase, and keep backups as safe as the server.</p>
+
+            <h2 id="retention">How long it is kept</h2>
+            <ul>
+                <li><strong>Activity log:</strong> 30 days by default; an administrator can choose 1 to 3,650 days, or clear it.</li>
+                <li><strong>Recycle bin:</strong> 30 days by default; an administrator can choose 1 to 3,650 days, empty it, or turn it
+                    off.</li>
+                <li><strong>Program log files:</strong> by size: up to five files of 10 MB for all messages and five for errors, then the
+                    oldest is overwritten.</li>
+                <li><strong>Blocked addresses:</strong> blocked for 15 minutes by default. An expired entry can stay in
+                    the database until the address tries again or an administrator unblocks it.</li>
+                <li><strong>Accounts and credentials:</strong> until an administrator removes them. Log entries about a deleted user
+                    stay until the log's retention period ends.</li>
+                <li><strong>Share links:</strong> links that expired or were revoked stop working, but their entries stay until the
+                    owner's account is deleted.</li>
+            </ul>
+
+            <h2 id="network">What is sent over the network</h2>
+            <h3 id="update-check">By itself: the version check</h3>
+            <p>When an administrator uses the dashboard, SLightSFTP asks GitHub for the latest version number, at most every six hours in
+            normal use. GitHub sees the server's IP address and SLightSFTP's version
+            (<a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>);
+            nothing about your users or files is sent. Set the environment variable <code>SLIGHTSFTP_NO_UPDATE_CHECK=1</code> to turn
+            it off.</p>
+
+            <h3 id="integrations">Only when you set it up</h3>
+            <p>Each of these sends data to a system that you choose, under that system's own privacy terms:</p>
+            <ul>
+                <li><strong>Cloud storage</strong> (Amazon S3 and compatible, Azure): the files and folder names in the connected
+                    folders, and the credentials you entered for it.</li>
+                <li><strong>Single sign-on</strong> (Microsoft 365, Google or another OpenID Connect provider): the person signs in at
+                    the provider. SLightSFTP asks it for their profile and email address, and uses them only to find the matching
+                    account.</li>
+                <li><strong>Directory sign-in</strong> (LDAP / Active Directory): the user name and password entered are checked with
+                    your directory server.</li>
+                <li><strong>Webhooks, email notifications and syslog:</strong> activity entries, with user names, actions, file paths
+                    and sizes, for the events you choose (syslog: all entries). Alerts and sign-in entries can contain IP addresses.</li>
+                <li><strong>Let's Encrypt:</strong> the server's domain names and, if you enter one, a contact email address. Domain names
+                    in certificates are published in public certificate logs.</li>
+            </ul>
+
+            <h3 id="feedback">When you report a problem</h3>
+            <p><em>Help &amp; feedback</em> in the admin GUI links to forms on GitHub. If you open the bug report or question form, the
+            link carries SLightSFTP's version, how it is run (for example Docker) and the operating system; you see them in the form
+            and can change them before you submit it. Issues on GitHub are public, so leave out personal data.</p>
+
+            <h2 id="cookies">Cookies and browser storage</h2>
+            <p>The admin GUI, the file portal and password-protected share links use cookies only to keep you signed in, and the admin GUI
+            remembers the light or dark theme in the browser. There are no tracking or advertising cookies.</p>
+
+            <h2 id="website">This website</h2>
+            <p>slightsftp.download has no analytics, advertising, forms or cookies of ours. It is hosted on GitHub Pages, and downloads
+            come from GitHub; the Docker image comes from GitHub's container registry. GitHub receives your IP address and the usual
+            browser details when you use them and handles them under
+            <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">its privacy statement</a>.
+            If you install through Homebrew or the Windows Package Manager, their own terms apply too.</p>
+
+            <h2 id="your-choices">Access, correction and deletion</h2>
+            <p>An administrator can view, change and delete accounts, filter and export the activity log, and clear it. If you want to see
+            or remove your data on a server, contact the people who run it. Uninstalling SLightSFTP may leave its data folder in place;
+            delete that folder to remove the database, keys and logs.</p>
+
+            <h2 id="changes">Changes and questions</h2>
+            <p>If this policy changes, the new text appears here with a new date; earlier versions are in the
+            <a href="https://github.com/slightlabs/slightsftp/commits/master/docs/privacy.html">public history of this page</a>. Questions:
+            <a href="https://github.com/slightlabs/slightsftp/issues">open an issue</a> (public, so without personal data). Report a
+            security or data leak problem
+            <a href="https://github.com/slightlabs/slightsftp/security/advisories/new">privately</a>.</p>
+
+        </div>
+    </main>
+
+    <footer>
+        <div class="container">
+            <p>&copy; 2025–2026 SLightSFTP. Free & Open Source MIT License.</p>
+            <div class="footer-links">
+                <a href="privacy.html">Privacy</a>
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">GitHub</a>
+                <a href="https://github.com/slightlabs/slightsftp/issues" target="_blank">Issues</a>
+                <a href="https://github.com/slightlabs/slightsftp/blob/master/LICENSE" target="_blank">MIT License</a>
+                <a href="https://github.com/slightlabs/slightsftp" target="_blank">⭐ Star on GitHub</a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>

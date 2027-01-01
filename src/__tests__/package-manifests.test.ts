@@ -22,9 +22,18 @@ describe('package manifests', () => {
 
   test('winget: three manifests of one package and version, valid YAML', () => {
     for (const kind of ['', '.installer', '.locale.en-US']) {
-      expect(winget(kind)).toMatchObject({ PackageIdentifier: 'SLightLabs.SLightSFTP', PackageVersion: '2.0.0', ManifestVersion: '1.6.0' });
+      expect(winget(kind)).toMatchObject({ PackageIdentifier: 'SLightLabs.SLightSFTP', PackageVersion: '2.0.0', ManifestVersion: '1.28.0' });
+      const schema = { '': 'version', '.installer': 'installer', '.locale.en-US': 'defaultLocale' }[kind];
+      expect(files[`winget/manifests/s/SLightLabs/SLightSFTP/2.0.0/SLightLabs.SLightSFTP${kind}.yaml`])
+        .toContain(`$schema=https://aka.ms/winget-manifest.${schema}.1.28.0.schema.json\n`);
     }
     expect(winget('.locale.en-US')).toMatchObject({ License: 'MIT', PackageName: 'SLightSFTP' });
+  });
+
+  test('winget: links a privacy policy that the website has', () => {
+    const { PrivacyUrl } = winget('.locale.en-US');
+    expect(PrivacyUrl).toBe('https://slightsftp.download/privacy.html');
+    expect(fs.readFileSync(path.join(process.cwd(), 'docs/privacy.html'), 'utf8')).toContain(`<link rel="canonical" href="${PrivacyUrl}">`);
   });
 
   test('winget: the case-sensitive path winget-pkgs expects, and the id the release job updates', () => {
