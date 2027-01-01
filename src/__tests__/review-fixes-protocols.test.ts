@@ -309,7 +309,13 @@ describe('idle and silent clients', () => {
 
 describe('SFTP sign-in log entries', () => {
   const entries = (username: string) => actions.filter(a => a.username === username && /^LOGIN/.test(a.action)).map(a => a.action.replace(/ ?\[.*$/, ''));
-  const keys = () => utils.generateKeyPairSync('ed25519');
+  // about 1 in 256 Ed25519 keys made by ssh2 1.17 cannot be read: the client would fail before it reaches the server
+  const keys = () => {
+    for (;;) {
+      const pair = utils.generateKeyPairSync('ed25519');
+      if (!(utils.parseKey(pair.private) instanceof Error) && !(utils.parseKey(pair.public) instanceof Error)) return pair;
+    }
+  };
 
   test('a successful sign-in logs no failure: not for "none", nor for keys offered before', async () => {
     user('log-ok', [['/', at('log')]]);
