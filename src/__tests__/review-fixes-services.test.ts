@@ -174,9 +174,8 @@ test('syslog over TCP follows a change of server', async () => {
 });
 
 describe('Let\'s Encrypt: another directory needs a new certificate', () => {
-  const x509 = require('@peculiar/x509');
+  const x509 = require('../x509').loadX509();
   const certificate = async (issuer: string) => {
-    x509.cryptoProvider.set(crypto.webcrypto);
     const alg = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' };
     const keys = await crypto.webcrypto.subtle.generateKey(alg, true, ['sign', 'verify']);
     const cert = await x509.X509CertificateGenerator.createSelfSigned({
