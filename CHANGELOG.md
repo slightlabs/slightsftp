@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.22.4 — 2027-01-01
 
 ### Changed
 - The library that creates Let's Encrypt certificate requests is updated to a new major version, and now also creates the
