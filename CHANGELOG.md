@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.22.3 — 2027-01-01
 
 ### Changed
 - Email notifications use a new major version of the mail library (nodemailer 11), which is stricter about addresses. Saved
