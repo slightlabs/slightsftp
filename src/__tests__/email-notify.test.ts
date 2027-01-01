@@ -146,6 +146,26 @@ describe('delivery', () => {
     }
   });
 
+  test.each([
+    ['me@example.com <files@example.com>', 'From: "me@example.com" <files@example.com>'],
+    ['ACME @ home <files@example.com>', 'From: "ACME @ home" <files@example.com>'],
+    ['"Foo, Inc" <files@example.com>', 'From: "Foo, Inc" <files@example.com>'],
+    ['SLightSFTP <files@example.com>', 'From: SLightSFTP <files@example.com>'],
+    ['<files@example.com>', 'From: files@example.com'],
+    ['files@example.com', 'From: files@example.com'],
+  ])('a saved sender %s is accepted and sent as it was', async (from, header) => {
+    smtp = await startFakeSmtp({ ...certs, user: 'mailer', pass: 'Mail-Pass-1' });
+    configure({ from });
+    const notifier = new EmailNotifier(db);
+    try {
+      await notifier.test();
+      expect(smtp.messages[0].from).toBe('files@example.com');
+      expect(smtp.messages[0].data.split('\r\n')).toContain(header);
+    } finally {
+      await notifier.stop();
+    }
+  });
+
   test('implicit TLS (port 465 style); user and path filters; alerts are never filtered', async () => {
     smtp = await startFakeSmtp({ ...certs, implicitTls: true, user: 'mailer', pass: 'Mail-Pass-1' });
     configure({ security: 'tls', usernameFilter: 'bob', pathPrefix: '/incoming' });

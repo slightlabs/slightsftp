@@ -184,7 +184,15 @@ export function composeMessage(items: Array<{ event: EmailEvent; activity: Serve
   return { subject, text };
 }
 
-export type Transport = { sendMail(message: { from: string; to: string; subject: string; text: string }): Promise<unknown> };
+/** Name and address apart: as one text, nodemailer 11 refuses names with an "@" in them ("me@example.com <files@example.com>"). */
+export function senderOf(from: string): string | { name: string; address: string } {
+  const open = from.lastIndexOf('<');
+  if (open < 0 || !from.endsWith('>')) return from;
+  const name = from.slice(0, open).trim().replace(/^"(.*)"$/, '$1').replace(/\\(.)/g, '$1');
+  return { name, address: from.slice(open + 1, -1).trim() };
+}
+
+export type Transport = { sendMail(message: { from: string | { name: string; address: string }; to: string; subject: string; text: string }): Promise<unknown> };
 
 function createTransport(settings: SmtpSettings, password: string): Transport {
   return nodemailer.createTransport({
@@ -265,7 +273,7 @@ export class EmailNotifier {
     this.sending = (async () => {
       try {
         const { subject, text } = composeMessage(items, this.options.serverName);
-        await this.transport(settings).sendMail({ from: settings.from, to: settings.to.join(', '), subject, text });
+        await this.transport(settings).sendMail({ from: senderOf(settings.from), to: settings.to.join(', '), subject, text });
         this.failures = 0;
         this.db.setSetting('smtpLastResult', `ok ${new Date().toISOString()}: ${items.length} event${items.length === 1 ? '' : 's'}`);
       } catch (err) {
@@ -299,7 +307,7 @@ export class EmailNotifier {
     if (!settings.host || !settings.from || !settings.to.length) throw new Error('Enter the SMTP server, the "From" address and a recipient first');
     const password = input.password ? String(input.password) : undefined;
     const { subject, text } = composeMessage([{ event: 'alert', activity: { listenerId: null, username: 'admin', action: 'TEST', path: 'This is a test message: email notifications work.', success: true, timestamp: new Date().toISOString() } }], this.options.serverName);
-    await this.transport(settings, password).sendMail({ from: settings.from, to: settings.to.join(', '), subject: subject.replace('Alert: TEST', 'Test message'), text });
+    await this.transport(settings, password).sendMail({ from: senderOf(settings.from), to: settings.to.join(', '), subject: subject.replace('Alert: TEST', 'Test message'), text });
   }
 
   async stop(): Promise<void> {

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Email notifications use a new major version of the mail library (nodemailer 11), which is stricter about addresses. Saved
+  senders whose name contains an "@", such as `me@example.com <files@example.com>`, keep working.
+- The library for Amazon S3 and compatible storage is updated.
+
 ## v1.22.2 — 2026-12-24
 
 ### Fixed
