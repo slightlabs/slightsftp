@@ -122,6 +122,8 @@ jobs:
           curl -fs http://127.0.0.1:3000/login >/dev/null
           docker exec slightsftp-ci node /app/dist/healthcheck.js
           curl -fs http://127.0.0.1:3000/readyz | grep -q '"status":"ok"'
+          # the certificate library loads in the shipped app (outside Jest, production packages only)
+          docker exec slightsftp-ci node -e "require('/app/dist/tls.js').generateSelfSigned().then(() => require('/app/dist/acme.js').createCsr(['files.example.com'])).then(() => console.log('certificates OK'), e => { console.error(e); process.exit(1); })"
           docker rm -f slightsftp-ci
       - name: Smoke test (HTTPS, as in docker-compose.yml)
         run: |

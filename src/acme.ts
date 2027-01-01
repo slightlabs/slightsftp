@@ -20,6 +20,7 @@ import { DatabaseManager } from './database';
 import { getCertificateDir } from './tls';
 import logger from './logger';
 import { errorMessage, errorCode } from './service-errors';
+import { loadX509 } from './x509';
 
 const subtle = crypto.webcrypto.subtle as SubtleCrypto;
 
@@ -339,8 +340,7 @@ async function loadOrCreateAccountKey(file: string): Promise<CryptoKeyPair> {
 
 /** A new RSA-2048 key (widest client support, old FTPS clients included) and its CSR. */
 export async function createCsr(domains: string[]): Promise<{ keyPem: string; csrDer: Buffer }> {
-  const x509 = require('@peculiar/x509');
-  x509.cryptoProvider.set(crypto.webcrypto);
+  const x509 = loadX509();
   const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256', publicExponent: new Uint8Array([1, 0, 1]), modulusLength: 2048 };
   const keys = await subtle.generateKey(algorithm, true, ['sign', 'verify']) as CryptoKeyPair;
   const csr = await x509.Pkcs10CertificateRequestGenerator.create({

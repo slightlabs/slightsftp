@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import logger from './logger';
+import { loadX509 } from './x509';
 
 /**
  * Server certificate used by HTTPS (web GUI) and FTPS listeners.
@@ -50,30 +51,34 @@ function describe(key: string, cert: string, selfSigned: boolean): ServerCertifi
 }
 
 export async function generateSelfSigned(hostnames: string[] = []): Promise<{ key: string; cert: string }> {
-  const selfsigned = require('selfsigned');
+  const x509 = loadX509();
   const names = Array.from(new Set(['localhost', os.hostname(), ...hostnames].filter(Boolean)));
   const notAfter = new Date();
   notAfter.setDate(notAfter.getDate() + 825); // max lifetime browsers accept
 
-  const pems = await selfsigned.generate([{ name: 'commonName', value: 'SLightSFTP' }, { name: 'organizationName', value: 'SLightSFTP' }], {
-    keySize: 2048,
-    algorithm: 'sha256',
-    notAfterDate: notAfter,
+  const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256', publicExponent: new Uint8Array([1, 0, 1]), modulusLength: 2048 };
+  const keys = await crypto.webcrypto.subtle.generateKey(algorithm, true, ['sign', 'verify']) as CryptoKeyPair;
+  const serial = crypto.randomBytes(16);
+  serial[0] = (serial[0] & 0x7f) | 0x40; // positive, and never shortened
+  const cert = await x509.X509CertificateGenerator.createSelfSigned({
+    serialNumber: serial.toString('hex'),
+    name: 'CN=SLightSFTP, O=SLightSFTP',
+    notAfter,
+    signingAlgorithm: algorithm,
+    keys,
     extensions: [
-      { name: 'basicConstraints', cA: false },
-      { name: 'keyUsage', digitalSignature: true, keyEncipherment: true },
-      { name: 'extKeyUsage', serverAuth: true },
-      {
-        name: 'subjectAltName',
-        altNames: [
-          ...names.map(value => ({ type: 2, value })),
-          { type: 7, ip: '127.0.0.1' },
-          { type: 7, ip: '::1' },
-        ],
-      },
+      new x509.BasicConstraintsExtension(false),
+      new x509.KeyUsagesExtension(x509.KeyUsageFlags.digitalSignature | x509.KeyUsageFlags.keyEncipherment),
+      new x509.ExtendedKeyUsageExtension([x509.ExtendedKeyUsage.serverAuth]),
+      new x509.SubjectAlternativeNameExtension([
+        ...names.map(value => ({ type: 'dns', value })),
+        { type: 'ip', value: '127.0.0.1' },
+        { type: 'ip', value: '::1' },
+      ]),
     ],
   });
-  return { key: pems.private, cert: pems.cert };
+  const key = crypto.KeyObject.from(keys.privateKey as any).export({ type: 'pkcs8', format: 'pem' }) as string;
+  return { key, cert: `${cert.toString('pem')}\n` };
 }
 
 /**

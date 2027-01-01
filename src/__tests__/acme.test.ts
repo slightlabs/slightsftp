@@ -20,13 +20,12 @@ import {
   ACME_CERT_FILE, ACME_KEY_FILE, ACME_SETTING, AcmeClient, AcmeError, AcmeManager, answerChallenge, challengeResponse, createCsr,
   describeCertificate, readAcmeSettings, readAcmeStatus, saveAcmeSettings,
 } from '../acme';
-import { getServerCertificate, setCertificateDir } from '../tls';
+import { generateSelfSigned, getServerCertificate, setCertificateDir } from '../tls';
 import { getFreePort, makeTempDir, removeDir } from './helpers/test-env';
 
 jest.setTimeout(60000);
 
-const x509 = require('@peculiar/x509');
-x509.cryptoProvider.set(crypto.webcrypto);
+const x509 = require('../x509').loadX509();
 const subtle = crypto.webcrypto.subtle;
 
 /** A tiny CA that signs CSRs, valid for `days`. */
@@ -202,6 +201,23 @@ describe('issuing and renewing', () => {
       expect(answered).toBe('t2.k');
     } finally {
       blocker.close();
+    }
+  });
+
+  test('self-signed certificates and certificate requests can be made in one process, in any order', async () => {
+    for (let i = 0; i < 2; i++) {
+      const { key, cert } = await generateSelfSigned(['files.example.com']);
+      const parsed = new crypto.X509Certificate(cert);
+      expect(parsed.verify(parsed.publicKey)).toBe(true);
+      expect(parsed.checkPrivateKey(crypto.createPrivateKey(key))).toBe(true);
+      expect(parsed.ca).toBe(false);
+      expect(parsed.subject).toBe('CN=SLightSFTP\nO=SLightSFTP');
+      expect(parsed.checkHost('files.example.com')).toBe('files.example.com');
+      expect(parsed.checkHost('localhost')).toBe('localhost');
+      expect(parsed.checkIP('127.0.0.1')).toBe('127.0.0.1');
+      expect(parsed.checkIP('::1')).toBe('::1');
+      const { csrDer } = await createCsr(['files.example.com']);
+      expect(await new x509.Pkcs10CertificateRequest(csrDer).verify()).toBe(true);
     }
   });
 

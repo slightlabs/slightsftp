@@ -18,8 +18,7 @@ jest.mock('../logger', () => ({
   requestContext: new (require('async_hooks').AsyncLocalStorage)(),
 }));
 
-const x509 = require('@peculiar/x509');
-x509.cryptoProvider.set(crypto.webcrypto);
+const x509 = require('../x509').loadX509();
 
 const fakeServerManager: any = {
   on: jest.fn(), off: jest.fn(), emit: jest.fn(),
