@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- SFTP: post-quantum key exchange (`mlkem768x25519-sha256`) in the Docker image and the desktop app. Clients that support
+  it, such as OpenSSH 9.9 and later, use it by themselves; all others connect as before.
+
+### Changed
+- SFTP uses a new major version of the SSH library (ssh2 2.0), with more protection against misbehaving clients.
+- SFTP: the old `zlib` compression is no longer offered with the "compatible" algorithms; `zlib@openssh.com` still is.
+
 ## v1.22.4 — 2027-01-01
 
 ### Changed
