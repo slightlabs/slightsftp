@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.23.0 — 2027-01-01
 
 ### Added
 - SFTP: post-quantum key exchange (`mlkem768x25519-sha256`) in the Docker image and the desktop app. Clients that support
