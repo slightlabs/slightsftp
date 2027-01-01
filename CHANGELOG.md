@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.23.1 — 2027-01-01
 
 ### Added
 - A [privacy policy](https://slightsftp.download/privacy.html): what SLightSFTP stores on your server, for how long, and what
